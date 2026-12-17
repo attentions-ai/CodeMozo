@@ -64,7 +64,7 @@ enum Command {
         /// The map to read
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
-        /// Only these kinds: import, call, ref, inherits, overrides, web
+        /// Only these kinds: import, call, ref, relation, inherits, overrides, web
         #[arg(long)]
         kind: Vec<String>,
     },
@@ -149,9 +149,12 @@ fn main() -> Result<()> {
                     anyhow::bail!("nothing is named {name}{hint}");
                 }
                 eprintln!("{name} can be any of these. Ask again with one of them:");
-                for s in found {
-                    let t = graph.target(s);
-                    eprintln!("  {}/{}::{}", t.repository, t.file, t.name);
+                let all: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
+                for t in &all {
+                    // The same name can be written twice in one file. Then only the line says which.
+                    let same = all.iter().filter(|o| (&o.repository, &o.file, &o.name) == (&t.repository, &t.file, &t.name));
+                    let place = format!("{}/{}", t.repository, t.file);
+                    if same.count() > 1 { eprintln!("  {place}:{}", t.line) } else { eprintln!("  {place}::{}", t.name) }
                 }
                 std::process::exit(2);
             };

@@ -88,6 +88,21 @@ fn a_prefix_is_part_of_every_web_call_below_it() {
 }
 
 #[test]
+fn text_is_short_but_says_when_something_is_left_out() {
+    let harbor = harbor("text");
+    let answer = harbor.breaks("SqlBerthRepository.get");
+    let short = answer.text(Show::default());
+    assert!(short.contains("DispatchService.send -> _BerthRoutes.book -> book_berth -> BerthService.book"));
+    assert!(short.contains("0 directly, 3 through something else"));
+    let answer = harbor.breaks("SERVICE_NAME");
+    assert!(answer.text(Show::default()).contains("_BerthRoutes.book -> top of app/main.py -> SERVICE_NAME  (likely)"));
+    let uses = harbor.breaks("cargo/app/config.py::settings");
+    let (short, all) = (uses.text(Show::default()), uses.text(Show { all: true, proof: true }));
+    assert!(short.contains("more here (--all shows them)") && !all.contains("more here"));
+    assert!(all.lines().count() > short.lines().count() + uses.direct.len());
+}
+
+#[test]
 fn every_line_that_uses_it_counts() {
     let harbor = harbor("lines");
     // The app is used on two lines at the top of the file. Only the second one adds the router.
@@ -97,6 +112,15 @@ fn every_line_that_uses_it_counts() {
     let lines: Vec<(&str, u32)> = caller.through.iter().map(|h| (&*h.at.file, h.at.line)).collect();
     assert_eq!(lines, [("harbor_kit/clients/berth_client.py", 11), ("app/main.py", 14), ("app/main.py", 12)]);
     assert_eq!(caller.distance, 3);
+}
+
+#[test]
+fn tables_that_belong_together_do_not_run_each_other() {
+    let harbor = harbor("tables");
+    let answer = harbor.breaks("Ship");
+    // A new name for `Ship` breaks `Captain`, but code that uses captains keeps working.
+    assert!(direct(&answer).contains("harbor-kit Captain relation 11"));
+    assert_eq!(indirect(&answer), set(&["cargo plan 2"]));
 }
 
 #[test]

@@ -52,7 +52,7 @@ pub struct Hop {
     pub at: Place,
     /// The name of what it uses
     pub uses: String,
-    /// import, call, ref, inherits, overrides or web
+    /// import, call, ref, relation, inherits, overrides or web
     pub how: String,
     /// The use is of the method in a parent class, which this one replaces.
     pub through_parent: bool,
@@ -427,8 +427,9 @@ impl Graph {
 
     /// Walks from user to user, the shortest way first.
     fn indirect(&self, targets: &BTreeSet<usize>, uses: &[(usize, Use)]) -> Vec<Indirect> {
-        // An unused import, or a method that replaces this one, does not run the changed code.
-        let runs = |u: &Use| !matches!(&*self.links[u.link].kind, "import" | "overrides");
+        // An unused import, a method that replaces this one, or a table that belongs to this one
+        // does not run the changed code.
+        let runs = |u: &Use| !matches!(&*self.links[u.link].kind, "import" | "overrides" | "relation");
         let mut seen: HashSet<usize> = targets.iter().copied().collect();
         seen.extend(uses.iter().map(|(_, u)| self.links[u.link].from));
         let mut seen_lines: HashSet<(usize, u32)> = HashSet::new();
@@ -552,6 +553,9 @@ pub struct Show {
 /// Lines for each repository, so that a long list still shows every repository
 const MOST: usize = 6;
 
+/// Names in one line. Leaving out just one saves nothing, so a way of this many is shown whole.
+const LONGEST: usize = 4;
+
 fn said(how: &Hop) -> String {
     let name = &how.uses;
     match &*how.how {
@@ -561,12 +565,25 @@ fn said(how: &Hop) -> String {
         "inherits" => format!("is built on {name}"),
         "overrides" => format!("replaces {name}"),
         "web" => format!("calls {name} over the web"),
+        "relation" => format!("is a table that belongs with {name}"),
         _ => format!("uses {name}"),
     }
 }
 
 fn who(p: &Place) -> String {
     if p.name.is_empty() { "the top of the file".into() } else { p.name.clone() }
+}
+
+/// What a place goes through until it gets to the target. A long way is shortened in the middle.
+fn route(through: &[Hop], all: bool) -> String {
+    let name = |p: &Place| if p.name.is_empty() { format!("top of {}", p.file) } else { p.name.clone() };
+    let mut way: Vec<String> = through.iter().skip(1).map(|h| name(&h.at)).collect();
+    way.extend(through.last().map(|h| h.uses.clone()));
+    if !all && way.len() > LONGEST + 1 {
+        let left_out = way.len() - LONGEST;
+        way.splice(2..2 + left_out, [format!("({left_out} more)")]);
+    }
+    way.join(" -> ")
 }
 
 fn many(count: usize, one: &str) -> String {
@@ -625,9 +642,8 @@ impl Breaks {
             out.push_str("\nINDIRECT: may behave differently\n");
             out.push_str(&format!("  {} in {repos}\n", many(indirect.len(), "place")));
             list(&mut out, &indirect, show, |i| &i.at, |i| {
-                let mut way: Vec<String> = i.through.iter().skip(1).map(|h| who(&h.at)).collect();
-                way.push(i.through.last().map(|h| h.uses.clone()).unwrap_or_default());
-                format!("    {}:{}  {} -> {}{}\n", i.at.file, i.at.line, who(&i.at), way.join(" -> "), maybe(i.sureness))
+                let way = route(&i.through, show.all);
+                format!("    {}:{}  {} -> {way}{}\n", i.at.file, i.at.line, who(&i.at), maybe(i.sureness))
             });
         }
 
