@@ -1,6 +1,7 @@
 //! Finds the repositories and reads every file in them. Never runs or changes anything.
 
 use crate::facts::{ExprKind, Module, Stmt};
+use crate::lists::{self, Entry};
 use crate::python;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -15,9 +16,20 @@ const SKIP: [&str; 9] = [
     ".git", "node_modules", "venv", ".venv", "site-packages", "__pycache__", ".tox", ".mypy_cache", ".nox",
 ];
 
+/// A larger YAML file holds data, not a list of services.
+const LARGEST_LIST: u64 = 1 << 20;
+
 pub struct World {
     pub repos: Vec<Repo>,
     pub files: Vec<File>,
+    pub lists: Vec<List>,
+}
+
+/// A YAML file that gives names to web addresses
+pub struct List {
+    pub repo: RepoId,
+    pub path: String,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Debug, Default)]
@@ -88,7 +100,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             }
         }
     }
-    let mut world = World { repos: Vec::new(), files: Vec::new() };
+    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new() };
     for (name, root) in roots {
         let repo = world.repos.len();
         let mut paths: Vec<PathBuf> = WalkDir::new(&root)
@@ -110,6 +122,16 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                 Ok(File { repo, is_test: is_test(&path), path, module })
             })
             .collect::<Result<_>>()?;
+        for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml")) {
+            let inside = relative(&root, path);
+            if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
+                continue;
+            }
+            let entries = std::fs::read_to_string(path).map(|text| lists::read(&text)).unwrap_or_default();
+            if !entries.is_empty() {
+                world.lists.push(List { repo, path: inside, entries });
+            }
+        }
         let (offers, needs) = packaging(&root, &paths, &files);
         world.repos.push(Repo { name, offers, needs });
         world.files.extend(files);
