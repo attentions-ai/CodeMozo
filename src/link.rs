@@ -918,7 +918,11 @@ impl<'a> Linker<'a> {
         let defs = std::iter::once(class).chain(parts.iter().copied()).flat_map(|p| n.symbols[p].defs.iter().map(move |d| (p, d)));
         for (part, def) in defs {
             let Def::Class(c) = def else { continue };
-            let env = self.env(n.symbols[part].file, part);
+            let mut env = self.env(n.symbols[part].file, part);
+            // C# and Java: the parent of a class inside another may be a class of the one around.
+            if n.world.files[n.symbols[part].file].lang.has_spaces() {
+                env.class = n.symbols[part].parent.filter(|p| n.symbols[*p].kind == Kind::Class);
+            }
             for base in c.bases.iter().filter(|b| b.name.is_none()) {
                 let parent = match &base.value.kind {
                     ExprKind::Index(parent, _) => parent,
@@ -1828,10 +1832,13 @@ impl<'a> Linker<'a> {
             }
             return Vec::new();
         }
-        // A class made to be mixed into others uses what those others have.
+        // A class made to be mixed into others uses what those others have. Not in C# and Java,
+        // where the compiler takes the method of the class itself or of its parents, as
+        // `toString` of `Object`.
         let mut out = Vec::new();
         let mut members: Vec<SymId> = Vec::new();
-        for child in self.children.get(&class).cloned().unwrap_or_default() {
+        let typed = self.n.world.files[env.file].lang.has_spaces();
+        for child in self.children.get(&class).cloned().unwrap_or_default().into_iter().filter(|_| !typed) {
             match self.find_member(child, name) {
                 Some(m) if members.contains(&m) => {}
                 Some(m) => {
@@ -2075,10 +2082,15 @@ impl<'a> Linker<'a> {
                         None => {}
                     }
                 }
-                if let Some(member) = env.class_body.or(env.class).and_then(|c| self.n.member(c, name))
-                    && self.n.symbols[member].kind == Kind::Class
-                {
-                    return vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
+                // The classes inside the class, and in C# and Java those of the classes around it
+                let mut around = env.class_body.or(env.class);
+                while let Some(c) = around {
+                    if let Some(member) = self.n.member(c, name)
+                        && self.n.symbols[member].kind == Kind::Class
+                    {
+                        return vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
+                    }
+                    around = self.n.symbols[c].parent.filter(|p| sharp && self.n.symbols[*p].kind == Kind::Class);
                 }
                 let found = self.lookup(env, name, e.line);
                 if found.is_empty() && self.n.is_builtin(env.file, name) {
