@@ -1,0 +1,588 @@
+//! Says what a name means: which file an import points to, and where a name is really defined.
+
+use crate::facts::*;
+use crate::world::{FileId, RepoId, World, join};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+
+pub type SymId = usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Module,
+    Class,
+    Function,
+    Method,
+    Variable,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Module => "module",
+            Kind::Class => "class",
+            Kind::Function => "function",
+            Kind::Method => "method",
+            Kind::Variable => "variable",
+        }
+    }
+}
+
+/// Something in the code that can be used.
+pub struct Symbol<'a> {
+    pub file: FileId,
+    /// Name inside the file, such as `Ship.sail`. Empty for a whole module.
+    pub qual: String,
+    pub kind: Kind,
+    pub line: Line,
+    pub end: Line,
+    pub parent: Option<SymId>,
+    /// More than one when the code defines it again, as with `@overload` or in an `else`.
+    pub defs: Vec<Def<'a>>,
+}
+
+impl Symbol<'_> {
+    pub fn name(&self) -> &str {
+        self.qual.rsplit('.').next().unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Def<'a> {
+    Module,
+    Function(&'a Function),
+    Class(&'a Class),
+    Value { hint: Option<&'a Expr>, value: Option<&'a Expr> },
+}
+
+/// One place that a proof goes through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Step {
+    pub file: FileId,
+    pub line: Line,
+    pub what: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Symbol(SymId),
+    File(FileId),
+    /// A folder without `__init__.py`
+    Dir(RepoId, String),
+    /// Something outside the code that was read, such as `fastapi.Depends`
+    Outside(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub target: Target,
+    pub likely: bool,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Where {
+    Found(Vec<Found>),
+    /// It should be in the code that was read, but it is not.
+    Missing(&'static str),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Binding<'a> {
+    Symbol(SymId),
+    From { up: usize, dotted: &'a str, name: &'a str, line: Line },
+    Import { dotted: &'a str, line: Line },
+    /// A name whose value is not followed, as in `with open(x) as name`
+    Loose,
+}
+
+#[derive(Default)]
+struct Scope<'a> {
+    names: HashMap<&'a str, Vec<Binding<'a>>>,
+    stars: Vec<(usize, &'a str, Line)>,
+}
+
+struct Tree {
+    files: HashMap<String, FileId>,
+    dirs: HashSet<String>,
+    /// First part of a dotted name, to the folders it can start from
+    starts: HashMap<String, BTreeSet<String>>,
+}
+
+pub struct Names<'a> {
+    pub world: &'a World,
+    pub symbols: Vec<Symbol<'a>>,
+    pub modules: Vec<SymId>,
+    /// Finds the symbol of a definition by its address.
+    by_def: HashMap<usize, SymId>,
+    /// For modules and classes
+    scopes: HashMap<SymId, Scope<'a>>,
+    trees: Vec<Tree>,
+    stdlib: HashSet<&'static str>,
+    builtins: HashSet<&'static str>,
+    places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
+}
+
+pub fn address<T>(item: &T) -> usize {
+    std::ptr::from_ref(item) as usize
+}
+
+impl<'a> Names<'a> {
+    pub fn new(world: &'a World) -> Self {
+        let mut names = Names {
+            world,
+            symbols: Vec::new(),
+            modules: Vec::new(),
+            by_def: HashMap::new(),
+            scopes: HashMap::new(),
+            trees: Vec::new(),
+            stdlib: include_str!("python_stdlib.txt").lines().collect(),
+            builtins: include_str!("python_builtins.txt").lines().collect(),
+            places: RefCell::default(),
+        };
+        for repo in 0..world.repos.len() {
+            let mut tree = Tree { files: HashMap::new(), dirs: HashSet::new(), starts: HashMap::new() };
+            for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.repo == repo) {
+                tree.files.insert(file.path.clone(), id);
+                let mut parts: Vec<&str> = file.path.split('/').collect();
+                let last = parts.pop().unwrap_or("").trim_end_matches(".py");
+                for i in 0..parts.len() {
+                    tree.dirs.insert(parts[..=i].join("/"));
+                }
+                if last != "__init__" {
+                    parts.push(last);
+                }
+                for i in 0..parts.len() {
+                    tree.starts.entry(parts[i].to_string()).or_default().insert(parts[..i].join("/"));
+                }
+            }
+            names.trees.push(tree);
+        }
+        for (id, file) in world.files.iter().enumerate() {
+            let symbol = names.symbols.len();
+            names.symbols.push(Symbol {
+                file: id,
+                qual: String::new(),
+                kind: Kind::Module,
+                line: 1,
+                end: file.module.lines.max(1),
+                parent: None,
+                defs: vec![Def::Module],
+            });
+            names.modules.push(symbol);
+            names.scopes.insert(symbol, Scope::default());
+            names.define(&file.module.body, id, symbol);
+        }
+        names
+    }
+
+    // ---------- definitions ----------
+
+    fn define(&mut self, body: &'a [Stmt], file: FileId, inside: SymId) {
+        for stmt in body {
+            match stmt {
+                Stmt::Function(f) => {
+                    let kind = if self.symbols[inside].kind == Kind::Class { Kind::Method } else { Kind::Function };
+                    let id = self.add(file, inside, &f.name, kind, f.line, f.end, Def::Function(f));
+                    self.by_def.insert(address(f), id);
+                    self.define(&f.body, file, id);
+                }
+                Stmt::Class(c) => {
+                    let id = self.add(file, inside, &c.name, Kind::Class, c.line, c.end, Def::Class(c));
+                    self.by_def.insert(address(c), id);
+                    self.scopes.entry(id).or_default();
+                    self.define(&c.body, file, id);
+                }
+                Stmt::Import { dotted, known_as, line } => {
+                    let first = dotted.split('.').next().unwrap_or(dotted);
+                    let (name, dotted) = match known_as {
+                        Some(name) => (name.as_str(), dotted.as_str()),
+                        None => (first, first),
+                    };
+                    self.bind(inside, name, Binding::Import { dotted, line: *line });
+                }
+                Stmt::From { dotted, up, names, all, line } => {
+                    for n in names {
+                        let binding = Binding::From { up: *up, dotted, name: &n.name, line: n.line };
+                        self.bind(inside, &n.known_as, binding);
+                    }
+                    if *all && let Some(scope) = self.scopes.get_mut(&inside) {
+                        scope.stars.push((*up, dotted, *line));
+                    }
+                }
+                Stmt::Assign { targets, hint, value } => {
+                    if self.symbols[inside].kind != Kind::Module {
+                        continue;
+                    }
+                    for target in targets {
+                        let single = matches!(target.kind, ExprKind::Name(_));
+                        let def = match single {
+                            true => Def::Value { hint: hint.as_ref(), value: value.as_ref() },
+                            false => Def::Value { hint: None, value: None },
+                        };
+                        for (name, line) in target_names(target) {
+                            self.add(file, inside, name, Kind::Variable, line, line, def);
+                        }
+                    }
+                }
+                Stmt::If { body, other, .. } | Stmt::While { body, other, .. } => {
+                    self.define(body, file, inside);
+                    self.define(other, file, inside);
+                }
+                Stmt::For { target, body, other, .. } => {
+                    self.loose(inside, target);
+                    self.define(body, file, inside);
+                    self.define(other, file, inside);
+                }
+                Stmt::With { items, body } => {
+                    for target in items.iter().filter_map(|(_, t)| t.as_ref()) {
+                        self.loose(inside, target);
+                    }
+                    self.define(body, file, inside);
+                }
+                Stmt::Try { body, catches, other, last } => {
+                    self.define(body, file, inside);
+                    for catch in catches {
+                        self.define(&catch.body, file, inside);
+                    }
+                    self.define(other, file, inside);
+                    self.define(last, file, inside);
+                }
+                Stmt::Match { cases, .. } => {
+                    for (_, body) in cases {
+                        self.define(body, file, inside);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn loose(&mut self, inside: SymId, target: &'a Expr) {
+        for (name, _) in target_names(target) {
+            self.bind(inside, name, Binding::Loose);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, file: FileId, inside: SymId, name: &'a str, kind: Kind, line: Line, end: Line, def: Def<'a>) -> SymId {
+        if let Some(scope) = self.scopes.get(&inside)
+            && let Some(old) = scope.names.get(name)
+        {
+            let same = old.iter().find_map(|b| match b {
+                Binding::Symbol(s) if self.symbols[*s].kind == kind => Some(*s),
+                _ => None,
+            });
+            if let Some(id) = same {
+                self.symbols[id].defs.push(def);
+                self.symbols[id].end = self.symbols[id].end.max(end);
+                return id;
+            }
+        }
+        let parent = &self.symbols[inside];
+        let qual = if parent.qual.is_empty() { name.to_string() } else { format!("{}.{name}", parent.qual) };
+        let id = self.symbols.len();
+        self.symbols.push(Symbol { file, qual, kind, line, end, parent: Some(inside), defs: vec![def] });
+        self.bind(inside, name, Binding::Symbol(id));
+        id
+    }
+
+    fn bind(&mut self, inside: SymId, name: &'a str, binding: Binding<'a>) {
+        if let Some(scope) = self.scopes.get_mut(&inside) {
+            scope.names.entry(name).or_default().push(binding);
+        }
+    }
+
+    pub fn symbol_of<T>(&self, def: &T) -> Option<SymId> {
+        self.by_def.get(&address(def)).copied()
+    }
+
+    /// A method or a class inside a class
+    pub fn member(&self, class: SymId, name: &str) -> Option<SymId> {
+        self.scopes.get(&class)?.names.get(name)?.iter().rev().find_map(|b| match b {
+            Binding::Symbol(s) => Some(*s),
+            _ => None,
+        })
+    }
+
+    pub fn file_at(&self, repo: RepoId, path: &str) -> Option<FileId> {
+        self.trees[repo].files.get(path).copied()
+    }
+
+    /// The functions at the top level of a file
+    pub fn functions_in(&self, file: FileId) -> impl Iterator<Item = SymId> + '_ {
+        self.scopes[&self.modules[file]].names.values().flatten().filter_map(|b| match b {
+            Binding::Symbol(s) if self.symbols[*s].kind == Kind::Function => Some(*s),
+            _ => None,
+        })
+    }
+
+    /// What a dotted name written as text means, as in `patch("app.ships.sail")`
+    pub fn dotted(&self, file: FileId, dotted: &str) -> Vec<Found> {
+        let parts: Vec<&str> = dotted.split('.').collect();
+        for split in (1..parts.len()).rev() {
+            let Where::Found(places) = self.module(file, 0, &parts[..split].join(".")) else { continue };
+            let Some(Found { target: Target::File(module), likely, .. }) = places.first() else { continue };
+            let mut found = self.lookup(*module, parts[split]);
+            found.iter_mut().for_each(|f| f.likely |= likely);
+            for name in &parts[split + 1..] {
+                found = found
+                    .into_iter()
+                    .filter_map(|f| match f.target {
+                        // An attribute that is no method still depends on its class.
+                        Target::Symbol(s) if self.symbols[s].kind == Kind::Class => {
+                            let target = Target::Symbol(self.member(s, name).unwrap_or(s));
+                            Some(Found { target, ..f })
+                        }
+                        Target::Symbol(_) => Some(f),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            return found;
+        }
+        Vec::new()
+    }
+
+    pub fn is_builtin(&self, name: &str) -> bool {
+        self.builtins.contains(name)
+    }
+
+    // ---------- names ----------
+
+    /// What a name at the top level of a file means, followed to where it is defined.
+    pub fn lookup(&self, file: FileId, name: &str) -> Vec<Found> {
+        self.lookup_in(file, name, &mut Vec::new())
+    }
+
+    fn lookup_in(&self, file: FileId, name: &str, seen: &mut Vec<(FileId, String)>) -> Vec<Found> {
+        let key = (file, name.to_string());
+        if seen.contains(&key) {
+            return Vec::new();
+        }
+        seen.push(key);
+        let scope = &self.scopes[&self.modules[file]];
+        let mut out: Vec<Found> = Vec::new();
+        for binding in scope.names.get(name).into_iter().flatten().rev() {
+            let found = match *binding {
+                Binding::Symbol(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
+                Binding::From { up, dotted, name, line } => {
+                    let step = Step { file, line, what: "imported here" };
+                    with_step(self.from_import_in(file, up, dotted, name, seen), step)
+                }
+                Binding::Import { dotted, line } => {
+                    let step = Step { file, line, what: "imported here" };
+                    with_step(self.module(file, 0, dotted), step)
+                }
+                Binding::Loose => Vec::new(),
+            };
+            for one in found {
+                if !out.iter().any(|o| o.target == one.target) {
+                    out.push(one);
+                }
+            }
+        }
+        if out.is_empty() && !scope.names.contains_key(name) && !name.starts_with('_') {
+            for &(up, dotted, line) in &scope.stars {
+                let step = Step { file, line, what: "passed on by import *" };
+                let found = with_step(self.from_import_in(file, up, dotted, name, seen), step);
+                out.extend(found.into_iter().filter(|f| !matches!(f.target, Target::Outside(_))));
+                if !out.is_empty() {
+                    break;
+                }
+            }
+        }
+        seen.pop();
+        // `try: from a import f` and `except: from b import f`: it can be either.
+        let known = out.iter().filter(|f| !matches!(f.target, Target::Outside(_))).count();
+        if known > 1 {
+            out.iter_mut().for_each(|f| f.likely = true);
+        }
+        out
+    }
+
+    /// What `from dotted import name` gives.
+    pub fn from_import(&self, file: FileId, up: usize, dotted: &str, name: &str) -> Where {
+        self.from_import_in(file, up, dotted, name, &mut Vec::new())
+    }
+
+    fn from_import_in(&self, file: FileId, up: usize, dotted: &str, name: &str, seen: &mut Vec<(FileId, String)>) -> Where {
+        let places = match self.module(file, up, dotted) {
+            Where::Found(places) => places,
+            missing => return missing,
+        };
+        let mut out = Vec::new();
+        for place in places {
+            let inner = match &place.target {
+                Target::File(f) => {
+                    let found = self.lookup_in(*f, name, seen);
+                    if found.is_empty() { self.submodule(&place.target, name) } else { found }
+                }
+                Target::Dir(..) => self.submodule(&place.target, name),
+                Target::Outside(module) => {
+                    let target = Target::Outside(format!("{module}.{name}"));
+                    vec![Found { target, likely: false, steps: Vec::new() }]
+                }
+                Target::Symbol(_) => Vec::new(),
+            };
+            for mut found in inner {
+                found.likely |= place.likely;
+                found.steps.splice(0..0, place.steps.iter().cloned());
+                out.push(found);
+            }
+        }
+        if out.is_empty() { Where::Missing("the module has no such name") } else { Where::Found(out) }
+    }
+
+    /// The file or folder `name` inside a package
+    pub fn submodule(&self, package: &Target, name: &str) -> Vec<Found> {
+        let (repo, dir) = match package {
+            Target::File(f) if self.world.files[*f].is_package() => {
+                (self.world.files[*f].repo, self.world.files[*f].dir().to_string())
+            }
+            Target::Dir(repo, dir) => (*repo, dir.clone()),
+            _ => return Vec::new(),
+        };
+        let target = self.at(repo, &join(&dir, name));
+        target.into_iter().map(|target| Found { target, likely: false, steps: Vec::new() }).collect()
+    }
+
+    /// The module at a path without `.py`
+    fn at(&self, repo: RepoId, path: &str) -> Option<Target> {
+        let tree = &self.trees[repo];
+        let file = tree.files.get(&join(path, "__init__.py")).or_else(|| tree.files.get(&format!("{path}.py")));
+        match file {
+            Some(f) => Some(Target::File(*f)),
+            None if tree.dirs.contains(path) || path.is_empty() => Some(Target::Dir(repo, path.to_string())),
+            None => None,
+        }
+    }
+
+    // ---------- modules ----------
+
+    /// The module that `dotted` means in this file. `up` is the number of leading dots.
+    pub fn module(&self, file: FileId, up: usize, dotted: &str) -> Where {
+        let from = &self.world.files[file];
+        if up > 0 {
+            let mut dir: Vec<&str> = from.dir().split('/').filter(|d| !d.is_empty()).collect();
+            if up - 1 > dir.len() {
+                return Where::Missing("the dots go above the repository");
+            }
+            dir.truncate(dir.len() + 1 - up);
+            dir.extend(dotted.split('.').filter(|d| !d.is_empty()));
+            return match self.at(from.repo, &dir.join("/")) {
+                Some(target) => Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]),
+                None => Where::Missing("no such module in this repository"),
+            };
+        }
+        let key = (from.repo, from.dir().to_string(), dotted.to_string());
+        if let Some(known) = self.places.borrow().get(&key) {
+            return (**known).clone();
+        }
+        let place = self.find_module(from.repo, from.dir(), dotted);
+        self.places.borrow_mut().insert(key, Rc::new(place.clone()));
+        place
+    }
+
+    fn find_module(&self, repo: RepoId, dir: &str, dotted: &str) -> Where {
+        let outside = || {
+            let target = Target::Outside(dotted.to_string());
+            Where::Found(vec![Found { target, likely: false, steps: Vec::new() }])
+        };
+        let found = |target, likely| Where::Found(vec![Found { target, likely, steps: Vec::new() }]);
+        let top = dotted.split('.').next().unwrap_or(dotted);
+        if self.stdlib.contains(top) {
+            return outside();
+        }
+        let path = dotted.replace('.', "/");
+        let tree = &self.trees[repo];
+        let empty = BTreeSet::new();
+        let starts = tree.starts.get(top).unwrap_or(&empty);
+        let is_package = |dir: &str| tree.files.contains_key(&join(dir, "__init__.py"));
+        let above = |start: &str| start.is_empty() || dir == start || dir.starts_with(&format!("{start}/"));
+        let hits: Vec<(&str, Target)> =
+            starts.iter().filter_map(|s| Some((s.as_str(), self.at(repo, &join(s, &path))?))).collect();
+
+        // The nearest folder above this file. A folder that is itself a package is only a
+        // starting point for a script inside it, so it comes last.
+        for (files_only, packages_too) in [(true, false), (false, false), (true, true)] {
+            let nearest = hits
+                .iter()
+                .filter(|(s, t)| above(s) && (!files_only || matches!(t, Target::File(_))) && (packages_too || !is_package(s)))
+                .max_by_key(|(s, _)| s.len());
+            if let Some((_, target)) = nearest {
+                if matches!(target, Target::Dir(..)) && self.is_needed(repo, top) {
+                    return outside();
+                }
+                return found(target.clone(), packages_too);
+            }
+        }
+        let shared = self.shared(repo, top, &path);
+        let elsewhere: Vec<&(&str, Target)> =
+            hits.iter().filter(|(s, t)| matches!(t, Target::File(_)) && !is_package(s)).collect();
+        if shared.is_none() && !self.is_needed(repo, top) {
+            match elsewhere[..] {
+                [(_, target)] => return found(target.clone(), false),
+                [] => {}
+                _ => return Where::Missing("several modules have this name"),
+            }
+        }
+        if let Some(shared) = shared {
+            return shared;
+        }
+        if starts.iter().any(|s| above(s) && !is_package(s)) && !self.is_needed(repo, top) {
+            return Where::Missing("no such module in this repository");
+        }
+        outside()
+    }
+
+    /// The name is written in `requirements.txt` as an outside package.
+    fn is_needed(&self, repo: RepoId, top: &str) -> bool {
+        self.world.repos[repo].needs.contains(&top.to_lowercase().replace('_', "-"))
+    }
+
+    /// A module of a package that another repository offers
+    fn shared(&self, repo: RepoId, top: &str, path: &str) -> Option<Where> {
+        let offers: Vec<_> = self
+            .world
+            .repos
+            .iter()
+            .enumerate()
+            .filter(|(id, _)| *id != repo)
+            .flat_map(|(id, r)| r.offers.iter().filter(|o| o.package == top).map(move |o| (id, o)))
+            .collect();
+        let needs = &self.world.repos[repo].needs;
+        let listed: Vec<_> =
+            offers.iter().filter(|(_, o)| o.listed_as.as_ref().is_some_and(|n| needs.contains(n))).collect();
+        let (owner, offer, likely) = match (&listed[..], &offers[..]) {
+            ([], []) => return None,
+            ([(id, offer)], _) => (*id, *offer, false),
+            ([], [(id, offer)]) => (*id, *offer, true),
+            _ => return Some(Where::Missing("several repositories offer this package")),
+        };
+        Some(match self.at(owner, &join(&offer.dir, path)) {
+            Some(target) => Where::Found(vec![Found { target, likely, steps: Vec::new() }]),
+            None => Where::Missing("the shared package has no such module"),
+        })
+    }
+}
+
+fn with_step(place: Where, step: Step) -> Vec<Found> {
+    let Where::Found(mut found) = place else { return Vec::new() };
+    for f in &mut found {
+        f.steps.insert(0, step.clone());
+    }
+    found
+}
+
+/// Every plain name that an assignment sets
+pub fn target_names(target: &Expr) -> Vec<(&str, Line)> {
+    match &target.kind {
+        ExprKind::Name(n) => vec![(n, target.line)],
+        ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Other(items) => {
+            items.iter().flat_map(target_names).collect()
+        }
+        _ => Vec::new(),
+    }
+}
