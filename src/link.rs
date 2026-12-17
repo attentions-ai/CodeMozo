@@ -1637,9 +1637,12 @@ impl<'a> Linker<'a> {
         for members_first in [pb, false] {
             let mut around = Some(class);
             while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
-                // PowerBuilder: a function of this class that takes other arguments is not the one.
+                // PowerBuilder: a function of this class that takes other arguments is not the one,
+                // unless one of the same name that an ancestor writes takes them.
                 let fits = |m: SymId| count.is_none_or(|n| self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(f) if !takes(f, n))));
-                if self.find_member(c, name).is_some_and(fits) || !members_first && self.has_attr(c, name) {
+                let order = self.order(c);
+                let fitting = order.classes.iter().filter_map(|k| self.n.member(*k, name)).any(fits);
+                if fitting || !members_first && self.has_attr(c, name) {
                     let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
                         Some(Slot::Value(v)) if c == class => Some(v.clone()),
                         _ => None,
