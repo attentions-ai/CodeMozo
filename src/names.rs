@@ -432,7 +432,15 @@ impl<'a> Names<'a> {
                 out.push(found);
             }
         }
-        if out.is_empty() { Where::Missing("the module has no such name") } else { Where::Found(out) }
+        if !out.is_empty() {
+            return Where::Found(out);
+        }
+        // Only a folder has this name. The code most likely means an outside package.
+        if up == 0 && matches!(self.module(file, 0, dotted), Where::Found(p) if p.iter().all(|f| matches!(f.target, Target::Dir(..)))) {
+            let target = Target::Outside(format!("{dotted}.{name}"));
+            return Where::Found(vec![Found { target, likely: true, steps: Vec::new() }]);
+        }
+        Where::Missing("the module has no such name")
     }
 
     /// The file or folder `name` inside a package

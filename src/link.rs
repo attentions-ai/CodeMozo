@@ -11,12 +11,35 @@ use std::rc::Rc;
 
 /// Code that calls code that calls code: following it needs a deep stack.
 const STACK: usize = 1 << 30;
+const MOST_ROUNDS: usize = 6;
+
+/// Values that callers give to a parameter, by function and name
+type Passed = HashMap<(SymId, String), Val>;
+
+fn same_types(a: &Passed, b: &Passed) -> bool {
+    let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
+    a.len() == b.len() && a.iter().all(|(key, val)| b.get(key).is_some_and(|other| types(val) == types(other)))
+}
 
 pub fn link(world: &World) -> anyhow::Result<Map> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
-            Linker::new(&names).run()
+            // A parameter without a type hint is what its callers pass. Knowing one can settle
+            // the next, so read the code again until nothing new is learned.
+            let mut passed = HashMap::new();
+            for _ in 1..MOST_ROUNDS {
+                let mut linker = Linker::new(&names, passed.clone());
+                linker.read();
+                let more = std::mem::take(&mut linker.passing);
+                if same_types(&more, &passed) {
+                    return linker.finish();
+                }
+                passed = more;
+            }
+            let mut linker = Linker::new(&names, passed);
+            linker.read();
+            linker.finish()
         })?;
         thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
     })
@@ -66,6 +89,8 @@ struct Env<'a> {
     attrs: HashMap<String, Val>,
     /// Functions inside this function, read after the rest of it
     waiting: Vec<(SymId, &'a Function)>,
+    /// Everything each name of this function ever held, for the functions inside it
+    ever: HashMap<String, Slot>,
 }
 
 struct Order {
@@ -84,13 +109,16 @@ struct Linker<'a> {
     orders: HashMap<SymId, Rc<Order>>,
     children: HashMap<SymId, Vec<SymId>>,
     aliases: HashSet<SymId>,
+    /// What the round before found
+    passed: Passed,
+    passing: Passed,
 }
 
 /// Parent classes that add no methods of their own worth asking about
 const PLAIN_PARENTS: [&str; 8] = ["object", "ABC", "Protocol", "Generic", "Enum", "IntEnum", "StrEnum", "str"];
 
 impl<'a> Linker<'a> {
-    fn new(n: &'a Names<'a>) -> Self {
+    fn new(n: &'a Names<'a>, passed: Passed) -> Self {
         let mut linker = Linker {
             n,
             links: HashMap::new(),
@@ -101,6 +129,8 @@ impl<'a> Linker<'a> {
             orders: HashMap::new(),
             children: HashMap::new(),
             aliases: HashSet::new(),
+            passed,
+            passing: HashMap::new(),
         };
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
             for parent in linker.order(class).classes.iter().skip(1) {
@@ -110,21 +140,30 @@ impl<'a> Linker<'a> {
         linker
     }
 
-    fn run(mut self) -> Map {
+    fn read(&mut self) {
         let n = self.n;
         for (file, &module) in n.modules.iter().enumerate() {
             let mut env = self.env(file, module);
             env.emit = true;
             self.block(&n.world.files[file].module.body, &mut env);
         }
-        let methods: HashSet<&str> =
-            n.symbols.iter().filter(|s| s.kind == Kind::Method).map(|s| s.name()).collect();
+    }
+
+    fn finish(self) -> Map {
+        let n = self.n;
+        let is_test = |symbol: SymId| n.world.files[n.symbols[symbol].file].is_test;
+        // Real code never calls a method that only a test has.
+        let mut methods: HashSet<(&str, bool)> = HashSet::new();
+        for (id, s) in n.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Method) {
+            methods.insert((s.name(), is_test(id)));
+        }
+        let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
         let mut links: Vec<Link> = self.links.into_values().collect();
         links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
-            .filter(|u| u.why.starts_with("import") || methods.contains(u.name.as_str()))
+            .filter(|u| u.why.starts_with("import") || known(&u.name, is_test(u.from)))
             .collect();
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         Map {
@@ -167,6 +206,7 @@ impl<'a> Linker<'a> {
             yielded: Vec::new(),
             attrs: HashMap::new(),
             waiting: Vec::new(),
+            ever: HashMap::new(),
         }
     }
 
@@ -227,19 +267,7 @@ impl<'a> Linker<'a> {
             }
         }
         let all_end = left.is_empty();
-        let mut left = left.into_iter();
-        let mut joined = left.next().unwrap_or(start);
-        for layer in left {
-            for (name, slot) in layer.slots {
-                match (joined.slots.get_mut(&name), slot) {
-                    (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
-                    (None, slot) => {
-                        joined.slots.insert(name, slot);
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let joined = join_layers(left).unwrap_or(start);
         *env.layers.last_mut().expect("checked above") = joined;
         all_end
     }
@@ -324,10 +352,13 @@ impl<'a> Linker<'a> {
                 let before = env.layers.last().cloned();
                 let ended = self.block(body, env) || self.block(other, env);
                 let after = env.layers.last().cloned();
+                // An error can come at any point, so a catch can see both states.
+                let start = join_layers(before.into_iter().chain(after.clone()));
+                let mut all: Vec<Layer> = start.iter().cloned().collect();
                 let mut left: Vec<Layer> = if ended { Vec::new() } else { after.into_iter().collect() };
                 for catch in catches {
-                    if let (Some(layer), Some(before)) = (env.layers.last_mut(), &before) {
-                        *layer = before.clone();
+                    if let (Some(layer), Some(start)) = (env.layers.last_mut(), &start) {
+                        *layer = start.clone();
                     }
                     if let Some(error) = &catch.error {
                         let val = self.expr(error, Role::Use, env);
@@ -336,31 +367,25 @@ impl<'a> Linker<'a> {
                             layer.slots.insert(name.clone(), Slot::Value(objects(val)));
                         }
                     }
-                    if !self.block(&catch.body, env) {
+                    let ended = self.block(&catch.body, env);
+                    all.extend(env.layers.last().cloned());
+                    if !ended {
                         left.extend(env.layers.last().cloned());
                     }
                 }
-                let all_end = left.is_empty();
-                let mut left = left.into_iter();
-                if let Some(mut joined) = left.next() {
-                    for layer in left {
-                        for (name, slot) in layer.slots {
-                            match (joined.slots.get_mut(&name), slot) {
-                                (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
-                                (None, slot) => {
-                                    joined.slots.insert(name, slot);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    if let Some(layer) = env.layers.last_mut() {
-                        *layer = joined;
-                    }
+                if let (Some(layer), Some(all)) = (env.layers.last_mut(), join_layers(all)) {
+                    *layer = all;
                 }
-                let ended = self.block(last, env);
+                let last_ends = self.block(last, env);
+                let all_end = left.is_empty();
+                // Names set in `finally` stay, so it starts from everything that can reach it.
+                if last.is_empty()
+                    && let (Some(layer), Some(left)) = (env.layers.last_mut(), join_layers(left))
+                {
+                    *layer = left;
+                }
                 // Outside a function nothing is followed, so the rest is always read.
-                return !env.layers.is_empty() && (all_end || ended);
+                return !env.layers.is_empty() && (all_end || last_ends);
             }
             Stmt::Match { subject, cases } => {
                 self.expr(subject, Role::Use, env);
@@ -402,7 +427,8 @@ impl<'a> Linker<'a> {
             f.steps.insert(0, Step { file: env.file, line, what: "imported here" });
         }
         if let Some(layer) = env.layers.last_mut() {
-            layer.slots.insert(name.to_string(), Slot::Bound(found));
+            layer.slots.insert(name.to_string(), Slot::Bound(found.clone()));
+            env.ever.insert(name.to_string(), Slot::Bound(found));
         }
     }
 
@@ -439,7 +465,11 @@ impl<'a> Linker<'a> {
             ExprKind::Name(name) => {
                 let layer = env.layers.iter_mut().rev().find(|l| l.locals.contains(name));
                 if let Some(layer) = layer {
-                    layer.slots.insert(name.clone(), Slot::Value(val));
+                    layer.slots.insert(name.clone(), Slot::Value(val.clone()));
+                    match env.ever.entry(name.clone()).or_insert_with(|| Slot::Value(Vec::new())) {
+                        Slot::Value(old) => merge(old, val),
+                        other => *other = Slot::Value(val),
+                    }
                 } else if !env.layers.is_empty() {
                     // A global name
                     self.expr(target, Role::Use, env);
@@ -570,7 +600,8 @@ impl<'a> Linker<'a> {
     fn bind_definition(&mut self, env: &mut Env<'a>, name: &str, id: SymId) {
         let found = vec![Found { target: Target::Symbol(id), likely: false, steps: Vec::new() }];
         if let Some(layer) = env.layers.last_mut() {
-            layer.slots.insert(name.to_string(), Slot::Bound(found));
+            layer.slots.insert(name.to_string(), Slot::Bound(found.clone()));
+            env.ever.insert(name.to_string(), Slot::Bound(found));
         }
     }
 
@@ -648,8 +679,12 @@ impl<'a> Linker<'a> {
             layer.slots.insert(p.name.clone(), Slot::Value(val));
         }
         env.class_body = None;
+        env.ever = layer.slots.clone();
         env.layers.push(layer);
         self.block(&f.body, env);
+        if let Some(layer) = env.layers.last_mut() {
+            layer.slots = std::mem::take(&mut env.ever);
+        }
         for (id, inner) in std::mem::take(&mut env.waiting) {
             let mut inside = env.clone();
             inside.from = id;
@@ -672,6 +707,11 @@ impl<'a> Linker<'a> {
         {
             let given = self.quiet(default, Role::Use, env);
             val = better(val, because(given, self.step(env, default.line, "default value"), true));
+        }
+        if !informative(&val)
+            && let Some(passed) = self.passed.get(&(env.from, p.name.clone()))
+        {
+            val = passed.clone();
         }
         if val.is_empty()
             && let Some(fixture) = self.fixture(f, p, env.file, env.class)
@@ -1354,6 +1394,7 @@ impl<'a> Linker<'a> {
             let got = match &alt.ty {
                 Ty::Function(f, object) => {
                     self.emit(env, *f, LinkKind::Call, e.line, likely, &alt.why);
+                    self.pass(*f, object.is_some(), args, &given, env);
                     let object = object.filter(|_| self.n.symbols[*f].kind == Kind::Method);
                     self.returned(*f, object)
                 }
@@ -1361,6 +1402,7 @@ impl<'a> Linker<'a> {
                     self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
                     if let Some(init) = self.find_member(*c, "__init__") {
                         self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
+                        self.pass(init, true, args, &given, env);
                     }
                     let step = self.step(env, e.line, "created here");
                     because(one(Ty::Object(*c)), step, false)
@@ -1380,6 +1422,36 @@ impl<'a> Linker<'a> {
             merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
         }
         out
+    }
+
+    /// Remembers what a call gives to parameters that have no type hint.
+    fn pass(&mut self, function: SymId, on_object: bool, args: &[Arg], given: &[Val], env: &Env<'a>) {
+        let n = self.n;
+        let symbol = &n.symbols[function];
+        let is_test = |file: FileId| n.world.files[file].is_test;
+        // What a test gives to real code is often a fake.
+        if !env.emit || (is_test(env.file) && !is_test(symbol.file)) {
+            return;
+        }
+        let Some(Def::Function(f)) = symbol.defs.last() else { return };
+        let skip = usize::from(on_object && symbol.kind == Kind::Method && !has_decorator(f, "staticmethod"));
+        let mut place = skip;
+        for (arg, val) in args.iter().zip(given) {
+            if arg.spread {
+                return;
+            }
+            let param = match &arg.name {
+                Some(name) => f.params.iter().find(|p| p.name == *name),
+                None => f.params.get(place).filter(|p| !p.spread),
+            };
+            place += usize::from(arg.name.is_none());
+            let Some(param) = param else { continue };
+            if param.hint.is_none() && informative(val) && depth(val) < 4 {
+                let step = self.step(env, arg.value.line, "passed here");
+                let val = because(val.clone(), step, true);
+                merge(self.passing.entry((function, param.name.clone())).or_default(), val);
+            }
+        }
     }
 
     fn outside_call(&mut self, name: &str, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Val {
@@ -1660,6 +1732,24 @@ impl<'a> Linker<'a> {
 }
 
 // ---------- helpers ----------
+
+/// What is known after any one of several branches
+fn join_layers(layers: impl IntoIterator<Item = Layer>) -> Option<Layer> {
+    let mut layers = layers.into_iter();
+    let mut joined = layers.next()?;
+    for layer in layers {
+        for (name, slot) in layer.slots {
+            match (joined.slots.get_mut(&name), slot) {
+                (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
+                (None, slot) => {
+                    joined.slots.insert(name, slot);
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(joined)
+}
 
 fn with_why(found: &mut [Found], alt: &Alt) {
     for f in found {
