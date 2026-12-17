@@ -1,5 +1,6 @@
 /target
 *.db
 *.sqlite
+codezen.html
 .DS_Store
 codezen.answers.toml

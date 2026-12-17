@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{link, score, store, world};
+use codezen::{link, score, store, view, world};
 use std::path::PathBuf;
 
 /// Reads many repositories together and says what breaks when you change something.
@@ -58,6 +58,15 @@ enum Command {
         /// Show every place, however many there are
         #[arg(long)]
         all: bool,
+    },
+    /// Write one web page that shows the whole map. It works offline.
+    View {
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// The page to write
+        #[arg(long, default_value = "codezen.html")]
+        page: PathBuf,
     },
     /// Print every link as JSON
     Links {
@@ -164,6 +173,12 @@ fn main() -> Result<()> {
             } else {
                 print!("{}", answer.text(Show { all, proof }));
             }
+        }
+        Command::View { map, page } => {
+            std::fs::write(&page, view::page(&store::open(&map)?)?)
+                .with_context(|| format!("cannot write {}", page.display()))?;
+            println!("Wrote {}. Open it in a browser", page.display());
+            println!("It holds the names of your code, so share it only with people who may see them");
         }
         Command::Links { map, kind } => {
             let links = store::links(&store::open(&map)?, &kind)?;

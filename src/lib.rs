@@ -12,5 +12,6 @@ pub mod score;
 pub mod store;
 pub mod text;
 pub mod types;
+pub mod view;
 pub mod web;
 pub mod world;

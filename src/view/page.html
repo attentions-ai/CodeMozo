@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>CodeZen</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#">CodeZen</a>
+  <div class="search" role="search">
+    <input id="search" type="search" placeholder="Find a function, class, file or repository" autocomplete="off" spellcheck="false"
+      role="combobox" aria-label="Find a function, class, file or repository" aria-expanded="false" aria-controls="found" aria-autocomplete="list">
+    <div id="found" role="listbox" aria-label="What fits" hidden></div>
+  </div>
+  <label class="switch"><input id="tests" type="checkbox"> Show tests</label>
+</header>
+<div class="bar">
+  <nav id="crumbs" aria-label="Where you are"></nav>
+  <nav id="tabs" aria-label="What to show"></nav>
+</div>
+<main id="main"><p class="note">Reading the map…</p></main>
+<p id="said" role="status" class="unseen"></p>
+<noscript><p class="note">This page needs JavaScript. Nothing leaves your computer: the page has no access to the network.</p></noscript>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+{{graph}}
+</script>
+<script>
+{{script}}
+</script>
+</body>
+</html>
