@@ -46,6 +46,48 @@ pub enum ExprKind {
     Other(Vec<Expr>),
 }
 
+impl Expr {
+    /// The expressions directly inside this one
+    pub fn parts(&self) -> Vec<&Expr> {
+        use ExprKind::*;
+        match &self.kind {
+            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) => Vec::new(),
+            Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => vec![e],
+            Call(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
+            Index(e, keys) => std::iter::once(&**e).chain(keys).collect(),
+            Format(parts) => parts.iter().filter_map(|p| if let Part::Value(e) = p { Some(e) } else { None }).collect(),
+            Slice(all) | List(all) | Tuple(all) | Other(all) => all.iter().collect(),
+            Dict(pairs) => pairs.iter().flat_map(|(key, value)| key.iter().chain([value])).collect(),
+            Binary(_, left, right) => vec![left, right],
+            Choice { yes, test, no } => vec![yes, test, no],
+            Lambda(params, body) => params.iter().filter_map(|p| p.default.as_ref()).chain([&**body]).collect(),
+            Comprehension { items, parts, .. } => {
+                let inner = parts.iter().flat_map(|p| match p {
+                    CompPart::For(target, over) => vec![target, over],
+                    CompPart::If(test) => vec![test],
+                });
+                items.iter().chain(inner).collect()
+            }
+        }
+    }
+
+    pub fn last_line(&self) -> Line {
+        self.parts().into_iter().map(Expr::last_line).max().unwrap_or(0).max(self.line)
+    }
+
+    /// Whether the value can hold what `name` means, as in `wrap(name)`. `name()` and `name.x` do not.
+    pub fn passes_on(&self, name: &str) -> bool {
+        let is_start = |e: &Expr| matches!(e.kind, ExprKind::Name(_));
+        match &self.kind {
+            ExprKind::Name(n) => n == name,
+            ExprKind::Call(start, _) | ExprKind::Attr(start, _) | ExprKind::Index(start, _) if is_start(start) => {
+                self.parts()[1..].iter().any(|e| e.passes_on(name))
+            }
+            _ => self.parts().into_iter().any(|e| e.passes_on(name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     Text(String),
