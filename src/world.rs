@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{csharp, python, typescript};
+use crate::{csharp, java, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +31,7 @@ pub enum Lang {
     /// TypeScript and JavaScript, which one reader reads
     TypeScript,
     CSharp,
+    Java,
 }
 
 impl Lang {
@@ -43,8 +44,14 @@ impl Lang {
                 Some(Lang::TypeScript)
             }
             "cs" => Some(Lang::CSharp),
+            "java" => Some(Lang::Java),
             _ => None,
         }
+    }
+
+    /// Whether code is found by namespace, as in C# and Java, and not by file
+    pub fn has_spaces(self) -> bool {
+        matches!(self, Lang::CSharp | Lang::Java)
     }
 }
 
@@ -74,15 +81,15 @@ pub struct Repo {
     pub npm_needs: Vec<NpmNeeds>,
     /// `paths` and `baseUrl` from `tsconfig.json` files
     pub aliases: Vec<Alias>,
-    /// .NET: the names of the projects, which other code asks for as packages
-    pub dotnet_offers: BTreeSet<String>,
-    /// .NET: the packages that the projects ask for
-    pub dotnet_needs: BTreeSet<String>,
-    /// .NET: the projects, each a `.csproj` file
-    pub dotnet_projects: Vec<Project>,
+    /// .NET and Java: the names of the projects, which other code asks for as packages
+    pub build_offers: BTreeSet<String>,
+    /// .NET and Java: the packages that the projects ask for
+    pub build_needs: BTreeSet<String>,
+    /// .NET and Java: the projects, each a `.csproj`, `pom.xml` or `build.gradle` file
+    pub build_projects: Vec<Project>,
 }
 
-/// A .NET project: the folder of its `.csproj` file, and the folders of the projects it refers to
+/// A .NET or Java project: the folder of its build file, and the folders of the projects it refers to
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub dir: String,
@@ -190,7 +197,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
-                    Lang::Python => false,
+                    Lang::Python | Lang::Java => false,
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -202,6 +209,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Python => python::read(source)?,
                     Lang::TypeScript => typescript::read(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
+                    Lang::Java => java::read(source)?,
                 };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })
@@ -218,7 +226,11 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         }
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
-        let (dotnet_offers, dotnet_needs, dotnet_projects) = dotnet(&root, &paths);
+        let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
+        let (offers_java, needs_java, projects_java) = java_builds(&root, &paths);
+        build_offers.extend(offers_java);
+        build_needs.extend(needs_java);
+        build_projects.extend(projects_java);
         world.repos.push(Repo {
             name,
             offers,
@@ -226,9 +238,9 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             packages,
             npm_needs,
             aliases,
-            dotnet_offers,
-            dotnet_needs,
-            dotnet_projects,
+            build_offers,
+            build_needs,
+            build_projects,
         });
         world.files.extend(files);
     }
@@ -288,6 +300,74 @@ fn dotnet(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>
         }
     }
     (offers, needs, projects)
+}
+
+/// Java projects: the artifact each `pom.xml` makes and the ones it asks for, and the modules of
+/// Gradle builds. A project refers to the projects of the repository that it asks for.
+fn java_builds(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let mut needs = BTreeSet::new();
+        let artifact = if name == "pom.xml" {
+            let own = without(&without(&without(&without(&text, "parent"), "dependencyManagement"), "build"), "reporting");
+            for dependency in xml_values(&without(&text, "dependencyManagement"), "<dependency>", "</dependency>") {
+                if let Some(a) = xml_values(&dependency, "<artifactId>", "</artifactId>").first() {
+                    needs.insert(a.trim().to_lowercase());
+                }
+            }
+            xml_values(&own, "<artifactId>", "</artifactId>").first().map(|a| a.trim().to_lowercase())
+        } else {
+            // `project(':core')` and `"group:artifact:1.0"`
+            for quote in ['\'', '"'] {
+                for value in xml_values(&text, &quote.to_string(), &quote.to_string()) {
+                    let parts: Vec<&str> = value.split(':').collect();
+                    if parts.len() >= 2 && !value.contains(' ') && !value.contains('/') {
+                        needs.insert(parts[if parts[0].is_empty() { parts.len() - 1 } else { 1 }].to_lowercase());
+                    }
+                }
+            }
+            Some(dir.rsplit('/').next().unwrap_or("").to_lowercase()).filter(|n| !n.is_empty())
+        };
+        match found.iter_mut().find(|(d, ..)| *d == dir) {
+            Some((_, _, known)) => known.extend(needs),
+            None => found.push((dir, artifact.unwrap_or_default(), needs)),
+        }
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, artifact, asks) in &found {
+        let refers_to = found.iter().filter(|(d, a, _)| d != dir && !a.is_empty() && asks.contains(a)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to });
+        if !artifact.is_empty() {
+            offers.insert(artifact.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// The text without each `<tag>...</tag>`
+fn without(text: &str, tag: &str) -> String {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(&open) {
+        out.push_str(&rest[..at]);
+        match rest[at..].find(&close) {
+            Some(end) => rest = &rest[at + end + close.len()..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The text between each `start` and the `end` after it

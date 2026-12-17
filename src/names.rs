@@ -151,7 +151,7 @@ pub struct Names<'a> {
     pub extensions: HashMap<String, Vec<SymId>>,
     /// C#: the other parts of a partial class
     parts: HashMap<SymId, Vec<SymId>>,
-    /// C#: the project that holds each file, as its place in `dotnet_projects`
+    /// C#: the project that holds each file, as its place in `build_projects`
     projects: HashMap<FileId, usize>,
     /// C#: the projects that each project refers to, also through others
     reaches: HashMap<(RepoId, usize), HashSet<usize>>,
@@ -232,9 +232,9 @@ impl<'a> Names<'a> {
     fn namespaces(&mut self) {
         let world = self.world;
         let sharp = |f: &&crate::world::File| f.lang == Lang::CSharp;
-        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::CSharp) {
+        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang.has_spaces()) {
             // The deepest folder with a `.csproj` above the file
-            let projects = &world.repos[file.repo].dotnet_projects;
+            let projects = &world.repos[file.repo].build_projects;
             let inside = |p: &(usize, &crate::world::Project)| p.1.dir.is_empty() || file.path.starts_with(&format!("{}/", p.1.dir));
             if let Some((at, _)) = projects.iter().enumerate().filter(inside).max_by_key(|(_, p)| p.dir.len()) {
                 self.projects.insert(id, at);
@@ -252,12 +252,12 @@ impl<'a> Names<'a> {
             }
         }
         for (repo, r) in world.repos.iter().enumerate() {
-            for start in 0..r.dotnet_projects.len() {
+            for start in 0..r.build_projects.len() {
                 let mut seen = HashSet::new();
                 let mut todo = vec![start];
                 while let Some(p) = todo.pop() {
-                    for dir in &r.dotnet_projects[p].refers_to {
-                        if let Some(next) = r.dotnet_projects.iter().position(|q| &q.dir == dir)
+                    for dir in &r.build_projects[p].refers_to {
+                        if let Some(next) = r.build_projects.iter().position(|q| &q.dir == dir)
                             && seen.insert(next)
                         {
                             todo.push(next);
@@ -365,11 +365,11 @@ impl<'a> Names<'a> {
                 return list.into_iter().map(|c| found(c, likely)).collect();
             }
         }
-        let asks = &self.world.repos[repo].dotnet_needs;
+        let asks = &self.world.repos[repo].build_needs;
         let mut out: Vec<Found> = others
             .into_iter()
             .map(|c| {
-                let offers = &self.world.repos[self.world.files[self.symbols[c].file].repo].dotnet_offers;
+                let offers = &self.world.repos[self.world.files[self.symbols[c].file].repo].build_offers;
                 found(c, !offers.iter().any(|o| asks.contains(o)))
             })
             .collect();
@@ -715,7 +715,7 @@ impl<'a> Names<'a> {
         match self.world.files[file].lang {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
-            Lang::CSharp => false,
+            Lang::CSharp | Lang::Java => false,
         }
     }
 
@@ -785,8 +785,8 @@ impl<'a> Names<'a> {
         let quiet = match lang {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
-            // A file's `using` directives count in that file only.
-            Lang::CSharp => outside,
+            // A file's `using` directives and imports count in that file only.
+            Lang::CSharp | Lang::Java => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
