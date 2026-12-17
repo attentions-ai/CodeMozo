@@ -207,4 +207,8 @@ pub struct Module {
     /// The names that other files can import, when the language says so. A Python file passes
     /// on every name.
     pub exports: Option<std::collections::BTreeSet<String>>,
+    /// C#: each type the file declares, with its namespace and its number of type parameters
+    pub spaces: Vec<(String, String, usize)>,
+    /// C#: `global using` directives, which count in every file of the project
+    pub shared: Vec<Stmt>,
 }

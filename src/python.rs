@@ -16,6 +16,8 @@ pub fn read(source: &str) -> Result<Module> {
         lines: source.lines().count() as Line,
         has_errors: root.has_error(),
         exports: None,
+        spaces: Vec::new(),
+        shared: Vec::new(),
     })
 }
 

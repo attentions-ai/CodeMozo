@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{python, typescript};
+use crate::{csharp, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,7 @@ pub enum Lang {
     Python,
     /// TypeScript and JavaScript, which one reader reads
     TypeScript,
+    CSharp,
 }
 
 impl Lang {
@@ -41,6 +42,7 @@ impl Lang {
             "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" if !name.ends_with(".min.js") => {
                 Some(Lang::TypeScript)
             }
+            "cs" => Some(Lang::CSharp),
             _ => None,
         }
     }
@@ -72,6 +74,19 @@ pub struct Repo {
     pub npm_needs: Vec<NpmNeeds>,
     /// `paths` and `baseUrl` from `tsconfig.json` files
     pub aliases: Vec<Alias>,
+    /// .NET: the names of the projects, which other code asks for as packages
+    pub dotnet_offers: BTreeSet<String>,
+    /// .NET: the packages that the projects ask for
+    pub dotnet_needs: BTreeSet<String>,
+    /// .NET: the projects, each a `.csproj` file
+    pub dotnet_projects: Vec<Project>,
+}
+
+/// A .NET project: the folder of its `.csproj` file, and the folders of the projects it refers to
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Project {
+    pub dir: String,
+    pub refers_to: Vec<String>,
 }
 
 /// The folder of a `package.json`, and the packages it asks for
@@ -171,8 +186,12 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             .filter_map(|p| {
                 let path = relative(&root, p);
                 let lang = Lang::of(&path)?;
-                let built = lang == Lang::TypeScript
-                    && (is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT));
+                let built = match lang {
+                    Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
+                    // What the C# compiler writes
+                    Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
+                    Lang::Python => false,
+                };
                 (!built).then_some((p, path, lang))
             })
             .map(|(p, path, lang)| -> Result<File> {
@@ -182,6 +201,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                 let module = match lang {
                     Lang::Python => python::read(source)?,
                     Lang::TypeScript => typescript::read(source, &path)?,
+                    Lang::CSharp => csharp::read(source)?,
                 };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })
@@ -198,7 +218,18 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         }
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
-        world.repos.push(Repo { name, offers, needs, packages, npm_needs, aliases });
+        let (dotnet_offers, dotnet_needs, dotnet_projects) = dotnet(&root, &paths);
+        world.repos.push(Repo {
+            name,
+            offers,
+            needs,
+            packages,
+            npm_needs,
+            aliases,
+            dotnet_offers,
+            dotnet_needs,
+            dotnet_projects,
+        });
         world.files.extend(files);
     }
     Ok(world)
@@ -211,11 +242,65 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn is_test(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e"))
+    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e") || d.ends_with("Tests") || d.ends_with(".Test"))
         || name == "conftest.py"
         || name.starts_with("test_")
         || name.ends_with("_test.py")
         || [".spec.", ".test.", ".e2e-spec."].iter().any(|t| name.contains(t))
+}
+
+/// .NET projects: what each `.csproj` is named and the packages it asks for
+fn dotnet(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "csproj")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let refers_to = xml_values(&text, "<ProjectReference Include=\"", "\"")
+            .into_iter()
+            .map(|r| {
+                let file = clean(&join(&dir, &r.replace('\\', "/")));
+                file.rsplit_once('/').map_or("", |(d, _)| d).to_string()
+            })
+            .collect();
+        projects.push(Project { dir, refers_to });
+        if let Some(stem) = path.file_stem() {
+            offers.insert(stem.to_string_lossy().to_lowercase());
+        }
+        for key in ["AssemblyName", "PackageId"] {
+            for value in xml_values(&text, &format!("<{key}>"), &format!("</{key}>")) {
+                if !value.contains("$(") {
+                    offers.insert(value.to_lowercase());
+                }
+            }
+        }
+        for value in xml_values(&text, "<PackageReference Include=\"", "\"") {
+            needs.insert(value.to_lowercase());
+        }
+    }
+    // Older projects list their packages in `packages.config`.
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "packages.config")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for value in xml_values(&text, "<package id=\"", "\"") {
+            needs.insert(value.to_lowercase());
+        }
+    }
+    (offers, needs, projects)
+}
+
+/// The text between each `start` and the `end` after it
+fn xml_values(text: &str, start: &str, end: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(start) {
+        rest = &rest[at + start.len()..];
+        let Some(stop) = rest.find(end) else { break };
+        out.push(rest[..stop].trim().to_string());
+        rest = &rest[stop..];
+    }
+    out
 }
 
 fn is_built(path: &str) -> bool {

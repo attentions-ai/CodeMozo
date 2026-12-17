@@ -28,7 +28,8 @@ pub fn read(source: &str, path: &str) -> Result<Module> {
     prototypes(&mut body);
     // A file that exports nothing that this reader knows may use a way it does not know.
     let exports = Some(reader.exports.take()).filter(|e| !e.is_empty());
-    Ok(Module { doc: None, body, lines: source.lines().count() as Line, has_errors: root.has_error(), exports })
+    let lines = source.lines().count() as Line;
+    Ok(Module { doc: None, body, lines, has_errors: root.has_error(), exports, spaces: Vec::new(), shared: Vec::new() })
 }
 
 struct Reader<'s> {

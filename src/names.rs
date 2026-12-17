@@ -489,6 +489,7 @@ impl<'a> Names<'a> {
         match self.world.files[file].lang {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
+            Lang::CSharp => false,
         }
     }
 
@@ -557,6 +558,7 @@ impl<'a> Names<'a> {
         let quiet = match self.world.files[file].lang {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
+            Lang::CSharp => false,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
