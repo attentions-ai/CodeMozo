@@ -1,0 +1,5 @@
+{
+  "packageDirectories": [{ "path": "force-app", "package": "Tide Kit", "default": true }],
+  "namespace": "",
+  "sourceApiVersion": "64.0"
+}

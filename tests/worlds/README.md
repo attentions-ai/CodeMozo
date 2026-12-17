@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C#, Java and PHP files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C#, Java, PHP and Apex files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -37,6 +37,9 @@ A few rules:
 - In PHP, the traits a class uses are its parents, and their methods come before those of the class
   it extends. After `$x instanceof Ship &&`, and inside `if ($x instanceof Ship)`, `$x` is a Ship.
   An anonymous class is named `Parent$line`, after the class it extends and its line.
+- In Apex, a name may be written in any case: it means the class or method declared with that name.
+  A trigger is a function named after the trigger. A property whose `get` or `set` runs code is a
+  function of the class, and reading it is a use of that function.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 that says how two database tables belong together), `inherits`, `overrides`, `web`.

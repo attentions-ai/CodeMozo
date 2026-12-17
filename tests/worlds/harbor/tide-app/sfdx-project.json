@@ -1,0 +1,7 @@
+{
+  "packageDirectories": [
+    { "path": "force-app", "package": "Tide App", "default": true, "dependencies": [{ "package": "Tide Kit@1.0.0-1" }] }
+  ],
+  "namespace": "",
+  "sourceApiVersion": "64.0"
+}
