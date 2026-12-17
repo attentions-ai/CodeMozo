@@ -140,6 +140,7 @@ name = "codezen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "clap",
  "rayon",
  "rusqlite",
@@ -150,6 +151,7 @@ dependencies = [
  "tree-sitter-c-sharp",
  "tree-sitter-go",
  "tree-sitter-java",
+ "tree-sitter-language",
  "tree-sitter-php",
  "tree-sitter-python",
  "tree-sitter-sfapex",

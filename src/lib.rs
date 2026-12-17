@@ -11,6 +11,7 @@ pub mod lists;
 pub mod map;
 pub mod names;
 pub mod pbl;
+pub mod powerbuilder;
 pub mod php;
 pub mod python;
 pub mod score;
