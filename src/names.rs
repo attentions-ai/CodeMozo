@@ -143,8 +143,8 @@ pub struct Names<'a> {
     js_builtins: HashSet<&'static str>,
     node_modules: HashSet<&'static str>,
     places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
-    /// C#: the files that declare types in each namespace
-    spaces: HashMap<String, Vec<FileId>>,
+    /// C#: the files that declare each name of each namespace
+    spaces: HashMap<String, HashMap<String, Vec<FileId>>>,
     /// C#: every namespace, and every namespace that holds one
     space_names: HashSet<String>,
     /// C#: extension methods by name
@@ -239,8 +239,8 @@ impl<'a> Names<'a> {
             if let Some((at, _)) = projects.iter().enumerate().filter(inside).max_by_key(|(_, p)| p.dir.len()) {
                 self.projects.insert(id, at);
             }
-            for (_, space, _) in &file.module.spaces {
-                let files = self.spaces.entry(space.clone()).or_default();
+            for (declared, space, _) in &file.module.spaces {
+                let files = self.spaces.entry(space.clone()).or_default().entry(declared.clone()).or_default();
                 if files.last() != Some(&id) {
                     files.push(id);
                 }
@@ -336,7 +336,7 @@ impl<'a> Names<'a> {
         let repo = self.world.files[file].repo;
         let mut near: [Vec<SymId>; 3] = Default::default();
         let mut others = Vec::new();
-        for &f in self.spaces.get(space).into_iter().flatten() {
+        for &f in self.spaces.get(space).and_then(|names| names.get(name)).into_iter().flatten() {
             let module = &self.world.files[f].module;
             if !module.spaces.iter().any(|(n, s, a)| n == name && s == space && arity.is_none_or(|want| *a == want)) {
                 continue;
