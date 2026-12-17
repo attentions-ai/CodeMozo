@@ -338,6 +338,26 @@ impl<'a> Linker<'a> {
             Stmt::Change(target, value) => {
                 self.expr(value, Role::Use, env);
                 self.expr(target, Role::Use, env);
+                if let ExprKind::Index(base, _) = &target.kind {
+                    let held = self.quiet(base, Role::Base, env);
+                    self.item(&held, "__setitem__", base.line, env);
+                }
+            }
+            Stmt::Delete(targets) => {
+                for target in targets {
+                    match &target.kind {
+                        ExprKind::Index(base, keys) => {
+                            let held = self.expr(base, Role::Base, env);
+                            for k in keys {
+                                self.expr(k, Role::Use, env);
+                            }
+                            self.item(&held, "__delitem__", base.line, env);
+                        }
+                        _ => {
+                            self.expr(target, Role::Use, env);
+                        }
+                    }
+                }
             }
             Stmt::Expr(e) => {
                 self.expr(e, Role::Use, env);
@@ -527,17 +547,31 @@ impl<'a> Linker<'a> {
                 }
             }
             ExprKind::Index(base, keys) => {
-                self.expr(base, Role::Base, env);
+                let held = self.expr(base, Role::Base, env);
                 let mut key = Vec::new();
                 for k in keys {
                     key = self.expr(k, Role::Use, env);
                 }
+                self.item(&held, "__setitem__", base.line, env);
                 self.add_to(base, key, val, env);
             }
             _ => {
                 self.expr(target, Role::Use, env);
             }
         }
+    }
+
+    /// `x[key]`, `x[key] = item` and `del x[key]` each run a method of `x`. Gives what it returns.
+    fn item(&mut self, held: &Val, method: &str, line: Line, env: &Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for alt in held {
+            let Ty::Object(class) = alt.ty else { continue };
+            if let Some(m) = self.find_member(class, method) {
+                self.emit(env, m, LinkKind::Call, line, alt.likely, &alt.why);
+                merge(&mut out, self.returned(m, Some(class)));
+            }
+        }
+        out
     }
 
     /// `list.append(item)` and `dict[key] = item` say what a local list or dict holds.
@@ -1070,21 +1104,13 @@ impl<'a> Linker<'a> {
                 }
                 let mut out = Vec::new();
                 for alt in &val {
-                    match alt.ty {
-                        // `Repository[Ship]`
-                        Ty::Class(c) => {
-                            self.emit(env, c, LinkKind::Ref, base.line, alt.likely, &alt.why);
-                            out.push(alt.clone());
-                        }
-                        Ty::Object(c) => {
-                            if let Some(m) = self.find_member(c, "__getitem__") {
-                                self.emit(env, m, LinkKind::Call, base.line, alt.likely, &alt.why);
-                                merge(&mut out, self.returned(m, Some(c)));
-                            }
-                        }
-                        _ => {}
+                    // `Repository[Ship]`
+                    if let Ty::Class(c) = alt.ty {
+                        self.emit(env, c, LinkKind::Ref, base.line, alt.likely, &alt.why);
+                        out.push(alt.clone());
                     }
                 }
+                merge(&mut out, self.item(&val, "__getitem__", base.line, env));
                 let key = match &keys[..] {
                     [Expr { kind: Int(i), .. }] => Some(*i),
                     _ => None,

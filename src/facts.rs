@@ -164,6 +164,8 @@ pub enum Stmt {
     Assign { targets: Vec<Expr>, hint: Option<Expr>, value: Option<Expr> },
     /// `x += value`
     Change(Expr, Expr),
+    /// `del x, y[0]`
+    Delete(Vec<Expr>),
     Expr(Expr),
     Return(Option<Expr>, Line),
     Raise(Vec<Expr>),

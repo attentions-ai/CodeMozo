@@ -110,8 +110,14 @@ impl<'s> Reader<'s> {
                 out.push(Stmt::Return(value, self.line(node)));
             }
             "raise_statement" => out.push(Stmt::Raise(self.exprs(node))),
-            "assert_statement" | "delete_statement" => {
-                out.push(Stmt::Expr(self.other_expr(node)));
+            "assert_statement" => out.push(Stmt::Expr(self.other_expr(node))),
+            "delete_statement" => {
+                // `del a, b` is one list of two things.
+                let targets = self.exprs(node).into_iter().flat_map(|e| match e.kind {
+                    ExprKind::Tuple(all) | ExprKind::List(all) | ExprKind::Other(all) => all,
+                    _ => vec![e],
+                });
+                out.push(Stmt::Delete(targets.collect()));
             }
             "global_statement" | "nonlocal_statement" => {
                 out.push(Stmt::Global(children(node).into_iter().map(|n| self.text(n)).collect()));
