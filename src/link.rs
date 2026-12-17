@@ -1597,7 +1597,7 @@ impl<'a> Linker<'a> {
                     }
                     "Awaitable" => keys.first().map(|k| self.hint(k, env)).unwrap_or_default(),
                     "Coroutine" => keys.last().map(|k| self.hint(k, env)).unwrap_or_default(),
-                    "tuple" | "Tuple" if !matches!(keys.last(), Some(Expr { kind: Plain, .. })) => {
+                    "tuple" | "Tuple" if !matches!(keys.last(), Some(Expr { kind: ExprKind::Plain, .. })) => {
                         one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect()))
                     }
                     "list" | "List" | "set" | "Set" | "frozenset" | "FrozenSet" | "Sequence" | "Iterable" | "Iterator"
