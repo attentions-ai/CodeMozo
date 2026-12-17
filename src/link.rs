@@ -415,6 +415,7 @@ impl<'a> Linker<'a> {
             }
             Stmt::For { target, over, body, other } => {
                 let val = self.expr(over, Role::Use, env);
+                self.forget_declared(target, env);
                 self.set(target, items(&val), env);
                 self.branches(vec![(body, None), (&[], None)], env);
                 self.block(other, env);
@@ -514,6 +515,12 @@ impl<'a> Linker<'a> {
     }
 
     fn assign(&mut self, targets: &'a [Expr], hint: Option<&'a Expr>, value: Option<&'a Expr>, env: &mut Env<'a>) {
+        // Go: `x := value` declares `x` anew, with the type of the value.
+        let declares = matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::golang::DECLARES);
+        let hint = hint.filter(|_| !declares);
+        if declares {
+            targets.iter().for_each(|t| self.forget_declared(t, env));
+        }
         let from = env.from;
         // `name = value` at the top of a file: the links belong to that name.
         if let ([one], true, None) = (targets, env.layers.is_empty(), env.class_body)
@@ -552,6 +559,18 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// Go: a variable that the code declares again, in a loop or with `:=`, may get another type.
+    fn forget_declared(&self, target: &Expr, env: &mut Env<'a>) {
+        if self.n.world.files[env.file].lang != Lang::Go {
+            return;
+        }
+        for (name, _) in crate::names::target_names(target) {
+            if let Some(layer) = env.layers.iter_mut().rev().find(|l| l.locals.contains(name)) {
+                layer.declared.remove(name);
+            }
+        }
+    }
+
     fn step(&self, env: &Env<'a>, line: Line, what: &'static str) -> Step {
         Step { file: env.file, line, what }
     }
@@ -560,10 +579,16 @@ impl<'a> Linker<'a> {
     fn set(&mut self, target: &'a Expr, val: Val, env: &mut Env<'a>) {
         match &target.kind {
             ExprKind::Name(name) => {
+                // Go: a variable keeps the type of the value it was declared with.
+                let go = self.n.world.files[env.file].lang == Lang::Go;
                 let layer = env.layers.iter_mut().rev().find(|l| l.locals.contains(name));
                 if let Some(layer) = layer {
                     let val = match layer.declared.get(name) {
                         Some(declared) => better(declared.clone(), val),
+                        None if go && informative(&val) => {
+                            layer.declared.insert(name.clone(), val.clone());
+                            val
+                        }
                         None => val,
                     };
                     layer.slots.insert(name.clone(), Slot::Value(val.clone()));
@@ -1489,10 +1514,11 @@ impl<'a> Linker<'a> {
                 None => {}
             }
         }
-        // In PHP a method is always called through `$this` or the class.
+        // In PHP a method is always called through `$this` or the class, and in Go through its
+        // receiver.
         if sharp
             && !env.typing
-            && self.n.world.files[env.file].lang != Lang::Php
+            && !matches!(self.n.world.files[env.file].lang, Lang::Php | Lang::Go)
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
@@ -1582,7 +1608,8 @@ impl<'a> Linker<'a> {
     fn overload(&mut self, method: SymId, object: Option<SymId>, count: usize) -> Option<SymId> {
         let n = self.n;
         let fits = |m: SymId| n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(f) if !takes(f, count)));
-        if fits(method) || n.symbols[method].kind != Kind::Method {
+        // Go has no overloads.
+        if fits(method) || n.symbols[method].kind != Kind::Method || n.world.files[n.symbols[method].file].lang == Lang::Go {
             return Some(method);
         }
         let Some(owner) = n.symbols[method].parent else { return Some(method) };
@@ -2087,6 +2114,21 @@ impl<'a> Linker<'a> {
                     each(items(given.last().unwrap_or(&first)))
                 }
                 "enumerate" => each(one(Ty::Tuple(vec![outside("builtins.int"), items(&first)]))),
+                // Go: `append(items, x)` is the list, and a loop over a value gets pairs: the key
+                // and value of a map, the place and item of anything else.
+                "append" => first,
+                "range!" => each(
+                    first
+                        .iter()
+                        .map(|a| {
+                            let pair = match &a.ty {
+                                Ty::Dict(keys, values) => vec![keys.clone(), values.clone()],
+                                _ => vec![outside("builtins.int"), items(&vec![a.clone()])],
+                            };
+                            Alt { ty: Ty::Tuple(pair), ..a.clone() }
+                        })
+                        .collect(),
+                ),
                 "zip" => each(one(Ty::Tuple(given.iter().map(items).collect()))),
                 "next" | "anext" => items(&first),
                 "max" | "min" if given.len() == 1 => items(&first),
@@ -2305,6 +2347,7 @@ impl<'a> Linker<'a> {
 
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let go = self.n.world.files[env.file].lang == Lang::Go;
         let java = self.n.world.files[env.file].lang.is_java_like();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let mut out = Vec::new();
@@ -2312,6 +2355,14 @@ impl<'a> Linker<'a> {
             let got = match &f.target {
                 Target::Symbol(s) if self.n.symbols[*s].kind == Kind::Class => one(Ty::Object(*s)),
                 Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
+                    // Go: the types that its reader writes
+                    "[]" | "chan" if go => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    "map" if go => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
+                    "tuple" if go => one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect())),
+                    n if go => outside(n),
                     // Java
                     n if java && crate::java::is_collection(n) => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())

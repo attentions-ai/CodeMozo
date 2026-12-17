@@ -283,7 +283,12 @@ impl<'a> Names<'a> {
         let partial = |d: &Def| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "partial")));
         for (id, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Class) {
             let file = &world.files[s.file];
-            if file.lang != Lang::CSharp || !s.defs.iter().any(partial) {
+            if !matches!(file.lang, Lang::CSharp | Lang::Go) || !s.defs.iter().any(partial) {
+                continue;
+            }
+            // Go: the parts of a type are the files of its package that declare its methods.
+            if let Some((space, _)) = &file.module.package {
+                groups.entry((file.repo, None, space.as_str(), s.qual.clone())).or_default().push(id);
                 continue;
             }
             let top = s.qual.split('.').next().unwrap_or("");
@@ -336,10 +341,12 @@ impl<'a> Names<'a> {
             let declared = module.spaces.iter().filter(|(n, s, _)| n == name && s == space);
             let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
+            // PHP: a namespace also holds functions, and a Go package its variables too.
+            let go = self.world.files[f].lang == Lang::Go;
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
-                    // PHP: a namespace also holds functions
                     Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
+                    Binding::Symbol(s) if go && self.symbols[s].kind == Kind::Variable => Some(s),
                     _ => None,
                 })
                 .collect();
@@ -383,10 +390,11 @@ impl<'a> Names<'a> {
     /// C#: the namespace `name` as this file sees it, inside its own namespaces first
     fn space_named(&self, file: FileId, name: &str) -> Option<Target> {
         let module = &self.world.files[file].module;
-        // A Java name is never inside the package of the file, Apex has no packages, and PHP's
-        // reader writes names in full.
+        // A Java name is never inside the package of the file, Apex has no packages, PHP's reader
+        // writes names in full, and Go names a package only by importing it.
         let mut around: Vec<&str> = match self.world.files[file].lang {
             Lang::Java | Lang::Php | Lang::Apex => Vec::new(),
+            Lang::Go => return None,
             _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
         };
         around.push("");
@@ -451,8 +459,14 @@ impl<'a> Names<'a> {
                 }
                 Stmt::Class(c) => {
                     let after = c.bases.iter().map(|b| b.value.last_line()).max().unwrap_or(0).max(c.line);
-                    self.replace(inside, &c.name, start, after, Some(Kind::Class));
-                    let id = self.add(file, inside, &c.name, Kind::Class, c.line, c.end, after, Def::Class(c));
+                    // Go: the methods of a type that another file declares. They name nothing here.
+                    let id = match c.decorators.iter().any(|d| matches!(&d.kind, ExprKind::Name(n) if n == "methods")) {
+                        true => self.add_hidden(file, inside, &c.name, Kind::Class, c.line, c.end, Def::Class(c)),
+                        false => {
+                            self.replace(inside, &c.name, start, after, Some(Kind::Class));
+                            self.add(file, inside, &c.name, Kind::Class, c.line, c.end, after, Def::Class(c))
+                        }
+                    };
                     self.by_def.insert(address(c), id);
                     self.scopes.entry(id).or_default();
                     self.define(&c.body, file, id);
@@ -721,6 +735,7 @@ impl<'a> Names<'a> {
         match self.world.files[file].lang {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
+            Lang::Go => crate::golang::BUILTINS.contains(&name),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
     }
@@ -807,7 +822,7 @@ impl<'a> Names<'a> {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => outside,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
