@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{csharp, java, python, typescript};
+use crate::{csharp, java, php, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ pub enum Lang {
     TypeScript,
     CSharp,
     Java,
+    Php,
 }
 
 impl Lang {
@@ -45,13 +46,14 @@ impl Lang {
             }
             "cs" => Some(Lang::CSharp),
             "java" => Some(Lang::Java),
+            "php" => Some(Lang::Php),
             _ => None,
         }
     }
 
-    /// Whether code is found by namespace, as in C# and Java, and not by file
+    /// Whether code is found by namespace, as in C#, Java and PHP, and not by file
     pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java)
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php)
     }
 }
 
@@ -197,7 +199,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
-                    Lang::Python | Lang::Java => false,
+                    Lang::Python | Lang::Java | Lang::Php => false,
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -210,6 +212,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::TypeScript => typescript::read(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
+                    Lang::Php => php::read(source)?,
                 };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })

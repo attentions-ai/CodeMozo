@@ -719,7 +719,7 @@ impl<'a> Names<'a> {
         match self.world.files[file].lang {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
-            Lang::CSharp | Lang::Java => false,
+            Lang::CSharp | Lang::Java | Lang::Php => false,
         }
     }
 
@@ -790,7 +790,7 @@ impl<'a> Names<'a> {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java => outside,
+            Lang::CSharp | Lang::Java | Lang::Php => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
