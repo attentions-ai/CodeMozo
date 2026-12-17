@@ -188,6 +188,8 @@ impl<'s> Reader<'s> {
         let mut current: Option<usize> = None;
         let mut declared_events: Vec<(usize, Function)> = Vec::new();
         let function_object = self.kind == "srf";
+        // The name of a global function's object, by which PowerBuilder finds the function
+        let mut object_name: Option<String> = None;
         // The object is the type declared `global`. The types before it are its structures.
         let mut main: Option<usize> = None;
         for node in named(root) {
@@ -216,6 +218,7 @@ impl<'s> Reader<'s> {
                     let global = children(node).iter().any(|c| c.kind() == "global");
                     // A global function is no class: its function is what other code uses.
                     if function_object && global {
+                        object_name = self.field_name(node, "name");
                         current = None;
                         continue;
                     }
@@ -278,7 +281,10 @@ impl<'s> Reader<'s> {
             classes[at].class.body.push(Stmt::Function(f));
         }
         for f in functions {
-            spaces.push((f.name.clone(), SPACE.into(), 0));
+            // A function object saved under another name keeps a function that no name finds.
+            if object_name.as_ref().is_none_or(|o| o.eq_ignore_ascii_case(&f.name)) {
+                spaces.push((f.name.clone(), SPACE.into(), 0));
+            }
             body.push(Stmt::Function(f));
         }
         if let Some(m) = main_of(main, &classes)
@@ -893,6 +899,13 @@ mod tests {
         assert_eq!(c.name, "n_berth");
         let Some(Stmt::Class(slot)) = c.body.first() else { panic!("{:?}", c.body) };
         assert_eq!((slot.name.as_str(), slot.body.len()), ("os_slot", 1));
+    }
+
+    #[test]
+    fn a_function_object_under_another_name_offers_nothing() {
+        let m = module("global type f_tide_old from function_object\nend type\n\nforward prototypes\nglobal function long f_tide (string as_port)\nend prototypes\n\nglobal function long f_tide (string as_port);return 0\nend function\n", "srf");
+        assert!(m.spaces.is_empty());
+        assert!(matches!(&m.body[1], Stmt::Function(f) if f.name == "f_tide"));
     }
 
     #[test]
