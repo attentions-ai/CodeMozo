@@ -126,6 +126,9 @@ struct Order {
     classes: Vec<SymId>,
     /// Some parent class was not read, so a missing method may be there.
     outside: bool,
+    /// Parents that may each be the one the code names, as a PowerBuilder object that two
+    /// libraries hold. A method found in one of them may be in the other instead.
+    choices: Vec<SymId>,
 }
 
 struct Linker<'a> {
@@ -993,8 +996,8 @@ impl<'a> Linker<'a> {
             return known.clone();
         }
         // While it is being worked out, a class that inherits from itself ends here.
-        self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true }));
-        let (mut parents, mut outside) = (Vec::new(), false);
+        self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true, choices: Vec::new() }));
+        let (mut parents, mut outside, mut choices) = (Vec::new(), false, Vec::new());
         let n = self.n;
         let parts = n.parts_of(class);
         let defs = std::iter::once(class).chain(parts.iter().copied()).flat_map(|p| n.symbols[p].defs.iter().map(move |d| (p, d)));
@@ -1012,6 +1015,13 @@ impl<'a> Linker<'a> {
                 };
                 let found = self.place(parent, &env);
                 outside |= found.is_empty();
+                let classes = |f: &Found| matches!(f.target, Target::Symbol(s) if n.symbols[s].kind == Kind::Class);
+                if found.iter().filter(|f| classes(f)).count() > 1 && found.iter().any(|f| f.likely) {
+                    choices.extend(found.iter().filter_map(|f| match f.target {
+                        Target::Symbol(s) if classes(f) && s != class => Some(s),
+                        _ => None,
+                    }));
+                }
                 for f in found {
                     match f.target {
                         Target::Symbol(s) if n.symbols[s].kind == Kind::Class => {
@@ -1032,6 +1042,7 @@ impl<'a> Linker<'a> {
         for p in &parents {
             let above = self.order(*p);
             outside |= above.outside;
+            choices.extend(above.choices.iter().filter(|c| !choices.contains(c)).copied().collect::<Vec<_>>());
             lists.push(above.classes.clone());
         }
         lists.push(parents);
@@ -1052,9 +1063,49 @@ impl<'a> Linker<'a> {
                 l.retain(|c| *c != next);
             }
         }
-        let order = Rc::new(Order { classes, outside });
+        let order = Rc::new(Order { classes, outside, choices });
         self.orders.insert(class, order.clone());
         order
+    }
+
+    /// The same method in the other parents the code may mean, when `first` was found in one of
+    /// them or above it. Empty when the class itself, or a parent before the choice, has it.
+    fn other_members(&mut self, class: SymId, name: &str, first: SymId) -> Vec<SymId> {
+        let order = self.order(class);
+        if order.choices.is_empty() {
+            return Vec::new();
+        }
+        let at = |c: &SymId| order.classes.iter().position(|x| x == c);
+        let found_at = order.classes.iter().position(|c| self.n.member(*c, name) == Some(first));
+        let choice_at = order.choices.iter().filter_map(at).min();
+        if found_at.is_none_or(|f| choice_at.is_none_or(|c| f < c)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for parent in order.choices.clone() {
+            if let Some(m) = self.find_member(parent, name)
+                && m != first
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    /// `use_member` for each method the code may mean
+    fn use_members(&mut self, first: SymId, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let others = self.other_members(class, name, first);
+        if others.is_empty() {
+            return self.use_member(first, class, alt, role, line, env);
+        }
+        let mut either = alt.clone();
+        either.likely = true;
+        let mut out = self.use_member(first, class, &either, role, line, env);
+        for m in others {
+            merge(&mut out, self.use_member(m, class, &either, role, line, env));
+        }
+        out
     }
 
     /// `__init__` in Python, `constructor` in TypeScript
@@ -1860,7 +1911,7 @@ impl<'a> Linker<'a> {
                 Ty::Class(class) => {
                     let class = *class;
                     match self.find_member(class, name) {
-                        Some(m) => self.use_member(m, class, &alt, role, line, env),
+                        Some(m) => self.use_members(m, class, name, &alt, role, line, env),
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
                             let val = self.find_attr(class, name);
@@ -1876,7 +1927,7 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) => {
                     let class = *class;
                     match self.find_member(class, name) {
-                        Some(m) => self.use_member(m, class, &alt, role, line, env),
+                        Some(m) => self.use_members(m, class, name, &alt, role, line, env),
                         None => self.object_attr(class, name, &alt, role, line, env),
                     }
                 }
