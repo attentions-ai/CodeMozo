@@ -15,9 +15,45 @@ The first version reads Python. It is being built; see [the design](docs/design.
 ```bash
 cargo install --path .
 codezen index ~/code          # a folder of repositories; writes codezen.db
+codezen breaks Ship.sail      # what breaks if you change it, and why
 codezen links --kind call     # every call as JSON, with how sure it is
 codezen ask                   # optional: say where addresses go that are not in the code
 ```
+
+## What breaks
+
+```text
+$ codezen breaks book_berth
+book_berth
+  function in berths/app/routes/berth_routes.py:28
+
+DIRECT: can break when the name or the parameters change
+  1 use in 1 repository
+  harbor-kit
+    harbor_kit/clients/berth_client.py:11  _BerthRoutes.book calls book_berth over the web  (likely)
+
+INDIRECT: may behave differently
+  2 places in 1 repository
+  cargo
+    app/service/dispatch_service.py:12  DispatchService.send -> _BerthRoutes.book -> book_berth  (likely)
+    app/service/item_service.py:42  ItemService.unload -> _BerthRoutes.book -> book_berth  (likely)
+
+TESTS that reach it
+  0 directly, 1 through something else
+  cargo
+    tests/test_dispatch.py  1 function
+```
+
+- Name it as `Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`. When several things fit,
+  CodeZen lists them and you choose.
+- Uses that may be this one, but have no proof, come last under **NOT PROVEN**.
+- `--proof` shows why each direct use is linked, and `--all` shows every place.
+- `--json` is for other programs. It always holds everything, with a `version` that changes when the
+  meaning of a field changes.
+
+The answer is about the code in the folder. A service that installs an older version of a shared
+package gets the change only when it updates. Fields of a class, such as `ship.name`, are not followed
+yet: ask about the class instead.
 
 ## Accuracy
 
@@ -26,7 +62,7 @@ has its right answer. A missing link and an extra link both fail. Two outside ch
 in [accuracy](accuracy): right answers for imports made with Python's own parser, and a comparison of
 calls with Jedi.
 
-The "what breaks" command and the visual view are not built yet.
+The visual view is not built yet.
 
 ## Addresses that are not in the code
 

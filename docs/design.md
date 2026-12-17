@@ -72,6 +72,20 @@ Answers keep two lists apart:
 - **Direct:** code that uses the symbol. A new name or signature can break it.
 - **Indirect:** code that reaches it through something else. It may only behave differently.
 
+Uses that could be this one, but have no proof, are a third list. They are never mixed with the others.
+
+How the lists are made:
+
+- A class is everything in it, and a file is everything in it.
+- Code that calls the method of a parent class also uses the method that replaces it. That is `likely`.
+- The search goes from user to user, the shortest way first. Each place keeps the whole way, and it is
+  only `certain` when every step is.
+- It does not go on from an import, from a method that replaces this one, from the top of a file, or
+  from a `relation`: two database tables that name each other do not run each other.
+- The line that adds a router is part of the address of every web call below it, so whatever that line
+  uses reaches those callers.
+- An unclear method call is listed only where the repository imports something of this one.
+
 ## Accuracy
 
 Scoring is strict. A link that is not in the right answers is wrong, even when the file it points to
