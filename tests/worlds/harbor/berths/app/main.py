@@ -4,7 +4,13 @@ from app.constants import SERVICE_NAME  # => import app/constants.py::SERVICE_NA
 from app.router import router  # => import app/router.py::router
 from harbor_kit.errors import HarborError  # => import harbor-kit:harbor_kit/errors/base.py::HarborError
 
-app = FastAPI(title=SERVICE_NAME)  # => ref app/constants.py::SERVICE_NAME
+
+async def open_harbor(app: FastAPI):
+    yield
+
+
+app = FastAPI(title=SERVICE_NAME, lifespan=open_harbor)  # => ref app/constants.py::SERVICE_NAME; ref ::open_harbor
+app.state.is_open = True  # => ref ::app
 app.include_router(router, prefix=f"/{SERVICE_NAME}")  # => ref ::app; ref app/router.py::router; ref app/constants.py::SERVICE_NAME
 
 

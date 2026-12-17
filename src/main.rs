@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
+use codezen::breaks::{self, Graph, Show};
 use codezen::{link, score, store, world};
 use std::path::PathBuf;
 
@@ -40,6 +41,23 @@ enum Command {
         /// Print the questions as JSON and ask nothing
         #[arg(long)]
         json: bool,
+    },
+    /// Say what breaks when you change something, in every repository, and why
+    Breaks {
+        /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
+        name: String,
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
+        /// Show the proof of each direct use
+        #[arg(long)]
+        proof: bool,
+        /// Show every place, however many there are
+        #[arg(long)]
+        all: bool,
     },
     /// Print every link as JSON
     Links {
@@ -112,6 +130,36 @@ fn main() -> Result<()> {
                 println!("Wrote {}. Run `codezen index` again to use it", file.display());
             } else {
                 println!("Nothing changed");
+            }
+        }
+        Command::Breaks { name, map, json, proof, all } => {
+            let db = store::open(&map)?;
+            let graph = Graph::load(&db)?;
+            let found = graph.find(&name);
+            let [target] = found[..] else {
+                if json {
+                    let matches: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
+                    let answer = serde_json::json!({ "version": breaks::VERSION, "matches": matches });
+                    serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+                    std::process::exit(2);
+                }
+                if found.is_empty() {
+                    let similar = graph.similar(&name);
+                    let hint = if similar.is_empty() { String::new() } else { format!(". Similar: {}", similar.join(", ")) };
+                    anyhow::bail!("nothing is named {name}{hint}");
+                }
+                eprintln!("{name} can be any of these. Ask again with one of them:");
+                for s in found {
+                    let t = graph.target(s);
+                    eprintln!("  {}/{}::{}", t.repository, t.file, t.name);
+                }
+                std::process::exit(2);
+            };
+            let answer = graph.breaks(&db, target)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{}", answer.text(Show { all, proof }));
             }
         }
         Command::Links { map, kind } => {

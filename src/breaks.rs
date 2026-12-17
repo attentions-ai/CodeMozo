@@ -1,0 +1,666 @@
+//! Answers "if I change this, what breaks, and why?" from a finished map.
+//!
+//! - **Direct:** code that uses it. A new name or new parameters can break it.
+//! - **Indirect:** code that reaches it through something else. It may behave differently.
+//! - **Not proven:** uses that could be this one. They are never mixed with the others.
+
+use anyhow::{Result, bail};
+use rusqlite::Connection;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+/// Goes up whenever a field changes its meaning or goes away. New fields can come at any time.
+pub const VERSION: u32 = 1;
+
+#[derive(Debug, Serialize)]
+pub struct Breaks {
+    pub version: u32,
+    pub target: Target,
+    pub direct: Vec<Direct>,
+    pub indirect: Vec<Indirect>,
+    pub not_proven: Vec<NotProven>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Target {
+    pub repository: String,
+    pub file: String,
+    /// Empty for a whole file
+    pub name: String,
+    /// module, class, function, method or variable
+    pub kind: String,
+    pub line: u32,
+    pub end_line: u32,
+}
+
+/// A line of code and the symbol it is in
+#[derive(Debug, Clone, Serialize)]
+pub struct Place {
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    /// Empty for code at the top of a file
+    pub name: String,
+    pub kind: String,
+    pub is_test: bool,
+}
+
+/// One use of one symbol
+#[derive(Debug, Clone, Serialize)]
+pub struct Hop {
+    #[serde(flatten)]
+    pub at: Place,
+    /// The name of what it uses
+    pub uses: String,
+    /// import, call, ref, inherits, overrides or web
+    pub how: String,
+    /// The use is of the method in a parent class, which this one replaces.
+    pub through_parent: bool,
+    /// certain or likely
+    pub sureness: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Direct {
+    #[serde(flatten)]
+    pub hop: Hop,
+    pub proof: Vec<Proof>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Proof {
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Indirect {
+    #[serde(flatten)]
+    pub at: Place,
+    /// How many uses away it is. Always 2 or more.
+    pub distance: usize,
+    /// `likely` when any step is
+    pub sureness: &'static str,
+    /// From this place to the one that uses the target
+    pub through: Vec<Hop>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NotProven {
+    #[serde(flatten)]
+    pub at: Place,
+    /// What the code says: the name of a method, or the method and path of a web call
+    pub text: String,
+    pub reason: String,
+}
+
+struct File {
+    repo: usize,
+    path: String,
+    is_test: bool,
+}
+
+struct Symbol {
+    file: usize,
+    name: String,
+    kind: String,
+    line: u32,
+    end: u32,
+    parent: Option<usize>,
+}
+
+struct Link {
+    from: usize,
+    to: usize,
+    kind: String,
+    line: u32,
+    likely: bool,
+}
+
+/// The whole map in memory, so that every question is quick
+pub struct Graph {
+    repos: Vec<String>,
+    files: Vec<File>,
+    symbols: Vec<Symbol>,
+    links: Vec<Link>,
+    /// Links to each symbol, and from each symbol
+    into: Vec<Vec<usize>>,
+    out: Vec<Vec<usize>>,
+    /// Web links by the lines that set their address: a prefix, or a router that is added
+    web_lines: HashMap<(usize, u32), Vec<usize>>,
+}
+
+#[derive(Clone, Copy)]
+struct Use {
+    link: usize,
+    /// The method of a parent class that this one replaces
+    parent: Option<usize>,
+}
+
+fn sureness(likely: bool) -> &'static str {
+    if likely { "likely" } else { "certain" }
+}
+
+fn last(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+impl Graph {
+    pub fn load(db: &Connection) -> Result<Graph> {
+        let id = |r: &rusqlite::Row, i: usize| r.get::<_, i64>(i).map(|v| v as usize);
+        let repos = db
+            .prepare("SELECT name FROM repository ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let files = db
+            .prepare("SELECT repository, path, is_test FROM file ORDER BY id")?
+            .query_map([], |r| Ok(File { repo: id(r, 0)?, path: r.get(1)?, is_test: r.get(2)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let symbols = db
+            .prepare("SELECT file, name, kind, line, end_line, parent FROM symbol ORDER BY id")?
+            .query_map([], |r| {
+                let parent = r.get::<_, Option<i64>>(5)?.map(|p| p as usize);
+                Ok(Symbol { file: id(r, 0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, end: r.get(4)?, parent })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let links = db
+            .prepare("SELECT from_symbol, to_symbol, kind, line, sureness = 'likely' FROM link ORDER BY id")?
+            .query_map([], |r| {
+                Ok(Link { from: id(r, 0)?, to: id(r, 1)?, kind: r.get(2)?, line: r.get(3)?, likely: r.get(4)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (mut into, mut out) = (vec![Vec::new(); symbols.len()], vec![Vec::new(); symbols.len()]);
+        for (i, l) in links.iter().enumerate() {
+            into[l.to].push(i);
+            out[l.from].push(i);
+        }
+        let mut web_lines: HashMap<(usize, u32), Vec<usize>> = HashMap::new();
+        let mut steps = db.prepare(
+            "SELECT p.file, p.line, p.link FROM proof p JOIN link l ON l.id = p.link
+             WHERE l.kind = 'web' AND p.reason LIKE 'router %' ORDER BY p.link",
+        )?;
+        for row in steps.query_map([], |r| Ok((id(r, 0)?, r.get(1)?, id(r, 2)?)))? {
+            let (file, line, link) = row?;
+            web_lines.entry((file, line)).or_default().push(link);
+        }
+        Ok(Graph { repos, files, symbols, links, into, out, web_lines })
+    }
+
+    pub fn count(&self) -> usize {
+        self.symbols.len()
+    }
+
+    // ---------- finding what the user means ----------
+
+    fn full_path(&self, file: usize) -> String {
+        let file = &self.files[file];
+        format!("{}/{}", self.repos[file.repo], file.path)
+    }
+
+    pub fn target(&self, symbol: usize) -> Target {
+        let s = &self.symbols[symbol];
+        let file = &self.files[s.file];
+        Target {
+            repository: self.repos[file.repo].clone(),
+            file: file.path.clone(),
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+            line: s.line,
+            end_line: s.end,
+        }
+    }
+
+    /// Everything that `text` can mean: a name, `file.py::name`, `file.py:line` or `file.py`.
+    pub fn find(&self, text: &str) -> Vec<usize> {
+        let text = text.trim().trim_start_matches("./");
+        let on_line = text.rsplit_once(':').and_then(|(path, line)| Some((path, line.parse::<u32>().ok()?)));
+        let mut found = match (text.split_once("::"), on_line) {
+            (Some((path, name)), _) => self.named(name, &self.files_at(path)),
+            (None, Some((path, line))) => {
+                let files = self.files_at(path);
+                let inside = |s: &&usize| {
+                    let s = &self.symbols[**s];
+                    files.contains(&s.file) && (s.kind == "module" || (s.line..=s.end).contains(&line))
+                };
+                // The smallest one around the line
+                let all: Vec<usize> = (0..self.symbols.len()).collect();
+                let mut best: BTreeMap<usize, usize> = BTreeMap::new();
+                for s in all.iter().filter(inside) {
+                    let size = |s: usize| match &*self.symbols[s].kind {
+                        "module" => u32::MAX,
+                        _ => self.symbols[s].end - self.symbols[s].line,
+                    };
+                    let old = best.entry(self.symbols[*s].file).or_insert(*s);
+                    if size(*s) < size(*old) {
+                        *old = *s;
+                    }
+                }
+                best.into_values().collect()
+            }
+            _ if text.ends_with(".py") => {
+                let files = self.files_at(text);
+                (0..self.symbols.len())
+                    .filter(|s| self.symbols[*s].kind == "module" && files.contains(&self.symbols[*s].file))
+                    .collect()
+            }
+            _ => self.named(text, &(0..self.files.len()).collect()),
+        };
+        // A fake in a test often has the name of the real thing.
+        let is_test = |s: &usize| self.files[self.symbols[*s].file].is_test;
+        if found.iter().any(|s| !is_test(s)) {
+            found.retain(|s| !is_test(s));
+        }
+        found
+    }
+
+    fn files_at(&self, path: &str) -> HashSet<usize> {
+        (0..self.files.len())
+            .filter(|f| {
+                let full = self.full_path(*f);
+                full == path || full.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{full}"))
+            })
+            .collect()
+    }
+
+    fn named(&self, name: &str, files: &HashSet<usize>) -> Vec<usize> {
+        let all = || (0..self.symbols.len()).filter(|s| files.contains(&self.symbols[*s].file));
+        let exact: Vec<usize> = all().filter(|s| self.symbols[*s].name == name).collect();
+        if !exact.is_empty() || name.is_empty() {
+            return exact;
+        }
+        let end = format!(".{name}");
+        let found: Vec<usize> = all().filter(|s| self.symbols[*s].name.ends_with(&end)).collect();
+        if !found.is_empty() {
+            return found;
+        }
+        // `Client.get`, where a parent class has `get`
+        let Some((class, method)) = name.rsplit_once('.') else { return Vec::new() };
+        let mut out = BTreeSet::new();
+        for class in self.named(class, files).into_iter().filter(|s| self.symbols[*s].kind == "class") {
+            let (mut next, mut seen) = (VecDeque::from([class]), HashSet::new());
+            while let Some(class) = next.pop_front() {
+                let wanted = format!("{}.{method}", self.symbols[class].name);
+                let member =
+                    (0..self.symbols.len()).find(|s| self.symbols[*s].parent == Some(class) && self.symbols[*s].name == wanted);
+                if let Some(member) = member {
+                    out.insert(member);
+                    break;
+                }
+                let parents = self.out[class].iter().map(|l| &self.links[*l]).filter(|l| l.kind == "inherits");
+                next.extend(parents.map(|l| l.to).filter(|p| seen.insert(*p)));
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Names that look like `text`, for a helpful error
+    pub fn similar(&self, text: &str) -> Vec<String> {
+        let wanted = last(text.rsplit("::").next().unwrap_or(text)).to_lowercase();
+        let mut out: Vec<&str> = self
+            .symbols
+            .iter()
+            .map(|s| &*s.name)
+            .filter(|n| wanted.len() > 2 && last(n).to_lowercase().contains(&wanted))
+            .collect();
+        out.sort_by_key(|n| (last(n).len(), *n));
+        out.dedup();
+        out.into_iter().take(5).map(str::to_string).collect()
+    }
+
+    // ---------- what uses it ----------
+
+    fn is_test(&self, symbol: usize) -> bool {
+        self.files[self.symbols[symbol].file].is_test
+    }
+
+    fn uses(&self, symbol: usize) -> Vec<Use> {
+        let mut out: Vec<Use> = self.into[symbol].iter().map(|l| Use { link: *l, parent: None }).collect();
+        // Code that calls the method of a parent class runs this one when the object is of this class.
+        let mut next = VecDeque::from([symbol]);
+        let mut seen = HashSet::from([symbol]);
+        while let Some(s) = next.pop_front() {
+            for l in self.out[s].iter().map(|l| &self.links[*l]).filter(|l| l.kind == "overrides") {
+                if !seen.insert(l.to) {
+                    continue;
+                }
+                next.push_back(l.to);
+                for (i, l) in self.into[l.to].iter().map(|i| (*i, &self.links[*i])) {
+                    // Real code never gets the fake that a test made, except in that test.
+                    let possible = !self.is_test(symbol) || self.is_test(l.from);
+                    if matches!(&*l.kind, "call" | "ref") && possible {
+                        out.push(Use { link: i, parent: Some(l.to) });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn place(&self, symbol: usize, line: u32) -> Place {
+        let s = &self.symbols[symbol];
+        let file = &self.files[s.file];
+        Place {
+            repository: self.repos[file.repo].clone(),
+            file: file.path.clone(),
+            line,
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+            is_test: file.is_test,
+        }
+    }
+
+    fn hop(&self, used: Use, uses: usize) -> Hop {
+        let l = &self.links[used.link];
+        // A web call that depends on a prefix uses the route, not the line that sets the prefix.
+        let name = if l.kind == "web" { l.to } else { uses };
+        Hop {
+            at: self.place(l.from, l.line),
+            uses: self.symbols[name].name.clone(),
+            how: l.kind.clone(),
+            through_parent: used.parent.is_some(),
+            sureness: sureness(l.likely || used.parent.is_some()),
+        }
+    }
+
+    /// A class with everything in it, a file with everything in it, or one function
+    fn whole(&self, target: usize) -> BTreeSet<usize> {
+        let mut all = BTreeSet::from([target]);
+        let file = self.symbols[target].file;
+        for (i, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.file == file) {
+            let is_inside = self.symbols[target].kind == "module" || s.parent.is_some_and(|p| all.contains(&p));
+            if is_inside {
+                all.insert(i);
+            }
+        }
+        all
+    }
+
+    pub fn breaks(&self, db: &Connection, target: usize) -> Result<Breaks> {
+        let targets = self.whole(target);
+        let mut uses: Vec<(usize, Use)> = Vec::new();
+        for t in &targets {
+            uses.extend(self.uses(*t).into_iter().filter(|u| !targets.contains(&self.links[u.link].from)).map(|u| (*t, u)));
+        }
+        // `Ship()` is a use of the class and of its constructor. Once is enough.
+        let of_class: HashSet<(usize, u32, usize)> = uses
+            .iter()
+            .map(|(t, u)| (self.links[u.link].from, self.links[u.link].line, *t))
+            .collect();
+        uses.retain(|(t, u)| {
+            let l = &self.links[u.link];
+            let made = last(&self.symbols[*t].name) == "__init__";
+            !made || self.symbols[*t].parent.is_none_or(|class| !of_class.contains(&(l.from, l.line, class)))
+        });
+        // Something certain explains more than something likely.
+        uses.sort_by_key(|(_, u)| (u.parent.is_some() || self.links[u.link].likely, self.links[u.link].from, u.link));
+
+        let mut proof = db.prepare(
+            "SELECT r.name, f.path, p.line, p.reason FROM proof p JOIN file f ON f.id = p.file
+             JOIN repository r ON r.id = f.repository WHERE p.link = ? ORDER BY p.step",
+        )?;
+        let mut direct = Vec::new();
+        for (t, u) in &uses {
+            let mut steps = proof
+                .query_map([u.link as i64], |r| {
+                    Ok(Proof { repository: r.get(0)?, file: r.get(1)?, line: r.get(2)?, reason: r.get(3)? })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if let Some(parent) = u.parent {
+                for (symbol, reason) in [(parent, "the method in the parent class"), (*t, "this one replaces it")] {
+                    let at = self.target(symbol);
+                    steps.push(Proof { repository: at.repository, file: at.file, line: at.line, reason: reason.into() });
+                }
+            }
+            direct.push(Direct { hop: self.hop(*u, *t), proof: steps });
+        }
+        let indirect = self.indirect(&targets, &uses);
+        let not_proven = self.not_proven(db, &targets)?;
+        let order = |p: &Place| (p.is_test, p.repository.clone(), p.file.clone(), p.line, p.name.clone());
+        direct.sort_by_cached_key(|d| (order(&d.hop.at), d.hop.uses.clone(), d.hop.how.clone()));
+        let mut answer = Breaks { version: VERSION, target: self.target(target), direct, indirect, not_proven };
+        answer.indirect.sort_by_cached_key(|i| (i.at.is_test, i.distance, order(&i.at)));
+        answer.not_proven.sort_by_cached_key(|n| order(&n.at));
+        Ok(answer)
+    }
+
+    /// Walks from user to user, the shortest way first.
+    fn indirect(&self, targets: &BTreeSet<usize>, uses: &[(usize, Use)]) -> Vec<Indirect> {
+        // An unused import, or a method that replaces this one, does not run the changed code.
+        let runs = |u: &Use| !matches!(&*self.links[u.link].kind, "import" | "overrides");
+        let mut seen: HashSet<usize> = targets.iter().copied().collect();
+        seen.extend(uses.iter().map(|(_, u)| self.links[u.link].from));
+        let mut seen_lines: HashSet<(usize, u32)> = HashSet::new();
+        // Every use that was followed, with the one that it leads to
+        let mut way: Vec<(Use, usize, Option<usize>)> = Vec::new();
+        let (mut now, mut lines, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        let at = |u: &Use| (self.symbols[self.links[u.link].from].file, self.links[u.link].line);
+        let mut reached: HashSet<usize> = HashSet::new();
+        for (t, u) in uses.iter().filter(|(_, u)| runs(u)) {
+            way.push((*u, *t, None));
+            if reached.insert(self.links[u.link].from) {
+                now.push(way.len() - 1);
+            }
+            if seen_lines.insert(at(u)) {
+                lines.push(way.len() - 1);
+            }
+        }
+        while !now.is_empty() || !lines.is_empty() {
+            let mut found: Vec<(Use, usize, Option<usize>)> = Vec::new();
+            for step in now.drain(..) {
+                let user = self.links[way[step].0.link].from;
+                // The top of a file runs once. Whatever imports the file does not use this.
+                if self.symbols[user].kind != "module" {
+                    found.extend(self.uses(user).into_iter().filter(runs).map(|u| (u, user, Some(step))));
+                }
+            }
+            // A line that adds a router is part of the address of every web call below it.
+            for step in lines.drain(..) {
+                let used = way[step].0;
+                let web = self.web_lines.get(&at(&used)).into_iter().flatten();
+                let user = self.links[used.link].from;
+                found.extend(web.map(|l| (Use { link: *l, parent: None }, user, Some(step))));
+            }
+            found.sort_by_key(|(u, ..)| (u.parent.is_some() || self.links[u.link].likely, u.link));
+            for step in found {
+                let (is_new, is_new_line) = (seen.insert(self.links[step.0.link].from), seen_lines.insert(at(&step.0)));
+                if !is_new && !is_new_line {
+                    continue;
+                }
+                way.push(step);
+                if is_new_line {
+                    lines.push(way.len() - 1);
+                }
+                if !is_new {
+                    continue;
+                }
+                now.push(way.len() - 1);
+                let mut through = Vec::new();
+                let mut next = Some(way.len() - 1);
+                while let Some((used, uses, after)) = next.map(|n| way[n]) {
+                    through.push(self.hop(used, uses));
+                    next = after;
+                }
+                let likely = through.iter().any(|h| h.sureness == "likely");
+                let l = &self.links[step.0.link];
+                let (at, distance) = (self.place(l.from, l.line), through.len());
+                out.push(Indirect { at, distance, sureness: sureness(likely), through });
+            }
+        }
+        out
+    }
+
+    fn not_proven(&self, db: &Connection, targets: &BTreeSet<usize>) -> Result<Vec<NotProven>> {
+        let mut by_name = db.prepare("SELECT from_symbol, line, name, reason FROM unresolved WHERE name = ?")?;
+        let mut by_route = db.prepare(
+            "SELECT u.from_symbol, u.line, u.name, u.reason FROM unresolved_target t
+             JOIN unresolved u ON u.id = t.unresolved WHERE t.symbol = ?",
+        )?;
+        let read = |r: &rusqlite::Row| -> rusqlite::Result<(i64, u32, String, String)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        };
+        let Some(first) = targets.first() else { bail!("nothing to look for") };
+        let repo = self.files[self.symbols[*first].file].repo;
+        // A repository that imports nothing of this one cannot hold one of its objects. A web call
+        // does not count: it gives back text.
+        let related: HashSet<usize> = self
+            .links
+            .iter()
+            .filter(|l| l.kind != "web" && self.files[self.symbols[l.to].file].repo == repo)
+            .map(|l| self.files[self.symbols[l.from].file].repo)
+            .chain([repo])
+            .collect();
+        let mut found = BTreeSet::new();
+        for t in targets {
+            found.extend(by_route.query_map([*t as i64], read)?.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        let names: BTreeSet<(&str, bool)> = targets
+            .iter()
+            .map(|t| (last(&self.symbols[*t].name), self.symbols[*t].kind == "method"))
+            .filter(|(name, _)| !name.is_empty() && !name.starts_with("__"))
+            .collect();
+        for (name, is_method) in names {
+            for row in by_name.query_map([name], read)? {
+                let row = row?;
+                let file = &self.files[self.symbols[row.0 as usize].file];
+                let possible = related.contains(&file.repo) && (!self.is_test(*first) || file.is_test);
+                if possible && (is_method || row.3.starts_with("import")) {
+                    found.insert(row);
+                }
+            }
+        }
+        Ok(found
+            .into_iter()
+            .filter(|(from, ..)| !targets.contains(&(*from as usize)))
+            .map(|(from, line, text, reason)| NotProven { at: self.place(from as usize, line), text, reason })
+            .collect())
+    }
+}
+
+// ---------- as text ----------
+
+/// How much to print for people
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Show {
+    /// Every place, however many there are
+    pub all: bool,
+    /// The proof of each direct use
+    pub proof: bool,
+}
+
+/// Lines for each repository, so that a long list still shows every repository
+const MOST: usize = 6;
+
+fn said(how: &Hop) -> String {
+    let name = &how.uses;
+    match &*how.how {
+        _ if how.through_parent => format!("uses {name} through its parent class"),
+        "import" => format!("imports {name}"),
+        "call" => format!("calls {name}"),
+        "inherits" => format!("is built on {name}"),
+        "overrides" => format!("replaces {name}"),
+        "web" => format!("calls {name} over the web"),
+        _ => format!("uses {name}"),
+    }
+}
+
+fn who(p: &Place) -> String {
+    if p.name.is_empty() { "the top of the file".into() } else { p.name.clone() }
+}
+
+fn many(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+fn in_repos<'p>(places: impl Iterator<Item = &'p Place>) -> String {
+    let repos: BTreeSet<&str> = places.map(|p| &*p.repository).collect();
+    if repos.len() == 1 { "1 repository".into() } else { format!("{} repositories", repos.len()) }
+}
+
+/// Prints lines below the name of their repository, and says how many were left out.
+fn list<T>(out: &mut String, items: &[T], show: Show, at: impl Fn(&T) -> &Place, text: impl Fn(&T) -> String) {
+    let mut repos: BTreeMap<&str, Vec<&T>> = BTreeMap::new();
+    for item in items {
+        repos.entry(&at(item).repository).or_default().push(item);
+    }
+    for (repo, items) in repos {
+        out.push_str(&format!("  {repo}\n"));
+        // Leaving out a single line saves nothing.
+        let most = if show.all || items.len() == MOST + 1 { usize::MAX } else { MOST };
+        items.iter().take(most).for_each(|item| out.push_str(&text(item)));
+        if items.len() > most {
+            out.push_str(&format!("    and {} more here (--all shows them)\n", items.len() - most));
+        }
+    }
+}
+
+impl Breaks {
+    pub fn text(&self, show: Show) -> String {
+        let t = &self.target;
+        let name = if t.name.is_empty() { &t.file } else { &t.name };
+        let mut out = format!("{name}\n  {} in {}/{}:{}\n", t.kind, t.repository, t.file, t.line);
+        let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
+
+        let direct: Vec<&Direct> = self.direct.iter().filter(|d| !d.hop.at.is_test).collect();
+        out.push_str("\nDIRECT: can break when the name or the parameters change\n");
+        if direct.is_empty() {
+            out.push_str("  nothing that was read\n");
+        } else {
+            let repos = in_repos(direct.iter().map(|d| &d.hop.at));
+            out.push_str(&format!("  {} in {repos}\n", many(direct.len(), "use")));
+        }
+        list(&mut out, &direct, show, |d| &d.hop.at, |d| {
+            let at = &d.hop.at;
+            let mut text = format!("    {}:{}  {} {}{}\n", at.file, at.line, who(at), said(&d.hop), maybe(d.hop.sureness));
+            for p in d.proof.iter().filter(|_| show.proof) {
+                text.push_str(&format!("        {}/{}:{}  {}\n", p.repository, p.file, p.line, p.reason));
+            }
+            text
+        });
+
+        let indirect: Vec<&Indirect> = self.indirect.iter().filter(|i| !i.at.is_test).collect();
+        if !indirect.is_empty() {
+            let repos = in_repos(indirect.iter().map(|i| &i.at));
+            out.push_str("\nINDIRECT: may behave differently\n");
+            out.push_str(&format!("  {} in {repos}\n", many(indirect.len(), "place")));
+            list(&mut out, &indirect, show, |i| &i.at, |i| {
+                let mut way: Vec<String> = i.through.iter().skip(1).map(|h| who(&h.at)).collect();
+                way.push(i.through.last().map(|h| h.uses.clone()).unwrap_or_default());
+                format!("    {}:{}  {} -> {}{}\n", i.at.file, i.at.line, who(&i.at), way.join(" -> "), maybe(i.sureness))
+            });
+        }
+
+        let mut tests: Vec<(&Place, bool)> = self.direct.iter().map(|d| (&d.hop.at, true)).collect();
+        tests.extend(self.indirect.iter().map(|i| (&i.at, false)));
+        tests.retain(|(p, _)| p.is_test && !p.name.is_empty());
+        let mut seen = HashSet::new();
+        tests.retain(|(p, _)| seen.insert((&p.repository, &p.file, &p.name)));
+        if !tests.is_empty() {
+            let direct = tests.iter().filter(|(_, d)| *d).count();
+            out.push_str("\nTESTS that reach it\n");
+            out.push_str(&format!("  {direct} directly, {} through something else\n", tests.len() - direct));
+            let mut files: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+            for (p, _) in &tests {
+                *files.entry((&p.repository, &p.file)).or_default() += 1;
+            }
+            let files: Vec<(Place, usize)> = files
+                .into_iter()
+                .map(|((repo, file), n)| {
+                    let (name, kind) = (String::new(), String::new());
+                    (Place { repository: repo.into(), file: file.into(), line: 0, name, kind, is_test: true }, n)
+                })
+                .collect();
+            list(&mut out, &files, show, |f| &f.0, |(p, n)| format!("    {}  {}\n", p.file, many(*n, "function")));
+        }
+
+        if !self.not_proven.is_empty() {
+            out.push_str("\nNOT PROVEN: may be this one, so look at these yourself\n");
+            out.push_str(&format!("  {}\n", many(self.not_proven.len(), "use")));
+            list(&mut out, &self.not_proven, show, |n| &n.at, |n| {
+                format!("    {}:{}  {} uses `{}`: {}\n", n.at.file, n.at.line, who(&n.at), n.text, n.reason)
+            });
+        }
+        out
+    }
+}

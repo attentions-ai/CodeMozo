@@ -1,6 +1,7 @@
 //! CodeZen reads many repositories together and links every use to what it uses, with proof.
 
 pub mod ask;
+pub mod breaks;
 pub mod facts;
 pub mod link;
 pub mod lists;
