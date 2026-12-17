@@ -211,4 +211,6 @@ pub struct Module {
     pub spaces: Vec<(String, String, usize)>,
     /// C#: `global using` directives, which count in every file of the project
     pub shared: Vec<Stmt>,
+    /// Go: the import path of the file's package, and the name that the package gives itself
+    pub package: Option<(String, String)>,
 }

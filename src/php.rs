@@ -44,6 +44,7 @@ pub fn read(source: &str) -> Result<Module> {
         exports: Some(exports),
         spaces,
         shared: Vec::new(),
+        package: None,
     })
 }
 

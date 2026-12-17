@@ -58,6 +58,7 @@ pub fn read(source: &str) -> Result<Module> {
         exports: Some(exports),
         spaces: spaces.into_iter().map(|(name, space, _, arity)| (name, space, arity)).collect(),
         shared: reader.shared.take(),
+        package: None,
     })
 }
 

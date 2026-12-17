@@ -18,6 +18,7 @@ pub fn read(source: &str) -> Result<Module> {
         exports: None,
         spaces: Vec::new(),
         shared: Vec::new(),
+        package: None,
     })
 }
 
