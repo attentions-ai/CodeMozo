@@ -382,7 +382,11 @@ impl<'a> Names<'a> {
     /// C#: the namespace `name` as this file sees it, inside its own namespaces first
     fn space_named(&self, file: FileId, name: &str) -> Option<Target> {
         let module = &self.world.files[file].module;
-        let mut around: Vec<&str> = module.spaces.iter().map(|(_, s, _)| s.as_str()).collect();
+        // A Java name is never inside the package of the file.
+        let mut around: Vec<&str> = match self.world.files[file].lang {
+            Lang::Java => Vec::new(),
+            _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
+        };
         around.push("");
         for space in around {
             let mut space = space;
@@ -798,7 +802,7 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        if out.is_empty() && lang == Lang::CSharp && !outside {
+        if out.is_empty() && lang.has_spaces() && !outside {
             out = self.space_member(file, "", name);
             if out.is_empty()
                 && let Some(space) = self.space_named(file, name)
@@ -806,7 +810,7 @@ impl<'a> Names<'a> {
                 out.push(Found { target: space, likely: false, steps: Vec::new() });
             }
             // `[Route]` means the class `RouteAttribute`.
-            if out.is_empty() && !name.ends_with("Attribute") && !name.contains('`') && name.starts_with(char::is_uppercase) {
+            if out.is_empty() && lang == Lang::CSharp && !name.ends_with("Attribute") && !name.contains('`') && name.starts_with(char::is_uppercase) {
                 out = self.lookup_in(file, &format!("{name}Attribute"), at, outside, seen)
                     .into_iter()
                     .filter(|f| matches!(f.target, Target::Symbol(s) if self.symbols[s].kind == Kind::Class))
@@ -926,7 +930,7 @@ impl<'a> Names<'a> {
         if from.lang == Lang::TypeScript {
             return self.script_module(file, dotted);
         }
-        if from.lang == Lang::CSharp {
+        if from.lang.has_spaces() {
             return self.space_module(file, dotted);
         }
         if up > 0 {
@@ -1175,7 +1179,18 @@ impl Names<'_> {
     fn space_module(&self, file: FileId, dotted: &str) -> Where {
         let found = |target| Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]);
         if let Some((space, class)) = dotted.split_once('\u{0}') {
-            let classes = self.space_member(file, space, class);
+            // Java: `a.b\0Outer.Inner`, a class inside a class
+            let mut path = class.split('.');
+            let mut classes = self.space_member(file, space, path.next().unwrap_or(""));
+            for inner in path {
+                classes = classes
+                    .into_iter()
+                    .filter_map(|f| match f.target {
+                        Target::Symbol(c) => self.member(c, inner).map(|m| Found { target: Target::Symbol(m), ..f }),
+                        _ => None,
+                    })
+                    .collect();
+            }
             return match classes.is_empty() {
                 true => found(Target::Outside(format!("{space}.{class}"))),
                 false => Where::Found(classes),

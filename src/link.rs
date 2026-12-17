@@ -1401,22 +1401,32 @@ impl<'a> Linker<'a> {
 
     /// Records the uses in a type hint
     fn type_use(&mut self, hint: &'a Expr, env: &mut Env<'a>) {
-        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang == Lang::CSharp);
+        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang.has_spaces());
         self.expr(hint, Role::Use, env);
         env.typing = typing;
     }
 
     fn name(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
-        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let layers = if sharp && env.typing { &env.layers[..0] } else { &env.layers[..] };
+        let sharp = self.n.world.files[env.file].lang.has_spaces();
+        // Java keeps the names of methods apart from those of variables: `reader(s)` calls a
+        // method even where a variable `reader` is declared.
+        let java = self.n.world.files[env.file].lang == Lang::Java;
+        let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
+        let symbols = &self.n.symbols;
+        let is_class = |slot: &Slot| match slot {
+            Slot::Value(val) => !val.is_empty() && val.iter().all(|a| matches!(a.ty, Ty::Class(_))),
+            Slot::Bound(found) => found.iter().any(|f| matches!(f.target, Target::Symbol(s) if symbols[s].kind == Kind::Class)),
+        };
         for layer in layers.iter().rev() {
-            match layer.slots.get(name) {
+            // A type is no variable: in C# and Java only a class declared in a function counts.
+            let slot = layer.slots.get(name).filter(|s| !(sharp && env.typing) || is_class(s));
+            match slot {
                 Some(Slot::Value(val)) => return val.clone(),
                 Some(Slot::Bound(found)) => {
                     let found = found.clone();
                     return self.found(found, role, line, env);
                 }
-                None if layer.locals.contains(name) => return Vec::new(),
+                None if layer.locals.contains(name) && !(sharp && env.typing) => return Vec::new(),
                 None => {}
             }
         }
@@ -1510,8 +1520,13 @@ impl<'a> Linker<'a> {
     fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool) -> Vec<Val> {
         for alt in callee {
             match &alt.ty {
-                Ty::Method(container, name) if crate::csharp::passes_items(name) => {
-                    if let Ty::Each(items) = &**container {
+                Ty::Method(container, name) => {
+                    if let Some(items) = crate::java::passes_items(container, name) {
+                        return items;
+                    }
+                    if let Ty::Each(items) = &**container
+                        && crate::csharp::passes_items(name)
+                    {
                         return vec![items.clone()];
                     }
                 }
@@ -1550,7 +1565,11 @@ impl<'a> Linker<'a> {
             "Expression" => keys.first().map(|k| self.delegate_params(k, env)).unwrap_or_default(),
             "Action" => keys.iter().map(|k| self.hint(k, env)).collect(),
             "Func" => keys[..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
-            _ => Vec::new(),
+            // Java: `Consumer<A>`, `BiFunction<A, B, R>`, `Comparator<A>`
+            n => match crate::java::delegate_params(n) {
+                Some(from) => from.iter().map(|i| keys.get(*i).map(|k| self.hint(k, env)).unwrap_or_default()).collect(),
+                None => Vec::new(),
+            },
         }
     }
 
@@ -1847,7 +1866,7 @@ impl<'a> Linker<'a> {
         }
         let callee = self.expr(function, Role::Callee, env);
         let callee = self.module_default(callee, function.line, env);
-        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let sharp = self.n.world.files[env.file].lang.has_spaces();
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if sharp && matches!(a.value.kind, ExprKind::Func(_)) {
@@ -1906,6 +1925,9 @@ impl<'a> Linker<'a> {
                     Ty::Router(site, _) => {
                         self.router_call(*site, name, e.line, args, &given, env);
                         one(Ty::Result(format!("fastapi.{name}")))
+                    }
+                    container if self.n.world.files[env.file].lang == Lang::Java => {
+                        crate::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
                     _ => method(container, name, &given),
                 },
@@ -2040,10 +2062,15 @@ impl<'a> Linker<'a> {
     fn place(&mut self, e: &Expr, env: &Env<'a>) -> Vec<Found> {
         match &e.kind {
             ExprKind::Name(name) => {
-                let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-                for layer in env.layers.iter().rev().filter(|_| !sharp) {
+                let sharp = self.n.world.files[env.file].lang.has_spaces();
+                let symbols = &self.n.symbols;
+                for layer in env.layers.iter().rev() {
                     match layer.slots.get(name) {
+                        // C# and Java: a name in a type is a class, as one declared in a function
+                        Some(Slot::Bound(found))
+                            if sharp && !found.iter().any(|f| matches!(f.target, Target::Symbol(s) if symbols[s].kind == Kind::Class)) => {}
                         Some(Slot::Bound(found)) => return found.clone(),
+                        Some(Slot::Value(_)) if sharp => {}
                         Some(Slot::Value(_)) => return Vec::new(),
                         None => {}
                     }
@@ -2058,7 +2085,7 @@ impl<'a> Linker<'a> {
                     let target = Target::Outside(format!("builtins.{name}"));
                     return vec![Found { target, likely: false, steps: Vec::new() }];
                 }
-                if found.is_empty() && self.n.world.files[env.file].lang == Lang::CSharp {
+                if found.is_empty() && sharp {
                     let target = Target::Outside(plain_name(name).to_string());
                     return vec![Found { target, likely: false, steps: Vec::new() }];
                 }
@@ -2102,6 +2129,7 @@ impl<'a> Linker<'a> {
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let java = self.n.world.files[env.file].lang == Lang::Java;
         match &e.kind {
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
@@ -2113,6 +2141,12 @@ impl<'a> Linker<'a> {
                             _ => Vec::new(),
                         },
                         Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
+                            // Java
+                            "String" | "CharSequence" if java => outside("builtins.str"),
+                            "Object" if java => Vec::new(),
+                            n if java && crate::java::is_collection(n) => one(Ty::Each(Vec::new())),
+                            n if java && crate::java::is_map(n) => one(Ty::Dict(Vec::new(), Vec::new())),
+                            n if java => outside(n),
                             "Self" => env.object.map(|c| one(Ty::Object(c))).unwrap_or_default(),
                             "Any" | "object" | "Optional" | "Union" => Vec::new(),
                             "list" | "List" | "set" | "Set" | "Sequence" | "Iterable" | "Iterator" | "tuple" => {
@@ -2148,11 +2182,22 @@ impl<'a> Linker<'a> {
 
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let java = self.n.world.files[env.file].lang == Lang::Java;
         let mut out = Vec::new();
         for f in self.place(base, env) {
             let got = match &f.target {
                 Target::Symbol(s) if self.n.symbols[*s].kind == Kind::Class => one(Ty::Object(*s)),
                 Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
+                    // Java
+                    n if java && crate::java::is_collection(n) => {
+                        each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
+                    }
+                    n if java && crate::java::is_map(n) => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
+                    "Array" if java => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    n if java => outside(n),
                     "Optional" | "ClassVar" | "Final" | "Required" | "NotRequired" | "Mapped" | "ReadOnly" => {
                         keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
                     }
