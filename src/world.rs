@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{csharp, java, php, python, typescript};
+use crate::{csharp, golang, java, php, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +35,7 @@ pub enum Lang {
     Php,
     /// Salesforce Apex, which the Java reader reads
     Apex,
+    Go,
 }
 
 impl Lang {
@@ -50,13 +51,14 @@ impl Lang {
             "java" => Some(Lang::Java),
             "php" => Some(Lang::Php),
             "cls" | "trigger" => Some(Lang::Apex),
+            "go" => Some(Lang::Go),
             _ => None,
         }
     }
 
-    /// Whether code is found by namespace, as in C#, Java, PHP and Apex, and not by file
+    /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
     pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex)
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go)
     }
 
     /// Java and Apex, which share a reader and most rules
@@ -208,6 +210,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
     let spellings = java::apex_spellings(&sources);
     for (name, root, paths) in listed {
         let repo = world.repos.len();
+        let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
         let files: Vec<File> = paths
             .par_iter()
             .filter_map(|p| {
@@ -220,6 +223,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Python | Lang::Java | Lang::Php => false,
                     // A `.cls` file of LaTeX
                     Lang::Apex => !is_apex(p),
+                    // Folders that the Go tool leaves out
+                    Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -234,6 +239,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
                     Lang::Php => php::read(source)?,
+                    Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                 };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })
@@ -251,7 +257,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
-        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths)] {
+        let go = (go_offers, go_needs, go_projects);
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go] {
             build_offers.extend(offers);
             build_needs.extend(needs);
             build_projects.extend(projects);
@@ -269,7 +276,71 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         });
         world.files.extend(files);
     }
+    // Go: an import is known by the name that its package gives itself.
+    let go_names: std::collections::HashMap<String, String> =
+        world.files.iter().filter_map(|f| f.module.package.clone()).filter(|(path, _)| !path.ends_with("_test")).collect();
+    for file in world.files.iter_mut().filter(|f| f.lang == Lang::Go) {
+        golang::name_imports(&mut file.module, &go_names);
+    }
     Ok(world)
+}
+
+/// Go: the import path of the package of a file, from the nearest `go.mod` above it
+fn go_package(repo: &str, mods: &[(String, String)], path: &str) -> String {
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let above = mods.iter().filter(|(d, _)| d.is_empty() || dir == d || dir.starts_with(&format!("{d}/"))).max_by_key(|(d, _)| d.len());
+    match above {
+        Some((d, module)) => {
+            let rest = dir.strip_prefix(d.as_str()).unwrap_or(dir).trim_start_matches('/');
+            if rest.is_empty() { module.clone() } else { format!("{module}/{rest}") }
+        }
+        // Code outside any module is known by its folder.
+        None if dir.is_empty() => repo.to_string(),
+        None => format!("{repo}/{dir}"),
+    }
+}
+
+/// Go modules: the folder and path of each `go.mod`, the paths they offer, the modules they ask
+/// for, and the projects, each of which refers to the modules of the repository that it asks for
+#[allow(clippy::type_complexity)]
+fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "go.mod")) {
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        if dir.split('/').any(|d| d == "testdata" || d.starts_with('_')) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let (mut module, mut needs, mut block) = (String::new(), BTreeSet::new(), false);
+        for line in text.lines().map(|l| l.split("//").next().unwrap_or("").trim()) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["module", name, ..] => module = name.trim_matches('"').to_string(),
+                ["require", "("] => block = true,
+                [")"] => block = false,
+                ["require", name, ..] => {
+                    needs.insert(name.trim_matches('"').to_string());
+                }
+                [name, _version, ..] if block => {
+                    needs.insert(name.trim_matches('"').to_string());
+                }
+                _ => {}
+            }
+        }
+        if !module.is_empty() {
+            found.push((dir, module, needs));
+        }
+    }
+    let mut projects = Vec::new();
+    for (dir, _, asks) in &found {
+        let refers_to = found.iter().filter(|(d, m, _)| d != dir && asks.contains(m)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to });
+    }
+    let mods = found.iter().map(|(d, m, _)| (d.clone(), m.clone())).collect();
+    let offers = found.iter().map(|(_, m, _)| m.clone()).collect();
+    let needs = found.into_iter().flat_map(|(.., n)| n).collect();
+    (mods, offers, needs, projects)
 }
 
 /// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`
@@ -286,9 +357,9 @@ fn is_apex(path: &Path) -> bool {
     }
 }
 
-/// The packages that Composer installs: code of others
+/// The packages that Composer or Go copies into a repository: code of others
 fn is_vendor(dir: &Path) -> bool {
-    dir.file_name().is_some_and(|n| n == "vendor") && dir.join("autoload.php").is_file()
+    dir.file_name().is_some_and(|n| n == "vendor") && (dir.join("autoload.php").is_file() || dir.join("modules.txt").is_file())
 }
 
 fn relative(root: &Path, path: &Path) -> String {

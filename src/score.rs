@@ -159,7 +159,7 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
             // Marks are comments, written as the language writes them.
             let marker = match crate::world::Lang::of(&inside) {
                 Some(crate::world::Lang::Python) => "  # ",
-                Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex) => "  // ",
+                Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go) => "  // ",
                 None => continue,
             };
             let from = format!("{repo}/{inside}");
