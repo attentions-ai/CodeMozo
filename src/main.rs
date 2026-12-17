@@ -1,3 +1,4 @@
-fn main() {
-    println!("Hello, world!");
-}
+mod facts;
+mod python;
+
+fn main() {}
