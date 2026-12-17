@@ -13,6 +13,7 @@ A name that can come from two places (an import in `try` and another in `except`
 
 import ast
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -45,6 +46,15 @@ for setup in [*ROOT.glob(f"{ONLY}*/**/setup.py"), *ROOT.glob(f"{ONLY}*/**/pyproj
                 shared[Path(p).parent.name].add(start.as_posix())
 
 
+asked = defaultdict(set)  # repository -> names in its lists of packages
+for listing in ("requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg"):
+    for path in ROOT.glob(f"{ONLY}*/**/{listing}"):
+        inside = path.relative_to(ROOT)
+        if not SKIP.intersection(inside.parts):
+            names = re.findall(r"""(?:^\s*|["'])([A-Za-z][\w.-]*)""", path.read_text(errors="replace"), re.M)
+            asked[inside.parts[0]].update(n.lower().replace("_", "-") for n in names)
+
+
 def at(base, dotted):
     """The file, or the folder without __init__.py, for a dotted name under a folder."""
     path = "/".join([base, *dotted.split(".")]) if dotted else base
@@ -55,18 +65,21 @@ def at(base, dotted):
 
 
 def module(source, dotted):
-    """The nearest folder above the file wins. A folder that is a package is the last choice."""
-    if dotted.split(".")[0] in sys.stdlib_module_names:
+    """The nearest folder above the file wins. A folder that is a package is the last choice, and
+    never for a package that the repository asks for. A file does not import itself."""
+    top, repo = dotted.split(".")[0], source.split("/")[0]
+    if top in sys.stdlib_module_names:
         return None
     above = [p.as_posix() for p in Path(source).parents][:-1]
     for is_package in (False, True):
         for base in above:
-            if (f"{base}/__init__.py" in trees) == is_package and (got := at(base, dotted)) and got in trees:
+            if is_package and top.lower().replace("_", "-") in asked[repo]:
+                continue
+            if (f"{base}/__init__.py" in trees) == is_package and (got := at(base, dotted)) in trees and got != source:
                 return got
     for base in above:
-        if f"{base}/__init__.py" not in trees and (got := at(base, dotted)):
+        if f"{base}/__init__.py" not in trees and (got := at(base, dotted)) and got != source:
             return got
-    repo = source.split("/")[0]
     owners = {b for b in shared[dotted.split(".")[0]] if b.split("/")[0] != repo}
     if len(owners) == 1:
         return at(owners.pop(), dotted)
@@ -94,6 +107,14 @@ def set_names(target):
         yield from set_names(target.value)
 
 
+def holds(value, name):
+    """Whether a value can be what `name` means, as in `wrap(name)`. `name()` and `name.x` are not."""
+    if isinstance(value, ast.Name):
+        return value.id == name
+    start = value.func if isinstance(value, ast.Call) else getattr(value, "value", None)
+    return any(holds(c, name) for c in ast.iter_child_nodes(value) if c is not start or not isinstance(c, ast.Name))
+
+
 defined, passed_on, stars = defaultdict(set), defaultdict(list), defaultdict(list)
 
 
@@ -108,8 +129,14 @@ for path, tree in trees.items():
     for node in top_level(tree.body):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             defined[path].add(node.name)
+            if node in tree.body:
+                passed_on.pop((path, node.name), None)
         elif isinstance(node, ast.Assign):
-            defined[path].update(n for t in node.targets for n in set_names(t))
+            for name in {n for t in node.targets for n in set_names(t)}:
+                defined[path].add(name)
+                # After `lamp = lamp()` the name no longer means what was imported.
+                if node in tree.body and not holds(node.value, name):
+                    passed_on.pop((path, name), None)
         elif isinstance(node, ast.AnnAssign):
             defined[path].update(set_names(node.target))
         elif isinstance(node, ast.ImportFrom):
