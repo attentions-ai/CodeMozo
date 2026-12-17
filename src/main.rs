@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use codezen::ask::Answers;
+use codezen::ask::{self, Answers};
 use codezen::{link, score, store, world};
 use std::path::PathBuf;
 
@@ -25,6 +25,21 @@ enum Command {
         /// The file to write
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
+        /// Your answers about addresses that are not in the code. The file does not have to exist.
+        #[arg(long, default_value = "codezen.answers.toml")]
+        answers: PathBuf,
+    },
+    /// Show addresses that are not in the code, and ask where they go. Every answer is optional.
+    Ask {
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// The file that keeps your answers
+        #[arg(long, default_value = "codezen.answers.toml")]
+        answers: PathBuf,
+        /// Print the questions as JSON and ask nothing
+        #[arg(long)]
+        json: bool,
     },
     /// Print every link as JSON
     Links {
@@ -45,6 +60,9 @@ enum Command {
         /// A JSON file with right answers. Without it, they are read from comments in the code.
         #[arg(long)]
         answers: Option<PathBuf>,
+        /// Your answers about addresses that are not in the code
+        #[arg(long)]
+        addresses: Option<PathBuf>,
         /// How many missed and wrong links to show
         #[arg(long, default_value_t = 10)]
         show: usize,
@@ -53,8 +71,12 @@ enum Command {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Index { folders, only, map } => {
-            let made = link::link(&world::load(&folders, &only)?, &Answers::default())?;
+        Command::Index { folders, only, map, answers } => {
+            let answers = Answers::load(&answers)?;
+            let made = link::link(&world::load(&folders, &only)?, &answers)?;
+            for repo in answers.not_read(&made.repos) {
+                eprintln!("An answer names {repo}, but no repository with that name was read");
+            }
             store::save(&made, &map)?;
             let broken = made.files.iter().filter(|f| f.has_errors).count();
             println!(
@@ -69,12 +91,34 @@ fn main() -> Result<()> {
                 println!("{broken} files have syntax that could not be read in full");
             }
             println!("Wrote {}", map.display());
+            if !made.questions.is_empty() {
+                println!("{} addresses are not in the code. If you know them, run `codezen ask`", made.questions.len());
+            }
+        }
+        Command::Ask { map, answers: file, json } => {
+            let db = store::open(&map)?;
+            let mut answers = Answers::load(&file)?;
+            let mut questions = store::questions(&db)?;
+            questions.retain(|q| answers.get(&q.repository, &q.name).is_none());
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &questions)?;
+                return Ok(());
+            }
+            let repos = store::repositories(&db)?;
+            let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout().lock());
+            let given = ask::ask(&questions, &repos, &mut answers, &mut input, &mut out)?;
+            if given > 0 {
+                answers.save(&file)?;
+                println!("Wrote {}. Run `codezen index` again to use it", file.display());
+            } else {
+                println!("Nothing changed");
+            }
         }
         Command::Links { map, kind } => {
             let links = store::links(&store::open(&map)?, &kind)?;
             serde_json::to_writer(std::io::stdout().lock(), &links)?;
         }
-        Command::Score { folder, only, answers, show } => {
+        Command::Score { folder, only, answers, addresses, show } => {
             let answers = match answers {
                 Some(path) => {
                     let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -82,7 +126,8 @@ fn main() -> Result<()> {
                 }
                 None => score::read_marks(&folder)?,
             };
-            let map = link::link(&world::load(&[folder], &only)?, &Answers::default())?;
+            let addresses = addresses.map(|path| Answers::load(&path)).transpose()?.unwrap_or_default();
+            let map = link::link(&world::load(&[folder], &only)?, &addresses)?;
             score::score(&map, &answers).print(show);
         }
     }

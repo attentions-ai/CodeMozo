@@ -9,8 +9,10 @@
 //! The table is the repository that uses the setting. The value is the repository that the address
 //! belongs to, with the start of the path if the address already has one.
 
+use crate::store::SavedQuestion;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,9 +98,80 @@ impl Answers {
     }
 }
 
+/// Asks one question after another. Returns how many got an answer.
+pub fn ask(
+    questions: &[SavedQuestion],
+    repos: &[String],
+    answers: &mut Answers,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<usize> {
+    const USES: usize = 3;
+    let mut given = 0;
+    for (i, q) in questions.iter().enumerate() {
+        writeln!(out, "\n{} of {}: where does `{}` in {} go?", i + 1, questions.len(), q.name, q.repository)?;
+        for used in q.uses.iter().take(USES) {
+            writeln!(out, "     {}  {}:{}", used.call, used.file, used.line)?;
+        }
+        if q.uses.len() > USES {
+            writeln!(out, "     and {} more", q.uses.len() - USES)?;
+        }
+        for (i, choice) in q.choices.iter().enumerate() {
+            writeln!(out, "  {}  {choice}", i + 1)?;
+        }
+        writeln!(out, "  o  an outside service")?;
+        loop {
+            write!(out, "Number, o, another repository[/path], or Enter to skip: ")?;
+            out.flush()?;
+            let mut line = String::new();
+            if input.read_line(&mut line)? == 0 {
+                writeln!(out)?;
+                return Ok(given);
+            }
+            let line = line.trim();
+            if line.is_empty() {
+                break;
+            }
+            let chosen = line.parse::<usize>().ok().and_then(|n| q.choices.get(n.checked_sub(1)?));
+            let answer = match line {
+                "o" => Answer::Outside,
+                _ => Answer::read(chosen.map_or(line, |c| c))?,
+            };
+            if let Answer::Goes { repo, .. } = &answer
+                && !repos.contains(repo)
+            {
+                writeln!(out, "There is no repository named {repo}.")?;
+                continue;
+            }
+            answers.set(&q.repository, &q.name, answer);
+            given += 1;
+            break;
+        }
+    }
+    Ok(given)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn question(name: &str, choices: &[&str]) -> SavedQuestion {
+        let choices = choices.iter().map(|c| c.to_string()).collect();
+        SavedQuestion { repository: "cargo".into(), name: name.into(), uses: Vec::new(), choices }
+    }
+
+    #[test]
+    fn answers_are_optional() {
+        let questions = [question("a", &["berths", "cranes/lifts"]), question("b", &[]), question("c", &[]), question("d", &[])];
+        let mut answers = Answers::default();
+        let repos = ["berths".to_string(), "cranes".to_string()];
+        let mut input = "2\n\nnowhere\no\n".as_bytes();
+        assert_eq!(ask(&questions, &repos, &mut answers, &mut input, &mut Vec::new()).unwrap(), 2);
+        assert_eq!(answers.get("cargo", "a"), Some(&Answer::Goes { repo: "cranes".into(), path: "lifts".into() }));
+        assert_eq!(answers.get("cargo", "b"), None);
+        assert_eq!(answers.get("cargo", "c"), Some(&Answer::Outside));
+        assert_eq!(answers.get("cargo", "d"), None);
+    }
 
     #[test]
     fn the_file_keeps_every_answer() {

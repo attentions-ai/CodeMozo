@@ -1,0 +1,4 @@
+[cargo]
+papers_url = "document-store/document-desk"
+customs_api_url = "document-store/document-desk/customs/check"
+elevator_vendor_url = "outside"

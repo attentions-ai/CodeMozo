@@ -29,3 +29,6 @@ A few rules:
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `inherits`,
 `overrides`, `web`.
+
+`harbor.answers.toml` holds what a user could answer about addresses that are not in the code. The tests
+score the links without it, and then check what changes with it.

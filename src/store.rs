@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 const TABLES: &str = "
 CREATE TABLE repository (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -50,6 +50,14 @@ CREATE TABLE unresolved (
     name TEXT NOT NULL,
     reason TEXT NOT NULL
 );
+CREATE TABLE question (id INTEGER PRIMARY KEY, repository INTEGER NOT NULL REFERENCES repository, name TEXT NOT NULL);
+CREATE TABLE question_use (
+    question INTEGER NOT NULL REFERENCES question,
+    from_symbol INTEGER NOT NULL REFERENCES symbol,
+    line INTEGER NOT NULL,
+    call TEXT NOT NULL
+);
+CREATE TABLE question_choice (question INTEGER NOT NULL REFERENCES question, answer TEXT NOT NULL);
 ";
 
 const INDEXES: &str = "
@@ -100,6 +108,18 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         let mut add = tx.prepare("INSERT INTO unresolved VALUES (?, ?, ?, ?, ?)")?;
         for (id, u) in map.unresolved.iter().enumerate() {
             add.execute(params![id as i64, u.from as i64, u.line, u.name, u.why])?;
+        }
+        let mut add = tx.prepare("INSERT INTO question VALUES (?, ?, ?)")?;
+        let mut add_use = tx.prepare("INSERT INTO question_use VALUES (?, ?, ?, ?)")?;
+        let mut add_choice = tx.prepare("INSERT INTO question_choice VALUES (?, ?)")?;
+        for (id, q) in map.questions.iter().enumerate() {
+            add.execute(params![id as i64, q.repo as i64, q.name])?;
+            for u in &q.uses {
+                add_use.execute(params![id as i64, u.from as i64, u.line, u.call])?;
+            }
+            for c in &q.choices {
+                add_choice.execute(params![id as i64, c])?;
+            }
         }
     }
     tx.execute_batch(INDEXES)?;
@@ -163,4 +183,49 @@ pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
         }
     }
     Ok(out)
+}
+
+/// An address that is not in the code, as it is written in JSON
+#[derive(Debug, serde::Serialize)]
+pub struct SavedQuestion {
+    /// The repository that uses the setting
+    pub repository: String,
+    pub name: String,
+    pub uses: Vec<SavedUse>,
+    /// Likely answers, the best one first
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SavedUse {
+    pub file: String,
+    pub line: u32,
+    pub call: String,
+}
+
+pub fn questions(db: &Connection) -> Result<Vec<SavedQuestion>> {
+    let mut all = db.prepare("SELECT q.id, r.name, q.name FROM question q JOIN repository r ON r.id = q.repository ORDER BY q.id")?;
+    let mut uses = db.prepare(
+        "SELECT r.name || '/' || f.path, u.line, u.call FROM question_use u
+         JOIN symbol s ON s.id = u.from_symbol JOIN file f ON f.id = s.file JOIN repository r ON r.id = f.repository
+         WHERE u.question = ? ORDER BY u.rowid",
+    )?;
+    let mut choices = db.prepare("SELECT answer FROM question_choice WHERE question = ? ORDER BY rowid")?;
+    let rows = all.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, repository, name) = row?;
+        let uses = uses
+            .query_map([id], |r| Ok(SavedUse { file: r.get(0)?, line: r.get(1)?, call: r.get(2)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        let choices = choices.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        out.push(SavedQuestion { repository, name, uses, choices });
+    }
+    Ok(out)
+}
+
+pub fn repositories(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare("SELECT name FROM repository ORDER BY id")?;
+    let names = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(names)
 }
