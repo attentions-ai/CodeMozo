@@ -18,5 +18,11 @@ thing.save()                      # ??
 - `??` means the use must be reported as unresolved.
 - A line with no comment must have no links. An extra link there is a wrong link.
 
+A few rules:
+
+- Making an object links to the class, and to `__init__` when it is written in the code.
+- `with Thing()` calls `__enter__` and `__exit__`.
+- A constructor does not override the one above it, because nobody calls it through the parent.
+
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `inherits`,
 `overrides`, `web`.

@@ -2,5 +2,5 @@ from .base import HarborError  # => import harbor_kit/errors/base.py::HarborErro
 
 
 class NotFound(HarborError):  # => inherits harbor_kit/errors/base.py::HarborError
-    def __init__(self, what: str) -> None:  # => overrides harbor_kit/errors/base.py::HarborError.__init__
+    def __init__(self, what: str) -> None:
         super().__init__(f"{what} was not found")  # => call harbor_kit/errors/base.py::HarborError.__init__

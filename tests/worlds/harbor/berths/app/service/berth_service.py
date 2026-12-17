@@ -36,4 +36,4 @@ class BerthService:
 
 
 def describe(thing):
-    return thing.summary()  # ??
+    return thing.is_free()  # ??

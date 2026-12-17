@@ -44,7 +44,7 @@ class ItemService:
         return item
 
     def set_state(self, item_id: str, state: CargoState) -> None:  # => ref harbor-kit:harbor_kit/models/cargo_state.py::CargoState
-        _ACTIONS[state](self._items[item_id])  # => ref ::_ACTIONS
+        _ACTIONS[state](self._items[item_id])  # => ref ::_ACTIONS; call ::_wait; call ::_load
 
     def new_crate(self) -> app.models.Crate:  # => ref app/models.py::Crate
         return Crate(item_id="1")  # => call app/models.py::Crate

@@ -29,7 +29,7 @@ class BaseClient:
         url = f"{self._prefix}{path}"
         response = await self._http.request(method=method, url=url, json=json_body)
         if response.status_code in _ERRORS:  # => ref ::_ERRORS
-            raise _ERRORS[response.status_code](url)  # => ref ::_ERRORS
+            raise _ERRORS[response.status_code](url)  # => ref ::_ERRORS; call harbor_kit/errors/not_found.py::NotFound; call harbor_kit/errors/not_found.py::NotFound.__init__
         if response.status_code >= 400:
             logger.error("call failed")  # => ref ::logger
             raise HarborError(url)  # => call harbor_kit/errors/base.py::HarborError; call harbor_kit/errors/base.py::HarborError.__init__
