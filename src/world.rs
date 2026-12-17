@@ -184,7 +184,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         let repo = world.repos.len();
         let mut paths: Vec<PathBuf> = WalkDir::new(&root)
             .into_iter()
-            .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()))
+            .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
             .map(|e| e.into_path())
@@ -230,10 +230,11 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
-        let (offers_java, needs_java, projects_java) = java_builds(&root, &paths);
-        build_offers.extend(offers_java);
-        build_needs.extend(needs_java);
-        build_projects.extend(projects_java);
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths)] {
+            build_offers.extend(offers);
+            build_needs.extend(needs);
+            build_projects.extend(projects);
+        }
         world.repos.push(Repo {
             name,
             offers,
@@ -248,6 +249,11 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         world.files.extend(files);
     }
     Ok(world)
+}
+
+/// The packages that Composer installs: code of others
+fn is_vendor(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "vendor") && dir.join("autoload.php").is_file()
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -351,6 +357,36 @@ fn java_builds(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<St
         projects.push(Project { dir: dir.clone(), refers_to });
         if !artifact.is_empty() {
             offers.insert(artifact.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// PHP projects: the package each `composer.json` makes and the packages it asks for
+fn composer(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "composer.json")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let json = loose_json(&text);
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let name = json.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
+        let needs = ["require", "require-dev"]
+            .iter()
+            .filter_map(|k| json.get(*k).and_then(|r| r.as_object()))
+            .flat_map(|r| r.keys().map(|k| k.to_lowercase()))
+            .collect();
+        found.push((dir, name, needs));
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, name, asks) in &found {
+        let refers_to = found.iter().filter(|(d, n, _)| d != dir && !n.is_empty() && asks.contains(n)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to });
+        if !name.is_empty() {
+            offers.insert(name.clone());
         }
         needs.extend(asks.iter().cloned());
     }
