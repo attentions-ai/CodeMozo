@@ -9,3 +9,20 @@ class, what breaks, in every repository, and why?**
 - It works offline, never runs the code it reads, and never changes it.
 
 The first version reads Python. It is being built; see [the design](docs/design.md).
+
+## Try it
+
+```bash
+cargo install --path .
+codezen index ~/code          # a folder of repositories; writes codezen.db
+codezen links --kind call     # every call as JSON, with how sure it is
+```
+
+## Accuracy
+
+`cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line
+has its right answer. A missing link and an extra link both fail. Two outside checks for any code are
+in [accuracy](accuracy): right answers for imports made with Python's own parser, and a comparison of
+calls with Jedi.
+
+Web calls and the "what breaks" command are not built yet.

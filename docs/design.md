@@ -35,6 +35,8 @@ The map stores no source code and no setting values, and `.env` files are never 
 - **Shared packages.** The name must belong to exactly one other repository.
 - **Calls and methods.** The type of the object comes from type hints, constructors, return types and
   parent classes.
+- **No type hint.** A parameter is what its callers pass. Reading starts again until nothing new is
+  learned. What a test passes to real code does not count, because it is often a fake.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
 - **Web calls.** The HTTP method and the full path must match one route, following routers and their
   prefixes. A route that forwards anything to another service is never the final target.
