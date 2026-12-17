@@ -111,6 +111,12 @@ struct Env<'a> {
     relation: bool,
     /// Web calls that only the callers of this function complete
     sends: Vec<Send>,
+    /// C#: what the parameters of the next function written in an argument get, as `i` in
+    /// `items.Where(i => i.Ok)`
+    lambda: Vec<Val>,
+    /// C#: reading a type, where a name is never a local or a member, as `Barge` in
+    /// `record Tide(Barge Barge)`
+    typing: bool,
 }
 
 struct Order {
@@ -134,6 +140,13 @@ struct Linker<'a> {
     passing: Passed,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
     traffic: Traffic,
+    /// C#: the type that each extension method extends
+    receivers: HashMap<SymId, Val>,
+}
+
+/// C#: ``Result`1`` is `Result<T>`, which the code names `Result`.
+fn plain_name(name: &str) -> &str {
+    name.split('`').next().unwrap_or(name)
 }
 
 /// Parent classes that add no methods of their own worth asking about
@@ -154,6 +167,7 @@ impl<'a> Linker<'a> {
             passed,
             passing: HashMap::new(),
             sends: HashMap::new(),
+            receivers: HashMap::new(),
             traffic: Traffic::default(),
         };
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
@@ -244,6 +258,8 @@ impl<'a> Linker<'a> {
             follows_web: false,
             relation: false,
             sends: Vec::new(),
+            lambda: Vec::new(),
+            typing: false,
         }
     }
 
@@ -509,10 +525,10 @@ impl<'a> Linker<'a> {
         if let Some(hint) = hint {
             let is_relation = |a: &Alt| matches!(&a.ty, Ty::Result(n) | Ty::Outside(n) if RELATIONS.contains(&n.as_str()));
             env.relation = env.class_body.is_some() && val.iter().any(is_relation);
-            self.expr(hint, Role::Use, env);
+            self.type_use(hint, env);
             env.relation = false;
             let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
-            if self.n.world.files[env.file].lang == Lang::TypeScript
+            if self.n.world.files[env.file].lang != Lang::Python
                 && let [Expr { kind: ExprKind::Name(name), .. }] = targets
                 && let Some(layer) = env.layers.iter_mut().rev().find(|l| l.locals.contains(name))
             {
@@ -673,15 +689,18 @@ impl<'a> Linker<'a> {
             self.route(e, id, env);
         }
         for p in &f.params {
-            for e in p.hint.iter().chain(&p.default) {
-                self.expr(e, Role::Use, env);
+            if let Some(hint) = &p.hint {
+                self.type_use(hint, env);
+            }
+            if let Some(default) = &p.default {
+                self.expr(default, Role::Use, env);
             }
             if let Some(fixture) = self.fixture(f, p, env.file, env.class_body) {
                 self.emit(env, fixture, LinkKind::Ref, p.line, false, &[]);
             }
         }
         if let Some(e) = &f.returns {
-            self.expr(e, Role::Use, env);
+            self.type_use(e, env);
         }
         if let Some(class) = env.class_body {
             self.overrides(class, id, f, env);
@@ -895,9 +914,11 @@ impl<'a> Linker<'a> {
         self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true }));
         let (mut parents, mut outside) = (Vec::new(), false);
         let n = self.n;
-        for def in &n.symbols[class].defs {
+        let parts = n.parts_of(class);
+        let defs = std::iter::once(class).chain(parts.iter().copied()).flat_map(|p| n.symbols[p].defs.iter().map(move |d| (p, d)));
+        for (part, def) in defs {
             let Def::Class(c) = def else { continue };
-            let env = self.env(n.symbols[class].file, class);
+            let env = self.env(n.symbols[part].file, part);
             for base in c.bases.iter().filter(|b| b.name.is_none()) {
                 let parent = match &base.value.kind {
                     ExprKind::Index(parent, _) => parent,
@@ -908,7 +929,7 @@ impl<'a> Linker<'a> {
                 for f in found {
                     match f.target {
                         Target::Symbol(s) if n.symbols[s].kind == Kind::Class => {
-                            if s != class && !parents.contains(&s) {
+                            if s != class && !parts.contains(&s) && !parents.contains(&s) {
                                 parents.push(s);
                             }
                         }
@@ -929,6 +950,7 @@ impl<'a> Linker<'a> {
         }
         lists.push(parents);
         let mut classes = vec![class];
+        classes.extend(parts);
         loop {
             lists.retain(|l| !l.is_empty());
             let Some(first) = lists.first().map(|l| l[0]) else { break };
@@ -1303,7 +1325,7 @@ impl<'a> Linker<'a> {
             }
             Cast(value, hint) => {
                 let val = self.expr(value, Role::Use, env);
-                self.expr(hint, Role::Use, env);
+                self.type_use(hint, env);
                 let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
                 better(hinted, val)
             }
@@ -1324,10 +1346,11 @@ impl<'a> Linker<'a> {
     /// belongs to it alone.
     fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
         let mut layer = Layer { locals: Rc::new(locals(f)), ..Layer::default() };
+        let mut known = std::mem::take(&mut env.lambda).into_iter();
         for p in &f.params {
-            let mut val = Vec::new();
+            let mut val = known.next().unwrap_or_default();
             if let Some(hint) = &p.hint {
-                self.expr(hint, Role::Use, env);
+                self.type_use(hint, env);
                 val = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
             }
             if let Some(default) = &p.default {
@@ -1376,8 +1399,17 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// Records the uses in a type hint
+    fn type_use(&mut self, hint: &'a Expr, env: &mut Env<'a>) {
+        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang == Lang::CSharp);
+        self.expr(hint, Role::Use, env);
+        env.typing = typing;
+    }
+
     fn name(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
-        for layer in env.layers.iter().rev() {
+        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let layers = if sharp && env.typing { &env.layers[..0] } else { &env.layers[..] };
+        for layer in layers.iter().rev() {
             match layer.slots.get(name) {
                 Some(Slot::Value(val)) => return val.clone(),
                 Some(Slot::Bound(found)) => {
@@ -1387,6 +1419,13 @@ impl<'a> Linker<'a> {
                 None if layer.locals.contains(name) => return Vec::new(),
                 None => {}
             }
+        }
+        if sharp
+            && !env.typing
+            && let Some(class) = env.class_body.or(env.class)
+            && let Some(val) = self.implicit_member(class, name, line, role, env)
+        {
+            return val;
         }
         if let Some(class) = env.class_body.filter(|_| self.n.world.files[env.file].lang == Lang::Python) {
             if let Some(member) = self.n.member(class, name) {
@@ -1401,7 +1440,153 @@ impl<'a> Linker<'a> {
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
         }
+        // C#: a name that no code read declares comes from .NET or a package.
+        if found.is_empty() && sharp {
+            return outside(plain_name(name));
+        }
         self.found(found, role, line, env)
+    }
+
+    /// C#: a name inside a class can be a member of it, or of a class around it, without `this.`
+    fn implicit_member(&mut self, class: SymId, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let mut around = Some(class);
+        while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
+            if self.find_member(c, name).is_some() || self.has_attr(c, name) {
+                let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
+                    Some(Slot::Value(v)) if c == class => Some(v.clone()),
+                    _ => None,
+                });
+                let base = this.filter(|v| !v.is_empty()).unwrap_or_else(|| one(Ty::Class(c)));
+                return Some(self.attr(base, name, line, role, env));
+            }
+            around = self.n.symbols[c].parent;
+        }
+        None
+    }
+
+    /// C#: `items.Where(...)` calls an extension method, a static method of another class that
+    /// takes the object as its first parameter. It counts only when that parameter's type fits the
+    /// object and the file sees its namespace.
+    fn extension(&mut self, alt: &Alt, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let candidates = self.n.extensions.get(name)?.clone();
+        let object = match alt.ty {
+            Ty::Object(class) => {
+                if self.find_member(class, name).is_some() || self.has_attr(class, name) {
+                    return None;
+                }
+                Some(class)
+            }
+            Ty::Outside(_) | Ty::Each(_) | Ty::Dict(..) | Ty::Text(_) => None,
+            _ => return None,
+        };
+        let mut found = Vec::new();
+        for method in candidates {
+            let Some(static_class) = self.n.symbols[method].parent else { continue };
+            if !self.n.sees(env.file, static_class) {
+                continue;
+            }
+            let receiver = self.receiver(method);
+            if self.fits(&alt.ty, &receiver) {
+                found.push(method);
+            }
+        }
+        // The nearest code wins: the file's own project, then the projects it refers to.
+        let near = |m: &SymId| self.n.nearness(env.file, self.n.symbols[*m].file);
+        let best = found.iter().map(near).min()?;
+        found.retain(|m| near(m) == best);
+        let likely = alt.likely || found.len() > 1 && found.iter().any(|f| self.n.symbols[*f].qual != self.n.symbols[found[0]].qual);
+        let mut out = Vec::new();
+        for method in found {
+            if role != Role::Callee {
+                self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
+            }
+            out.push(Alt { ty: Ty::Function(method, object), likely, why: alt.why.clone() });
+        }
+        Some(out)
+    }
+
+    /// C#: what the parameters of a function written as an argument get, from the method it is
+    /// given to: the things of a list for LINQ, or the parameter's type, as `Action<Options>`
+    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool) -> Vec<Val> {
+        for alt in callee {
+            match &alt.ty {
+                Ty::Method(container, name) if crate::csharp::passes_items(name) => {
+                    if let Ty::Each(items) = &**container {
+                        return vec![items.clone()];
+                    }
+                }
+                Ty::Function(f, _) => {
+                    let n = self.n;
+                    // Overloads share a symbol: the first that takes a function here
+                    for def in &n.symbols[*f].defs {
+                        let Def::Function(def) = def else { continue };
+                        let extension = def.decorators.iter().any(|d| matches!(&d.kind, ExprKind::Name(n) if n == "extension"));
+                        let skip = usize::from(def.params.first().is_some_and(|p| p.name == "this") || extension && through);
+                        let param = match &arg.name {
+                            Some(name) => def.params.iter().find(|p| &p.name == name),
+                            None => def.params.get(at + skip),
+                        };
+                        let Some(hint) = param.and_then(|p| p.hint.as_ref()) else { continue };
+                        let mut inner = self.env(n.symbols[*f].file, *f);
+                        inner.class = n.symbols[*f].parent;
+                        let got = self.delegate_params(hint, &mut inner);
+                        if !got.is_empty() {
+                            return got;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Vec::new()
+    }
+
+    /// `Action<A, B>`, `Func<A, B, Result>` and `Expression<Func<A, bool>>`: the types of the
+    /// parameters
+    fn delegate_params(&mut self, hint: &'a Expr, env: &mut Env<'a>) -> Vec<Val> {
+        let ExprKind::Index(base, keys) = &hint.kind else { return Vec::new() };
+        let ExprKind::Name(name) = &base.kind else { return Vec::new() };
+        match plain_name(name) {
+            "Expression" => keys.first().map(|k| self.delegate_params(k, env)).unwrap_or_default(),
+            "Action" => keys.iter().map(|k| self.hint(k, env)).collect(),
+            "Func" => keys[..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// C#: the type of the first parameter of an extension method. Empty when it is a type parameter.
+    fn receiver(&mut self, method: SymId) -> Val {
+        if let Some(known) = self.receivers.get(&method) {
+            return known.clone();
+        }
+        self.receivers.insert(method, Vec::new());
+        let n = self.n;
+        let mut val = Vec::new();
+        for def in &n.symbols[method].defs {
+            let Def::Function(f) = def else { continue };
+            let Some(hint) = f.params.first().and_then(|p| p.hint.as_ref()) else { continue };
+            let mut env = self.env(n.symbols[method].file, method);
+            env.class = n.symbols[method].parent;
+            let got = self.hint(hint, &mut env);
+            merge(&mut val, got);
+        }
+        self.receivers.insert(method, val.clone());
+        val
+    }
+
+    fn fits(&mut self, object: &Ty, receiver: &Val) -> bool {
+        if receiver.is_empty() {
+            return true;
+        }
+        let last = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+        receiver.iter().any(|r| match (object, &r.ty) {
+            (Ty::Object(c), Ty::Object(want)) => self.order(*c).classes.contains(want),
+            // `ServiceCollection` is an `IServiceCollection`.
+            (Ty::Outside(have), Ty::Outside(want)) => last(have) == last(want) || last(want) == format!("I{}", last(have)),
+            (Ty::Text(_), Ty::Outside(want)) => want == "builtins.str",
+            (Ty::Each(_), Ty::Each(_)) | (Ty::Dict(..), Ty::Dict(..)) => true,
+            _ => false,
+        })
     }
 
     fn lookup(&self, env: &Env<'a>, name: &str, line: Line) -> Vec<Found> {
@@ -1443,6 +1628,7 @@ impl<'a> Linker<'a> {
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),
                 Target::Outside(ref name) => out.push(alt(Ty::Outside(name.clone()))),
+                Target::Space(ref space) => out.push(alt(Ty::Space(space.clone()))),
             }
         }
         out
@@ -1455,8 +1641,18 @@ impl<'a> Linker<'a> {
             self.unclear(env, line, name, "the type of the object is not known".into());
         }
         let mut out = Vec::new();
+        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         for alt in base {
+            if sharp && let Some(got) = self.extension(&alt, name, line, role, env) {
+                merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                continue;
+            }
             let got = match &alt.ty {
+                Ty::Space(space) => {
+                    let mut found = self.n.space_attr(env.file, space, name);
+                    with_why(&mut found, &alt);
+                    self.found(found, role, line, env)
+                }
                 Ty::Module(file) => {
                     let mut found = self.n.lookup_exported(*file, name);
                     if found.is_empty() {
@@ -1651,7 +1847,16 @@ impl<'a> Linker<'a> {
         }
         let callee = self.expr(function, Role::Callee, env);
         let callee = self.module_default(callee, function.line, env);
-        let given: Vec<Val> = args.iter().map(|a| self.expr(&a.value, Role::Use, env)).collect();
+        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let mut given: Vec<Val> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            if sharp && matches!(a.value.kind, ExprKind::Func(_)) {
+                let through = matches!(function.kind, ExprKind::Attr(..));
+                env.lambda = self.lambda_params(&callee, i, a, through);
+            }
+            given.push(self.expr(&a.value, Role::Use, env));
+            env.lambda.clear();
+        }
         if let ExprKind::Attr(container, method) = &function.kind
             && matches!(method.as_str(), "append" | "add" | "appendleft")
             && let Some(item) = given.first()
@@ -1835,7 +2040,8 @@ impl<'a> Linker<'a> {
     fn place(&mut self, e: &Expr, env: &Env<'a>) -> Vec<Found> {
         match &e.kind {
             ExprKind::Name(name) => {
-                for layer in env.layers.iter().rev() {
+                let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+                for layer in env.layers.iter().rev().filter(|_| !sharp) {
                     match layer.slots.get(name) {
                         Some(Slot::Bound(found)) => return found.clone(),
                         Some(Slot::Value(_)) => return Vec::new(),
@@ -1852,6 +2058,10 @@ impl<'a> Linker<'a> {
                     let target = Target::Outside(format!("builtins.{name}"));
                     return vec![Found { target, likely: false, steps: Vec::new() }];
                 }
+                if found.is_empty() && self.n.world.files[env.file].lang == Lang::CSharp {
+                    let target = Target::Outside(plain_name(name).to_string());
+                    return vec![Found { target, likely: false, steps: Vec::new() }];
+                }
                 found
             }
             ExprKind::Attr(base, name) => {
@@ -1863,6 +2073,7 @@ impl<'a> Linker<'a> {
                             if found.is_empty() { self.n.submodule(&base.target, name) } else { found }
                         }
                         Target::Dir(..) => self.n.submodule(&base.target, name),
+                        Target::Space(space) => self.n.space_attr(env.file, space, name),
                         Target::Symbol(s) => {
                             let member = self.n.member(*s, name);
                             member
@@ -1890,6 +2101,7 @@ impl<'a> Linker<'a> {
     /// The value that a type hint describes
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
+        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         match &e.kind {
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
@@ -1911,6 +2123,10 @@ impl<'a> Linker<'a> {
                             "any" | "unknown" | "never" | "void" | "undefined" => Vec::new(),
                             "Array" | "ReadonlyArray" => one(Ty::Each(Vec::new())),
                             "string" => outside("builtins.str"),
+                            // C#
+                            "String" if sharp => outside("builtins.str"),
+                            "dynamic" if sharp => Vec::new(),
+                            n if sharp && crate::csharp::is_collection(n) => one(Ty::Each(Vec::new())),
                             _ => outside(name),
                         },
                         _ => Vec::new(),
@@ -1931,6 +2147,7 @@ impl<'a> Linker<'a> {
     }
 
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
+        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let mut out = Vec::new();
         for f in self.place(base, env) {
             let got = match &f.target {
@@ -1968,6 +2185,20 @@ impl<'a> Linker<'a> {
                         one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
                     }
                     "Coroutine" => keys.last().map(|k| self.hint(k, env)).unwrap_or_default(),
+                    // C#
+                    "Task" | "ValueTask" | "Nullable" | "Lazy" | "ActionResult" | "Ok" | "IAsyncResult" if sharp => {
+                        keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
+                    }
+                    n if sharp && crate::csharp::is_collection(n) => {
+                        each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
+                    }
+                    "Dictionary" | "IDictionary" | "IReadOnlyDictionary" | "ConcurrentDictionary" | "SortedDictionary"
+                    | "ImmutableDictionary" | "SortedList" | "ILookup"
+                        if sharp =>
+                    {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
                     "tuple" | "Tuple" if !matches!(keys.last(), Some(Expr { kind: ExprKind::Plain, .. })) => {
                         one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect()))
                     }

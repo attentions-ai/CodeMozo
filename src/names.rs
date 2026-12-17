@@ -72,6 +72,8 @@ pub enum Target {
     Dir(RepoId, String),
     /// Something outside the code that was read, such as `fastapi.Depends`
     Outside(String),
+    /// A C# namespace that some file of the code declares
+    Space(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +143,18 @@ pub struct Names<'a> {
     js_builtins: HashSet<&'static str>,
     node_modules: HashSet<&'static str>,
     places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
+    /// C#: the files that declare types in each namespace
+    spaces: HashMap<String, Vec<FileId>>,
+    /// C#: every namespace, and every namespace that holds one
+    space_names: HashSet<String>,
+    /// C#: extension methods by name
+    pub extensions: HashMap<String, Vec<SymId>>,
+    /// C#: the other parts of a partial class
+    parts: HashMap<SymId, Vec<SymId>>,
+    /// C#: the project that holds each file, as its place in `dotnet_projects`
+    projects: HashMap<FileId, usize>,
+    /// C#: the projects that each project refers to, also through others
+    reaches: HashMap<(RepoId, usize), HashSet<usize>>,
 }
 
 pub fn address<T>(item: &T) -> usize {
@@ -163,6 +177,12 @@ impl<'a> Names<'a> {
             node_modules: include_str!("node_modules.txt").lines().collect(),
             scripts: vec![BTreeSet::new(); world.repos.len()],
             places: RefCell::default(),
+            spaces: HashMap::new(),
+            space_names: HashSet::new(),
+            extensions: HashMap::new(),
+            parts: HashMap::new(),
+            projects: HashMap::new(),
+            reaches: HashMap::new(),
         };
         for file in world.files.iter().filter(|f| f.lang == Lang::TypeScript) {
             names.scripts[file.repo].insert(&file.path);
@@ -203,7 +223,201 @@ impl<'a> Names<'a> {
             names.scopes.insert(symbol, Scope::default());
             names.define(&file.module.body, id, symbol);
         }
+        names.namespaces();
         names
+    }
+
+    /// C#: which files declare each namespace, the `global using` directives of each project, and
+    /// the parts of partial classes
+    fn namespaces(&mut self) {
+        let world = self.world;
+        let sharp = |f: &&crate::world::File| f.lang == Lang::CSharp;
+        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::CSharp) {
+            // The deepest folder with a `.csproj` above the file
+            let projects = &world.repos[file.repo].dotnet_projects;
+            let inside = |p: &(usize, &crate::world::Project)| p.1.dir.is_empty() || file.path.starts_with(&format!("{}/", p.1.dir));
+            if let Some((at, _)) = projects.iter().enumerate().filter(inside).max_by_key(|(_, p)| p.dir.len()) {
+                self.projects.insert(id, at);
+            }
+            for (_, space, _) in &file.module.spaces {
+                let files = self.spaces.entry(space.clone()).or_default();
+                if files.last() != Some(&id) {
+                    files.push(id);
+                }
+                let mut name = space.as_str();
+                while !name.is_empty() {
+                    self.space_names.insert(name.to_string());
+                    name = name.rsplit_once('.').map_or("", |(up, _)| up);
+                }
+            }
+        }
+        for (repo, r) in world.repos.iter().enumerate() {
+            for start in 0..r.dotnet_projects.len() {
+                let mut seen = HashSet::new();
+                let mut todo = vec![start];
+                while let Some(p) = todo.pop() {
+                    for dir in &r.dotnet_projects[p].refers_to {
+                        if let Some(next) = r.dotnet_projects.iter().position(|q| &q.dir == dir)
+                            && seen.insert(next)
+                        {
+                            todo.push(next);
+                        }
+                    }
+                }
+                self.reaches.insert((repo, start), seen);
+            }
+        }
+        // A `global using` counts in every file of the repository.
+        for repo in 0..world.repos.len() {
+            let files: Vec<FileId> = (0..world.files.len()).filter(|f| world.files[*f].repo == repo && sharp(&&world.files[*f])).collect();
+            for &giver in files.iter().filter(|f| !world.files[**f].module.shared.is_empty()) {
+                for &file in &files {
+                    self.define(&world.files[giver].module.shared, file, self.modules[file]);
+                }
+            }
+        }
+        // The parts of a partial class: the same name in the same namespace and project
+        let mut groups: HashMap<(RepoId, Option<usize>, &str, String), Vec<SymId>> = HashMap::new();
+        let partial = |d: &Def| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "partial")));
+        for (id, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Class) {
+            let file = &world.files[s.file];
+            if file.lang != Lang::CSharp || !s.defs.iter().any(partial) {
+                continue;
+            }
+            let top = s.qual.split('.').next().unwrap_or("");
+            let space = file.module.spaces.iter().find(|(n, ..)| n == top).map_or("", |(_, sp, _)| sp.as_str());
+            groups.entry((file.repo, self.projects.get(&s.file).copied(), space, s.qual.clone())).or_default().push(id);
+        }
+        for parts in groups.into_values().filter(|p| p.len() > 1) {
+            for &part in &parts {
+                self.parts.insert(part, parts.iter().copied().filter(|p| *p != part).collect());
+            }
+        }
+    }
+
+    /// C#: the types named `name` in the namespace. The repository of the file comes first; another
+    /// one counts when it offers a package that this repository asks for, and is likely otherwise.
+    fn space_member(&self, file: FileId, space: &str, name: &str) -> Vec<Found> {
+        // ``Result`1`` is `Result<T>`. A type with that many type parameters comes first.
+        let (name, arity) = match name.split_once('`') {
+            Some((base, n)) => (base, n.parse().unwrap_or(0)),
+            None => (name, 0),
+        };
+        self.space_member_of(file, space, name, Some(arity))
+    }
+
+    /// C#: how near another file is to the code of this one. 0: the same project, 1: a project
+    /// it refers to, 2: another project of the repository, 3: another repository.
+    pub fn nearness(&self, file: FileId, other: FileId) -> u8 {
+        let (a, b) = (&self.world.files[file], &self.world.files[other]);
+        if a.repo != b.repo {
+            return 3;
+        }
+        match (self.projects.get(&file), self.projects.get(&other)) {
+            (Some(x), Some(y)) if x == y => 0,
+            (Some(x), Some(y)) if self.reaches.get(&(a.repo, *x)).is_some_and(|r| r.contains(y)) => 1,
+            (None, None) => 0,
+            _ => 2,
+        }
+    }
+
+    fn space_member_of(&self, file: FileId, space: &str, name: &str, arity: Option<usize>) -> Vec<Found> {
+        let repo = self.world.files[file].repo;
+        let mut near: [Vec<SymId>; 3] = Default::default();
+        let mut others = Vec::new();
+        for &f in self.spaces.get(space).into_iter().flatten() {
+            let module = &self.world.files[f].module;
+            if !module.spaces.iter().any(|(n, s, a)| n == name && s == space && arity.is_none_or(|want| *a == want)) {
+                continue;
+            }
+            // The class of that name and arity in the file
+            let declared = module.spaces.iter().filter(|(n, s, _)| n == name && s == space);
+            let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
+            let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
+            let classes: Vec<SymId> = bound
+                .filter_map(|b| match b.binding {
+                    Binding::Symbol(s) if self.symbols[s].kind == Kind::Class => Some(s),
+                    _ => None,
+                })
+                .collect();
+            let _ = declared;
+            let Some(class) = classes.get(wanted).or(classes.last()).copied() else {
+                continue;
+            };
+            // One part of a partial class stands for all of them.
+            let list = match self.nearness(file, f) {
+                3 => &mut others,
+                n => &mut near[n as usize],
+            };
+            let known = |c: &SymId| *c == class || self.parts.get(c).is_some_and(|p| p.contains(&class));
+            if !list.iter().any(known) {
+                list.push(class);
+            }
+        }
+        let found = |target, likely| Found { target: Target::Symbol(target), likely, steps: Vec::new() };
+        // A project that the file's project does not refer to may still be the one, when its
+        // project file says nothing.
+        for (n, list) in near.into_iter().enumerate() {
+            if !list.is_empty() {
+                let likely = list.len() > 1 || n == 2 && self.projects.contains_key(&file);
+                return list.into_iter().map(|c| found(c, likely)).collect();
+            }
+        }
+        let asks = &self.world.repos[repo].dotnet_needs;
+        let mut out: Vec<Found> = others
+            .into_iter()
+            .map(|c| {
+                let offers = &self.world.repos[self.world.files[self.symbols[c].file].repo].dotnet_offers;
+                found(c, !offers.iter().any(|o| asks.contains(o)))
+            })
+            .collect();
+        if out.len() > 1 {
+            out.iter_mut().for_each(|f| f.likely = true);
+        }
+        out
+    }
+
+    /// C#: the namespace `name` as this file sees it, inside its own namespaces first
+    fn space_named(&self, file: FileId, name: &str) -> Option<Target> {
+        let module = &self.world.files[file].module;
+        let mut around: Vec<&str> = module.spaces.iter().map(|(_, s, _)| s.as_str()).collect();
+        around.push("");
+        for space in around {
+            let mut space = space;
+            loop {
+                let full = if space.is_empty() { name.to_string() } else { format!("{space}.{name}") };
+                if self.space_names.contains(&full) {
+                    return Some(Target::Space(full));
+                }
+                if space.is_empty() {
+                    break;
+                }
+                space = space.rsplit_once('.').map_or("", |(up, _)| up);
+            }
+        }
+        None
+    }
+
+    /// C#: `space.name`, a type or a namespace inside a namespace
+    pub fn space_attr(&self, file: FileId, space: &str, name: &str) -> Vec<Found> {
+        match self.from_import_in(file, 0, space, name, &mut Vec::new()) {
+            Where::Found(found) => found,
+            Where::Missing(_) => Vec::new(),
+        }
+    }
+
+    /// C#: whether code in the file sees the types of the namespace of a class, without naming it
+    pub fn sees(&self, file: FileId, class: SymId) -> bool {
+        let symbol = &self.symbols[class];
+        let top = symbol.qual.split('.').next().unwrap_or("");
+        let module = &self.world.files[symbol.file].module;
+        let Some((_, space, _)) = module.spaces.iter().find(|(n, ..)| n == top) else { return true };
+        space.is_empty() || self.scopes[&self.modules[file]].stars.iter().any(|(_, d, _)| d == space)
+    }
+
+    /// C#: the other parts of a partial class
+    pub fn parts_of(&self, class: SymId) -> &[SymId] {
+        self.parts.get(&class).map_or(&[], Vec::as_slice)
     }
 
     // ---------- definitions ----------
@@ -218,6 +432,13 @@ impl<'a> Names<'a> {
                     self.replace(inside, &f.name, start, f.line, Some(kind));
                     let id = self.add(file, inside, &f.name, kind, f.line, f.end, f.line, Def::Function(f));
                     self.by_def.insert(address(f), id);
+                    let extension = |d: &Expr| matches!(&d.kind, ExprKind::Name(n) if n == "extension");
+                    if self.world.files[file].lang == Lang::CSharp && f.decorators.iter().any(extension) {
+                        let known = self.extensions.entry(f.name.clone()).or_default();
+                        if !known.contains(&id) {
+                            known.push(id);
+                        }
+                    }
                     self.define(&f.body, file, id);
                 }
                 Stmt::Class(c) => {
@@ -434,12 +655,15 @@ impl<'a> Names<'a> {
         self.by_def.get(&address(def)).copied()
     }
 
-    /// A method or a class inside a class
+    /// A method or a class inside a class, or inside another part of a C# partial class
     pub fn member(&self, class: SymId, name: &str) -> Option<SymId> {
-        self.scopes.get(&class)?.names.get(name)?.iter().rev().find_map(|b| match b.binding {
-            Binding::Symbol(s) => Some(s),
-            _ => None,
-        })
+        let own = |class: SymId| {
+            self.scopes.get(&class)?.names.get(name)?.iter().rev().find_map(|b| match b.binding {
+                Binding::Symbol(s) => Some(s),
+                _ => None,
+            })
+        };
+        own(class).or_else(|| self.parts_of(class).iter().find_map(|p| own(*p)))
     }
 
     pub fn file_at(&self, repo: RepoId, path: &str) -> Option<FileId> {
@@ -555,10 +779,12 @@ impl<'a> Names<'a> {
             }
         }
         // `export * from` passes on every name in TypeScript, but never `default`.
-        let quiet = match self.world.files[file].lang {
+        let lang = self.world.files[file].lang;
+        let quiet = match lang {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
-            Lang::CSharp => false,
+            // A file's `using` directives count in that file only.
+            Lang::CSharp => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
@@ -568,6 +794,21 @@ impl<'a> Names<'a> {
                 if !out.is_empty() {
                     break;
                 }
+            }
+        }
+        if out.is_empty() && lang == Lang::CSharp && !outside {
+            out = self.space_member(file, "", name);
+            if out.is_empty()
+                && let Some(space) = self.space_named(file, name)
+            {
+                out.push(Found { target: space, likely: false, steps: Vec::new() });
+            }
+            // `[Route]` means the class `RouteAttribute`.
+            if out.is_empty() && !name.ends_with("Attribute") && !name.contains('`') && name.starts_with(char::is_uppercase) {
+                out = self.lookup_in(file, &format!("{name}Attribute"), at, outside, seen)
+                    .into_iter()
+                    .filter(|f| matches!(f.target, Target::Symbol(s) if self.symbols[s].kind == Kind::Class))
+                    .collect();
             }
         }
         seen.pop();
@@ -603,6 +844,23 @@ impl<'a> Names<'a> {
                     if found.is_empty() { self.submodule(&place.target, name) } else { found }
                 }
                 Target::Dir(..) => self.submodule(&place.target, name),
+                Target::Space(space) => {
+                    let mut found = self.space_member(file, space, name);
+                    let inner = format!("{space}.{name}");
+                    if found.is_empty() && self.space_names.contains(&inner) {
+                        found.push(Found { target: Target::Space(inner.clone()), likely: false, steps: Vec::new() });
+                    }
+                    // A namespace that outside packages also fill, as `Microsoft.Extensions.DependencyInjection`
+                    if found.is_empty() {
+                        let plain = inner.split('`').next().unwrap_or(&inner).to_string();
+                        found.push(Found { target: Target::Outside(plain), likely: false, steps: Vec::new() });
+                    }
+                    found
+                }
+                // `using static A.Guard;`: the static members of a class
+                Target::Symbol(class) if self.symbols[*class].kind == Kind::Class => {
+                    self.member(*class, name).map(|m| Found { target: Target::Symbol(m), likely: false, steps: Vec::new() }).into_iter().collect()
+                }
                 Target::Outside(module) => {
                     let target = Target::Outside(format!("{module}.{name}"));
                     vec![Found { target, likely: false, steps: Vec::new() }]
@@ -665,6 +923,9 @@ impl<'a> Names<'a> {
         let from = &self.world.files[file];
         if from.lang == Lang::TypeScript {
             return self.script_module(file, dotted);
+        }
+        if from.lang == Lang::CSharp {
+            return self.space_module(file, dotted);
         }
         if up > 0 {
             let mut dir: Vec<&str> = from.dir().split('/').filter(|d| !d.is_empty()).collect();
@@ -906,6 +1167,22 @@ impl Names<'_> {
             Some(target) => Where::Found(vec![Found { target, likely, steps: Vec::new() }]),
             None => Where::Missing("the package has no such module in the code"),
         })
+    }
+
+    /// C#: the namespace of a `using`, or the class of a `using static`
+    fn space_module(&self, file: FileId, dotted: &str) -> Where {
+        let found = |target| Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]);
+        if let Some((space, class)) = dotted.split_once('\u{0}') {
+            let classes = self.space_member(file, space, class);
+            return match classes.is_empty() {
+                true => found(Target::Outside(format!("{space}.{class}"))),
+                false => Where::Found(classes),
+            };
+        }
+        match self.space_names.contains(dotted) {
+            true => found(Target::Space(dotted.to_string())),
+            false => found(Target::Outside(dotted.to_string())),
+        }
     }
 
     /// The `.d.ts` file that describes the types of a JavaScript file
