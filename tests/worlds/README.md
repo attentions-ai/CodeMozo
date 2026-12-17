@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript and JavaScript files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript and C# files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -29,6 +29,8 @@ A few rules:
   address from its callers, each caller has the link.
 - An address that the code sets to an outside host is no use of ours, so it needs no mark.
 - A constructor does not override the one above it, because nobody calls it through the parent.
+- In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
+  partial parts is the part in the first file by path.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 that says how two database tables belong together), `inherits`, `overrides`, `web`.
