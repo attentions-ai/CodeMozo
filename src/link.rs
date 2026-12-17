@@ -74,6 +74,8 @@ enum Slot {
 struct Layer {
     slots: HashMap<String, Slot>,
     locals: Rc<HashSet<String>>,
+    /// What TypeScript code declares a name to be, as in `let app: App`. A later value does not change it.
+    declared: HashMap<String, Val>,
 }
 
 /// Calls that say how two tables belong together. They name the other class, but do not run it.
@@ -506,6 +508,12 @@ impl<'a> Linker<'a> {
             self.expr(hint, Role::Use, env);
             env.relation = false;
             let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+            if self.n.world.files[env.file].lang == Lang::TypeScript
+                && let [Expr { kind: ExprKind::Name(name), .. }] = targets
+                && let Some(layer) = env.layers.iter_mut().rev().find(|l| l.locals.contains(name))
+            {
+                layer.declared.insert(name.clone(), hinted.clone());
+            }
             val = better(hinted, val);
         }
         env.from = from;
@@ -525,6 +533,10 @@ impl<'a> Linker<'a> {
             ExprKind::Name(name) => {
                 let layer = env.layers.iter_mut().rev().find(|l| l.locals.contains(name));
                 if let Some(layer) = layer {
+                    let val = match layer.declared.get(name) {
+                        Some(declared) => better(declared.clone(), val),
+                        None => val,
+                    };
                     layer.slots.insert(name.clone(), Slot::Value(val.clone()));
                     match env.ever.entry(name.clone()).or_insert_with(|| Slot::Value(Vec::new())) {
                         Slot::Value(old) => merge(old, val),
@@ -747,7 +759,7 @@ impl<'a> Linker<'a> {
 
     /// Reads the body of a function. `env` has its class and the layers around it.
     fn function_body(&mut self, f: &'a Function, env: &mut Env<'a>) {
-        let mut layer = Layer { slots: HashMap::new(), locals: Rc::new(locals(f)) };
+        let mut layer = Layer { locals: Rc::new(locals(f)), ..Layer::default() };
         let is_static = has_decorator(f, "staticmethod");
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
@@ -1307,7 +1319,7 @@ impl<'a> Linker<'a> {
     /// A function written inside an expression. It sees the names around it, and its `return`
     /// belongs to it alone.
     fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
-        let mut layer = Layer { slots: HashMap::new(), locals: Rc::new(locals(f)) };
+        let mut layer = Layer { locals: Rc::new(locals(f)), ..Layer::default() };
         for p in &f.params {
             let mut val = Vec::new();
             if let Some(hint) = &p.hint {
@@ -2006,6 +2018,9 @@ fn join_layers(layers: impl IntoIterator<Item = Layer>) -> Option<Layer> {
                 }
                 _ => {}
             }
+        }
+        for (name, val) in layer.declared {
+            joined.declared.entry(name).or_insert(val);
         }
     }
     Some(joined)
