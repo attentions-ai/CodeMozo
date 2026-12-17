@@ -10,18 +10,111 @@
 //!   is `super().constructor(x)`;
 //! - an anonymous class is a class of its own, written before the statement that makes it;
 //! - a record has a constructor and a method for each of its parts.
+//!
+//! It reads Salesforce Apex too, which is Java with no packages: every class of an org can be
+//! used by its name. A trigger is a function, a property with code is a `property`, and a query
+//! uses only the values bound into it. Apex ignores case, so each name is written the way the code
+//! declares it.
 
 use crate::facts::*;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
 
 pub fn read(source: &str) -> Result<Module> {
+    read_as(source, None)
+}
+
+/// Apex, with the spellings that [`apex_spellings`] found in all the code read
+pub fn read_apex(source: &str, spellings: &Spellings) -> Result<Module> {
+    read_as(source, Some(spellings))
+}
+
+/// How Apex code declares its names. A name written the way some declaration writes it stays as
+/// it is; another is written as the declaration it most likely means, by where it stands.
+#[derive(Default)]
+pub struct Spellings {
+    classes: HashMap<String, String>,
+    methods: HashMap<String, String>,
+    fields: HashMap<String, String>,
+    exact: HashSet<String>,
+}
+
+/// The classes of Apex itself, written as Salesforce writes them: no name in the code changes them.
+const APEX_TYPES: &[&str] = &[
+    "List", "Map", "Set", "String", "Integer", "Long", "Decimal", "Double", "Boolean", "Date", "Datetime", "Time", "Id",
+    "Blob", "Object", "SObject", "System", "Database", "Schema", "Test", "Assert", "Math", "JSON", "Type", "Exception",
+    "Limits", "UserInfo", "Trigger", "ApexPages", "Messaging", "Http", "HttpRequest", "HttpResponse", "Iterable", "Iterator",
+    "Comparable", "Queueable", "Schedulable", "Callable", "Url", "Label",
+];
+
+/// How the classes, methods and fields of all the code are declared, the first one of each name
+pub fn apex_spellings(sources: &[String]) -> Spellings {
+    let mut out = Spellings::default();
+    for t in APEX_TYPES {
+        out.classes.insert(t.to_lowercase(), t.to_string());
+        out.exact.insert(t.to_string());
+    }
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_java::LANGUAGE.into())?;
+    if parser.set_language(&tree_sitter_sfapex::apex::LANGUAGE.into()).is_err() {
+        return out;
+    }
+    for source in sources {
+        let Some(tree) = parser.parse(source, None) else { continue };
+        let mut todo = vec![tree.root_node()];
+        while let Some(node) = todo.pop() {
+            let map = match node.kind() {
+                "class_declaration" | "interface_declaration" | "enum_declaration" | "trigger_declaration" => Some(&mut out.classes),
+                "method_declaration" => Some(&mut out.methods),
+                "enum_constant" => Some(&mut out.fields),
+                "variable_declarator" if node.parent().is_some_and(|p| p.kind() == "field_declaration") => Some(&mut out.fields),
+                _ => None,
+            };
+            if let Some(map) = map
+                && let Some(name) = node.child_by_field_name("name")
+            {
+                let text = &source[name.byte_range()];
+                map.entry(text.to_lowercase()).or_insert_with(|| text.to_string());
+                out.exact.insert(text.to_string());
+            }
+            let mut cursor = node.walk();
+            todo.extend(node.named_children(&mut cursor));
+        }
+    }
+    out
+}
+
+/// The names that a file's functions declare, as they are written
+fn local_spellings(root: Node, source: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        let declares = match node.kind() {
+            "formal_parameter" | "enhanced_for_statement" | "catch_formal_parameter" => true,
+            "variable_declarator" => node.parent().is_some_and(|p| p.kind() == "local_variable_declaration"),
+            _ => false,
+        };
+        if declares && let Some(name) = node.child_by_field_name("name") {
+            let text = &source[name.byte_range()];
+            out.entry(text.to_lowercase()).or_insert_with(|| text.to_string());
+        }
+        let mut cursor = node.walk();
+        todo.extend(node.named_children(&mut cursor));
+    }
+    out
+}
+
+fn read_as(source: &str, spellings: Option<&Spellings>) -> Result<Module> {
+    let mut parser = Parser::new();
+    match spellings {
+        Some(_) => parser.set_language(&tree_sitter_sfapex::apex::LANGUAGE.into())?,
+        None => parser.set_language(&tree_sitter_java::LANGUAGE.into())?,
+    }
     let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
     let root = tree.root_node();
-    let reader = Reader { source, generics: RefCell::default(), anonymous: RefCell::default() };
+    let apex = spellings.map(|global| Apex { global, local: local_spellings(root, source) });
+    let reader = Reader { source, generics: RefCell::default(), anonymous: RefCell::default(), apex };
     let mut package = String::new();
     let mut package_line = 1;
     let mut imports = Vec::new();
@@ -36,6 +129,7 @@ pub fn read(source: &str) -> Result<Module> {
                 }
             }
             "import_declaration" => imports.extend(reader.import(child)),
+            "trigger_declaration" => types.extend(reader.trigger(child).map(Stmt::Function)),
             kind if is_type(kind) => {
                 if let Some(class) = reader.type_declaration(child) {
                     spaces.push((class.name.clone(), package.clone(), 0));
@@ -69,6 +163,35 @@ struct Reader<'s> {
     generics: RefCell<Vec<String>>,
     /// Anonymous classes, written before the statement that makes them
     anonymous: RefCell<Vec<Stmt>>,
+    /// Set when the code is Apex
+    apex: Option<Apex<'s>>,
+}
+
+/// How Apex names are written: by all the code, and by the functions of this file
+struct Apex<'s> {
+    global: &'s Spellings,
+    local: HashMap<String, String>,
+}
+
+impl Apex<'_> {
+    /// How a name is written where it is declared: a type as a class, a method as a method, and
+    /// any other name as a variable of the file first
+    fn spelling(&self, node: Node, text: &str) -> Option<&String> {
+        let g = self.global;
+        if g.exact.contains(text) || self.local.values().any(|v| v == text) {
+            return None;
+        }
+        let parent = node.parent();
+        let is_field = |field: &str| parent.and_then(|p| p.child_by_field_name(field)) == Some(node);
+        let order: &[&HashMap<String, String>] = match (node.kind(), parent.map(|p| p.kind())) {
+            ("type_identifier", _) => &[&g.classes],
+            ("identifier", Some("method_invocation" | "method_declaration")) if is_field("name") => &[&g.methods],
+            ("identifier", Some("field_access")) if is_field("field") => &[&g.fields, &g.classes],
+            _ => &[&self.local, &g.fields, &g.classes, &g.methods],
+        };
+        let lower = text.to_lowercase();
+        order.iter().find_map(|map| map.get(&lower))
+    }
 }
 
 fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -103,7 +226,14 @@ fn is_type(kind: &str) -> bool {
 
 impl<'s> Reader<'s> {
     fn text(&self, node: Node) -> String {
-        self.source[node.byte_range()].to_string()
+        let text = &self.source[node.byte_range()];
+        if let Some(apex) = &self.apex
+            && matches!(node.kind(), "identifier" | "type_identifier")
+            && let Some(written) = apex.spelling(node, text)
+        {
+            return written.clone();
+        }
+        text.to_string()
     }
 
     fn line(&self, node: Node) -> Line {
@@ -124,7 +254,73 @@ impl<'s> Reader<'s> {
 
     /// Whether a modifier such as `static` is written on a declaration
     fn has_modifier(&self, node: Node, word: &str) -> bool {
-        children(node).into_iter().filter(|n| n.kind() == "modifiers").any(|m| has_word(m, |c| self.text(c) == word))
+        children(node).into_iter().filter(|n| n.kind() == "modifiers").any(|m| has_word(m, |c| self.text(c).eq_ignore_ascii_case(word)))
+    }
+
+    /// Apex: `trigger ShipTrigger on Ship__c (before insert) { ... }`, a function of its own
+    fn trigger(&self, node: Node) -> Option<Function> {
+        let name = node.child_by_field_name("name")?;
+        let mut body = Vec::new();
+        if let Some(object) = node.child_by_field_name("object") {
+            body.push(Stmt::Expr(Expr { line: self.line(object), kind: ExprKind::Other(vec![self.hint(object)]) }));
+        }
+        for b in node.child_by_field_name("body").map(children).unwrap_or_default() {
+            body.extend(self.block(b));
+        }
+        Some(Function {
+            name: self.text(name),
+            line: self.line(name),
+            end: self.end(node),
+            params: Vec::new(),
+            returns: None,
+            decorators: Vec::new(),
+            body,
+            doc: None,
+        })
+    }
+
+    /// Apex: `String name { get { return x; } set; }`, a field, and a property when it runs code
+    fn property(&self, m: Node, accessors: Node, body: &mut Vec<Stmt>) {
+        let mut out = Vec::new();
+        self.variables(m, &mut out);
+        body.extend(out);
+        let Some(name) = m.child_by_field_name("declarator").and_then(|d| d.child_by_field_name("name")) else { return };
+        let line = self.line(name);
+        let hint = m.child_by_field_name("type").map(|t| self.hint(t));
+        let mut code = Vec::new();
+        for a in children(accessors) {
+            let Some(block) = children(a).into_iter().find(|n| n.kind() == "block") else { continue };
+            // A setter gets the new value as `value`.
+            if has_word(a, |c| self.text(c).eq_ignore_ascii_case("set")) {
+                code.push(Stmt::Assign { targets: vec![name_expr("value", self.line(a))], hint: hint.clone(), value: None });
+            }
+            code.extend(self.block(block));
+        }
+        if code.is_empty() {
+            return;
+        }
+        let mut decorators = self.annotations(m);
+        decorators.push(name_expr("property", line));
+        body.push(Stmt::Function(Function {
+            name: self.text(name),
+            line,
+            end: self.end(m),
+            params: vec![this_param(line)],
+            returns: hint,
+            decorators,
+            body: code,
+            doc: None,
+        }));
+    }
+
+    /// The values bound into an Apex query, as `:name` in `[SELECT Id FROM Ship WHERE Name = :name]`
+    fn bound(&self, node: Node, out: &mut Vec<Expr>) {
+        for c in children(node) {
+            match c.kind() {
+                "bound_apex_expression" => out.extend(children(c).into_iter().map(|e| self.expr(e))),
+                _ => self.bound(c, out),
+            }
+        }
     }
 
     // ---------- imports ----------
@@ -293,7 +489,11 @@ impl<'s> Reader<'s> {
                             body.push(Stmt::Expr(e));
                         }
                         let args = m.child_by_field_name("arguments").map(|a| self.args(a)).unwrap_or_default();
-                        let made = Expr { line, kind: ExprKind::Call(Box::new(name_expr(&name, line)), args) };
+                        let made = match self.apex {
+                            // Apex makes no object for a constant.
+                            Some(_) => Expr { line, kind: ExprKind::Cast(Box::new(Expr { line, kind: ExprKind::Other(Vec::new()) }), Box::new(name_expr(&name, line))) },
+                            None => Expr { line, kind: ExprKind::Call(Box::new(name_expr(&name, line)), args) },
+                        };
                         // A constant with a body is an object of a class of its own.
                         if let Some(own) = m.child_by_field_name("body") {
                             let class = self.class_body_class(&format!("{name}${}", self.text(n)), name_expr(&name, line), own, line);
@@ -365,6 +565,12 @@ impl<'s> Reader<'s> {
                     body.extend(self.anonymous.take());
                     body.push(Stmt::Class(class));
                 }
+            }
+            "field_declaration" if let Some(accessors) = children(m).into_iter().find(|n| n.kind() == "accessor_list") => {
+                for e in self.annotations(m) {
+                    body.push(Stmt::Expr(e));
+                }
+                self.property(m, accessors, body);
             }
             "field_declaration" | "constant_declaration" => {
                 for e in self.annotations(m) {
@@ -910,6 +1116,11 @@ impl<'s> Reader<'s> {
             },
             "null_literal" => Nothing,
             "switch_expression" => return self.switch(node),
+            "query_expression" => {
+                let mut values = Vec::new();
+                self.bound(node, &mut values);
+                Other(values)
+            }
             "true" | "false" | "character_literal" | "hex_integer_literal" | "octal_integer_literal" | "binary_integer_literal"
             | "decimal_floating_point_literal" | "hex_floating_point_literal" => Plain,
             _ => Other(children(node).into_iter().map(|c| self.expr(c)).collect()),
@@ -1125,6 +1336,37 @@ mod tests {
         let pair: Vec<&str> = functions(&inner[1].body).iter().map(|f| f.name.as_str()).collect();
         assert_eq!(pair, ["a", "b", "constructor"]);
         assert_eq!(functions(&inner[1].body)[2].body.len(), 1);
+    }
+
+    #[test]
+    fn apex_triggers_properties_queries_and_case() {
+        let sources = ["public class Tide { public enum Kind { HIGH } public static Tide forPort(String p) { return null; } }".to_string()];
+        let spellings = apex_spellings(&sources);
+        let m = read_apex(
+            "public class Berth {\n  public Decimal depth { get { return TIDE.FORPORT(name).level(); } set; }\n  public enum Mode { SLOW }\n  void plan(String name) {\n    List<Ship> s = [SELECT Id FROM Ship WHERE Name = :name];\n    tide x;\n  }\n}\n",
+            &spellings,
+        )
+        .unwrap();
+        assert!(!m.has_errors);
+        assert_eq!(m.spaces, [("Berth".to_string(), String::new(), 0)]);
+        let berth = classes(&m.body)[0];
+        // The property runs code, so it is a function; `TIDE.FORPORT` is written as declared.
+        let depth = functions(&berth.body)[0];
+        assert_eq!(depth.name, "depth");
+        assert!(depth.decorators.iter().any(|d| matches!(&d.kind, ExprKind::Name(n) if n == "property")));
+        let text = format!("{:?}", depth.body);
+        assert!(text.contains("Name(\"Tide\")") && text.contains("\"forPort\""), "{text}");
+        // A constant of an enum is no call of it.
+        let mode = classes(&berth.body)[0];
+        assert!(matches!(&mode.body[0], Stmt::Assign { value: Some(Expr { kind: ExprKind::Cast(..), .. }), .. }));
+        // A query uses only the values bound into it.
+        let plan = functions(&berth.body)[1];
+        let Stmt::Assign { value: Some(query), .. } = &plan.body[0] else { panic!() };
+        assert!(matches!(&query.kind, ExprKind::Other(v) if matches!(&v[..], [Expr { kind: ExprKind::Name(n), .. }] if n == "name")));
+        let Stmt::Assign { hint: Some(hint), .. } = &plan.body[1] else { panic!() };
+        assert!(matches!(&hint.kind, ExprKind::Name(n) if n == "Tide"));
+        let t = read_apex("trigger BerthTrigger on Berth__c (before insert) { new Planner().plan(Trigger.new); }", &spellings).unwrap();
+        assert!(matches!(&t.body[1], Stmt::Function(f) if f.name == "BerthTrigger" && f.body.len() == 2));
     }
 
     #[test]

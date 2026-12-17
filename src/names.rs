@@ -383,10 +383,10 @@ impl<'a> Names<'a> {
     /// C#: the namespace `name` as this file sees it, inside its own namespaces first
     fn space_named(&self, file: FileId, name: &str) -> Option<Target> {
         let module = &self.world.files[file].module;
-        // A Java name is never inside the package of the file, and PHP's reader writes names in
-        // full.
+        // A Java name is never inside the package of the file, Apex has no packages, and PHP's
+        // reader writes names in full.
         let mut around: Vec<&str> = match self.world.files[file].lang {
-            Lang::Java | Lang::Php => Vec::new(),
+            Lang::Java | Lang::Php | Lang::Apex => Vec::new(),
             _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
         };
         around.push("");
@@ -721,7 +721,7 @@ impl<'a> Names<'a> {
         match self.world.files[file].lang {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
-            Lang::CSharp | Lang::Java | Lang::Php => false,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
     }
 
@@ -807,7 +807,7 @@ impl<'a> Names<'a> {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php => outside,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {

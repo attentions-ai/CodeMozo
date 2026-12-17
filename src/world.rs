@@ -33,6 +33,8 @@ pub enum Lang {
     CSharp,
     Java,
     Php,
+    /// Salesforce Apex, which the Java reader reads
+    Apex,
 }
 
 impl Lang {
@@ -47,13 +49,19 @@ impl Lang {
             "cs" => Some(Lang::CSharp),
             "java" => Some(Lang::Java),
             "php" => Some(Lang::Php),
+            "cls" | "trigger" => Some(Lang::Apex),
             _ => None,
         }
     }
 
-    /// Whether code is found by namespace, as in C#, Java and PHP, and not by file
+    /// Whether code is found by namespace, as in C#, Java, PHP and Apex, and not by file
     pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php)
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex)
+    }
+
+    /// Java and Apex, which share a reader and most rules
+    pub fn is_java_like(self) -> bool {
+        matches!(self, Lang::Java | Lang::Apex)
     }
 }
 
@@ -180,16 +188,26 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         }
     }
     let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new() };
-    for (name, root) in roots {
+    let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
+        .into_iter()
+        .map(|(name, root)| {
+            let mut paths: Vec<PathBuf> = WalkDir::new(&root)
+                .into_iter()
+                .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .map(|e| e.into_path())
+                .collect();
+            paths.sort();
+            (name, root, paths)
+        })
+        .collect();
+    // Apex ignores case, so each name is written the way the code declares it, in every repository.
+    let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| is_apex(p))).collect();
+    let sources: Vec<String> = apex.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+    let spellings = java::apex_spellings(&sources);
+    for (name, root, paths) in listed {
         let repo = world.repos.len();
-        let mut paths: Vec<PathBuf> = WalkDir::new(&root)
-            .into_iter()
-            .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
-            .collect();
-        paths.sort();
         let files: Vec<File> = paths
             .par_iter()
             .filter_map(|p| {
@@ -200,6 +218,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
                     Lang::Python | Lang::Java | Lang::Php => false,
+                    // A `.cls` file of LaTeX
+                    Lang::Apex => !is_apex(p),
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -208,6 +228,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
                 let module = match lang {
+                    Lang::Apex => java::read_apex(source, &spellings)?,
                     Lang::Python => python::read(source)?,
                     Lang::TypeScript => typescript::read(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
@@ -249,6 +270,20 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         world.files.extend(files);
     }
     Ok(world)
+}
+
+/// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`
+fn is_apex(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("trigger") => true,
+        Some("cls") => {
+            let Ok(bytes) = std::fs::read(path) else { return false };
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+            let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            !lines.next().is_some_and(|l| l.starts_with('\\') || l.starts_with('%'))
+        }
+        _ => false,
+    }
 }
 
 /// The packages that Composer installs: code of others
