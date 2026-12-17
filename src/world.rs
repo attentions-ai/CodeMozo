@@ -102,6 +102,8 @@ pub struct Repo {
     pub build_needs: BTreeSet<String>,
     /// .NET and Java: the projects, each a `.csproj`, `pom.xml` or `build.gradle` file
     pub build_projects: Vec<Project>,
+    /// PowerBuilder: the libraries of each target, in the order that PowerBuilder looks in them
+    pub pb_targets: Vec<Vec<String>>,
 }
 
 /// A .NET or Java project: the folder of its build file, and the folders of the projects it refers to
@@ -285,7 +287,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
         let go = (go_offers, go_needs, go_projects);
-        let pb = powerbuilder_targets(&root, &paths, &files);
+        let (pb_offers, pb_needs, pb_projects, pb_targets) = powerbuilder_targets(&root, &paths, &files);
+        let pb = (pb_offers, pb_needs, pb_projects);
         for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go, pb] {
             build_offers.extend(offers);
             build_needs.extend(needs);
@@ -301,6 +304,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             build_offers,
             build_needs,
             build_projects,
+            pb_targets,
         });
         world.files.extend(files);
     }
@@ -361,7 +365,7 @@ pub fn pb_library(path: &str) -> Option<(String, String)> {
 /// A target is a `.pbt` file, whose `LibList` names its libraries, or a `.pbproj` file. A library that
 /// a target lists from outside the repository is asked for by its file name, which the repository
 /// that has it offers.
-fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>, Vec<Vec<String>>) {
     // The libraries that hold code, by their path in lower case
     let mut libraries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for file in files.iter().filter(|f| f.lang == Lang::PowerBuilder) {
@@ -431,7 +435,7 @@ fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTre
             projects.push(Project { dir: dir.clone(), refers_to: refers_to.clone() });
         }
     }
-    (offers, needs, projects)
+    (offers, needs, projects, targets)
 }
 
 /// A path without `.` and `..`

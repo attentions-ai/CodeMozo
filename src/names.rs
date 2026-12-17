@@ -368,6 +368,13 @@ impl<'a> Names<'a> {
                 list.push(class);
             }
         }
+        // PowerBuilder: of the objects of one name, a target takes the one in its first library.
+        if self.world.files[file].lang == Lang::PowerBuilder {
+            let first = self.first_in_library_list(file, near[0].iter().chain(&near[1]).copied());
+            if !first.is_empty() {
+                near = [first, Vec::new(), Vec::new()];
+            }
+        }
         let found = |target, likely| Found { target: Target::Symbol(target), likely, steps: Vec::new() };
         // A project that the file's project does not refer to may still be the one, when its
         // project file says nothing.
@@ -391,6 +398,26 @@ impl<'a> Names<'a> {
             .collect();
         if out.len() > 1 {
             out.iter_mut().for_each(|f| f.likely = true);
+        }
+        out
+    }
+
+    /// PowerBuilder looks for an object in the libraries of the target in their order, and takes
+    /// the first it finds, wherever the code that asks for it is. A library in two targets may
+    /// see two objects, one in each.
+    fn first_in_library_list(&self, file: FileId, found: impl Iterator<Item = SymId>) -> Vec<SymId> {
+        let library = |f: FileId| crate::world::pb_library(&self.world.files[f].path).map(|(_, key)| key);
+        let Some(own) = library(file) else { return Vec::new() };
+        let found: Vec<(SymId, Option<String>)> = found.map(|s| (s, library(self.symbols[s].file))).collect();
+        let mut out: Vec<SymId> = Vec::new();
+        for target in self.world.repos[self.world.files[file].repo].pb_targets.iter().filter(|t| t.contains(&own)) {
+            let at = |(_, key): &&(SymId, Option<String>)| key.as_ref().and_then(|k| target.iter().position(|t| t == k));
+            let Some(first) = found.iter().filter_map(|f| at(&f)).min() else { continue };
+            for (s, _) in found.iter().filter(|f| at(f) == Some(first)) {
+                if !out.contains(s) {
+                    out.push(*s);
+                }
+            }
         }
         out
     }

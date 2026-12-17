@@ -3,5 +3,5 @@ Save Format v3.0(19990112)
 @end;
 appname "dock";
 applib "dock.pbl";
-LibList "dock.pbl;..\\dock-kit\\kit.pbl";
+LibList "dock.pbl;crane.pbl;..\\dock-kit\\kit.pbl";
 type "pb";
