@@ -97,9 +97,22 @@ enum Binding<'a> {
     Loose,
 }
 
+/// What a name means in a part of the file
+struct Bound<'a> {
+    binding: Binding<'a>,
+    /// Code at the top of the file sees it below this line.
+    after: Line,
+    /// The last line before another meaning takes its place. `LAST` when none does.
+    until: Line,
+    /// Counts up in the order of the code
+    order: usize,
+}
+
+const LAST: Line = Line::MAX;
+
 #[derive(Default)]
 struct Scope<'a> {
-    names: HashMap<&'a str, Vec<Binding<'a>>>,
+    names: HashMap<&'a str, Vec<Bound<'a>>>,
     stars: Vec<(usize, &'a str, Line)>,
 }
 
@@ -118,6 +131,8 @@ pub struct Names<'a> {
     by_def: HashMap<usize, SymId>,
     /// For modules and classes
     scopes: HashMap<SymId, Scope<'a>>,
+    /// Counts the meanings that names got so far
+    bound: usize,
     trees: Vec<Tree>,
     stdlib: HashSet<&'static str>,
     builtins: HashSet<&'static str>,
@@ -136,6 +151,7 @@ impl<'a> Names<'a> {
             modules: Vec::new(),
             by_def: HashMap::new(),
             scopes: HashMap::new(),
+            bound: 0,
             trees: Vec::new(),
             stdlib: include_str!("python_stdlib.txt").lines().collect(),
             builtins: include_str!("python_builtins.txt").lines().collect(),
@@ -180,16 +196,21 @@ impl<'a> Names<'a> {
     // ---------- definitions ----------
 
     fn define(&mut self, body: &'a [Stmt], file: FileId, inside: SymId) {
+        // What an `if` or a `try` sets does not replace what was there before: it may not run.
+        let start = self.bound;
         for stmt in body {
             match stmt {
                 Stmt::Function(f) => {
                     let kind = if self.symbols[inside].kind == Kind::Class { Kind::Method } else { Kind::Function };
-                    let id = self.add(file, inside, &f.name, kind, f.line, f.end, Def::Function(f));
+                    self.replace(inside, &f.name, start, f.line, Some(kind));
+                    let id = self.add(file, inside, &f.name, kind, f.line, f.end, f.line, Def::Function(f));
                     self.by_def.insert(address(f), id);
                     self.define(&f.body, file, id);
                 }
                 Stmt::Class(c) => {
-                    let id = self.add(file, inside, &c.name, Kind::Class, c.line, c.end, Def::Class(c));
+                    let after = c.bases.iter().map(|b| b.value.last_line()).max().unwrap_or(0).max(c.line);
+                    self.replace(inside, &c.name, start, after, Some(Kind::Class));
+                    let id = self.add(file, inside, &c.name, Kind::Class, c.line, c.end, after, Def::Class(c));
                     self.by_def.insert(address(c), id);
                     self.scopes.entry(id).or_default();
                     self.define(&c.body, file, id);
@@ -200,12 +221,14 @@ impl<'a> Names<'a> {
                         Some(name) => (name.as_str(), dotted.as_str()),
                         None => (first, first),
                     };
-                    self.bind(inside, name, Binding::Import { dotted, line: *line });
+                    self.replace(inside, name, start, *line, None);
+                    self.bind(inside, name, Binding::Import { dotted, line: *line }, *line);
                 }
                 Stmt::From { dotted, up, names, all, line } => {
                     for n in names {
                         let binding = Binding::From { up: *up, dotted, name: &n.name, line: n.line };
-                        self.bind(inside, &n.known_as, binding);
+                        self.replace(inside, &n.known_as, start, n.line, None);
+                        self.bind(inside, &n.known_as, binding, n.line);
                     }
                     if *all && let Some(scope) = self.scopes.get_mut(&inside) {
                         scope.stars.push((*up, dotted, *line));
@@ -215,6 +238,7 @@ impl<'a> Names<'a> {
                     if self.symbols[inside].kind != Kind::Module {
                         continue;
                     }
+                    let last = value.as_ref().map_or(0, Expr::last_line);
                     for target in targets {
                         let single = matches!(target.kind, ExprKind::Name(_));
                         let def = match single {
@@ -222,21 +246,34 @@ impl<'a> Names<'a> {
                             false => Def::Value { hint: None, value: None },
                         };
                         for (name, line) in target_names(target) {
-                            self.add(file, inside, name, Kind::Variable, line, line, def);
+                            let after = last.max(line);
+                            // `f = wrap(f)` still runs the old `f`, but `f = f()` only keeps its result.
+                            if value.as_ref().is_some_and(|v| !v.passes_on(name)) {
+                                self.replace(inside, name, start, after, Some(Kind::Variable));
+                            }
+                            self.add(file, inside, name, Kind::Variable, line, line, after, def);
                         }
                     }
                 }
-                Stmt::If { body, other, .. } | Stmt::While { body, other, .. } => {
+                Stmt::If { body, other, .. } => {
                     self.define(body, file, inside);
+                    self.define(other, file, inside);
+                }
+                Stmt::While { test, body, other } => {
+                    self.repeat(body, file, inside, test.line);
                     self.define(other, file, inside);
                 }
                 Stmt::For { target, body, other, .. } => {
                     self.loose(inside, target);
-                    self.define(body, file, inside);
+                    self.repeat(body, file, inside, target.line);
                     self.define(other, file, inside);
                 }
                 Stmt::With { items, body } => {
-                    for target in items.iter().filter_map(|(_, t)| t.as_ref()) {
+                    for (value, target) in items {
+                        let Some(target) = target else { continue };
+                        for (name, line) in target_names(target).into_iter().filter(|(n, _)| !value.passes_on(n)) {
+                            self.replace(inside, name, start, line, None);
+                        }
                         self.loose(inside, target);
                     }
                     self.define(body, file, inside);
@@ -259,24 +296,60 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn loose(&mut self, inside: SymId, target: &'a Expr) {
-        for (name, _) in target_names(target) {
-            self.bind(inside, name, Binding::Loose);
+    /// The body of a loop. What it sets at its end is there at its start the next time.
+    fn repeat(&mut self, body: &'a [Stmt], file: FileId, inside: SymId, line: Line) {
+        let start = self.bound;
+        self.define(body, file, inside);
+        if let Some(scope) = self.scopes.get_mut(&inside) {
+            let new = scope.names.values_mut().flatten().filter(|b| b.order >= start);
+            new.for_each(|b| b.after = b.after.min(line));
         }
     }
 
+    fn loose(&mut self, inside: SymId, target: &'a Expr) {
+        for (name, line) in target_names(target) {
+            self.bind(inside, name, Binding::Loose, line);
+        }
+    }
+
+    /// From `line` on, the name no longer means what it got since `start`. Another definition of
+    /// the same kind, as with `@overload`, belongs to the same symbol.
+    fn replace(&mut self, inside: SymId, name: &str, start: usize, line: Line, kind: Option<Kind>) {
+        let symbols = &self.symbols;
+        let Some(old) = self.scopes.get_mut(&inside).and_then(|s| s.names.get_mut(name)) else { return };
+        for b in old.iter_mut().filter(|b| b.order >= start && b.until == LAST) {
+            if !matches!(b.binding, Binding::Symbol(s) if Some(symbols[s].kind) == kind) {
+                b.until = line;
+            }
+        }
+    }
+
+    /// `after` is the last line of the code that still sees what the name meant before.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, file: FileId, inside: SymId, name: &'a str, kind: Kind, line: Line, end: Line, def: Def<'a>) -> SymId {
+    fn add(
+        &mut self,
+        file: FileId,
+        inside: SymId,
+        name: &'a str,
+        kind: Kind,
+        line: Line,
+        end: Line,
+        after: Line,
+        def: Def<'a>,
+    ) -> SymId {
         if let Some(scope) = self.scopes.get(&inside)
             && let Some(old) = scope.names.get(name)
         {
-            let same = old.iter().find_map(|b| match b {
-                Binding::Symbol(s) if self.symbols[*s].kind == kind => Some(*s),
+            let same = old.iter().rev().find_map(|b| match b.binding {
+                Binding::Symbol(s) if self.symbols[s].kind == kind => Some((s, b.until == LAST)),
                 _ => None,
             });
-            if let Some(id) = same {
+            if let Some((id, still)) = same {
                 self.symbols[id].defs.push(def);
                 self.symbols[id].end = self.symbols[id].end.max(end);
+                if !still {
+                    self.bind(inside, name, Binding::Symbol(id), after);
+                }
                 return id;
             }
         }
@@ -284,13 +357,14 @@ impl<'a> Names<'a> {
         let qual = if parent.qual.is_empty() { name.to_string() } else { format!("{}.{name}", parent.qual) };
         let id = self.symbols.len();
         self.symbols.push(Symbol { file, qual, kind, line, end, parent: Some(inside), defs: vec![def] });
-        self.bind(inside, name, Binding::Symbol(id));
+        self.bind(inside, name, Binding::Symbol(id), after);
         id
     }
 
-    fn bind(&mut self, inside: SymId, name: &'a str, binding: Binding<'a>) {
+    fn bind(&mut self, inside: SymId, name: &'a str, binding: Binding<'a>, after: Line) {
         if let Some(scope) = self.scopes.get_mut(&inside) {
-            scope.names.entry(name).or_default().push(binding);
+            scope.names.entry(name).or_default().push(Bound { binding, after, until: LAST, order: self.bound });
+            self.bound += 1;
         }
     }
 
@@ -300,8 +374,8 @@ impl<'a> Names<'a> {
 
     /// A method or a class inside a class
     pub fn member(&self, class: SymId, name: &str) -> Option<SymId> {
-        self.scopes.get(&class)?.names.get(name)?.iter().rev().find_map(|b| match b {
-            Binding::Symbol(s) => Some(*s),
+        self.scopes.get(&class)?.names.get(name)?.iter().rev().find_map(|b| match b.binding {
+            Binding::Symbol(s) => Some(s),
             _ => None,
         })
     }
@@ -312,8 +386,8 @@ impl<'a> Names<'a> {
 
     /// The functions at the top level of a file
     pub fn functions_in(&self, file: FileId) -> impl Iterator<Item = SymId> + '_ {
-        self.scopes[&self.modules[file]].names.values().flatten().filter_map(|b| match b {
-            Binding::Symbol(s) if self.symbols[*s].kind == Kind::Function => Some(*s),
+        self.scopes[&self.modules[file]].names.values().flatten().filter_map(|b| match b.binding {
+            Binding::Symbol(s) if self.symbols[s].kind == Kind::Function => Some(s),
             _ => None,
         })
     }
@@ -351,12 +425,18 @@ impl<'a> Names<'a> {
 
     // ---------- names ----------
 
-    /// What a name at the top level of a file means, followed to where it is defined.
+    /// What a name at the top level of a file means, followed to where it is defined. This is what
+    /// functions and other files see, when the whole file has run.
     pub fn lookup(&self, file: FileId, name: &str) -> Vec<Found> {
-        self.lookup_in(file, name, &mut Vec::new())
+        self.lookup_in(file, name, None, &mut Vec::new())
     }
 
-    fn lookup_in(&self, file: FileId, name: &str, seen: &mut Vec<(FileId, String)>) -> Vec<Found> {
+    /// What the name means to code on this line, at the top level of the file
+    pub fn lookup_at(&self, file: FileId, name: &str, line: Line) -> Vec<Found> {
+        self.lookup_in(file, name, Some(line), &mut Vec::new())
+    }
+
+    fn lookup_in(&self, file: FileId, name: &str, at: Option<Line>, seen: &mut Vec<(FileId, String)>) -> Vec<Found> {
         let key = (file, name.to_string());
         if seen.contains(&key) {
             return Vec::new();
@@ -364,8 +444,13 @@ impl<'a> Names<'a> {
         seen.push(key);
         let scope = &self.scopes[&self.modules[file]];
         let mut out: Vec<Found> = Vec::new();
-        for binding in scope.names.get(name).into_iter().flatten().rev() {
-            let found = match *binding {
+        let all = scope.names.get(name).map_or(&[][..], Vec::as_slice);
+        let mut now: Vec<&Bound> = all.iter().filter(|b| at.is_some_and(|line| b.after < line && line <= b.until)).collect();
+        if now.is_empty() {
+            now = all.iter().filter(|b| b.until == LAST).collect();
+        }
+        for bound in now.into_iter().rev() {
+            let found = match bound.binding {
                 Binding::Symbol(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
                 Binding::From { up, dotted, name, line } => {
                     let step = Step { file, line, what: "imported here" };
@@ -416,7 +501,7 @@ impl<'a> Names<'a> {
         for place in places {
             let inner = match &place.target {
                 Target::File(f) => {
-                    let found = self.lookup_in(*f, name, seen);
+                    let found = self.lookup_in(*f, name, None, seen);
                     if found.is_empty() { self.submodule(&place.target, name) } else { found }
                 }
                 Target::Dir(..) => self.submodule(&place.target, name),

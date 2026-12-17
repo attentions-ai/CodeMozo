@@ -92,6 +92,8 @@ struct Env<'a> {
     class_body: Option<SymId>,
     self_name: Option<&'a str>,
     layers: Vec<Layer>,
+    /// This code runs while the file is being loaded, so a name means what it got further up.
+    loading: bool,
     emit: bool,
     given: Val,
     yielded: Val,
@@ -218,6 +220,8 @@ impl<'a> Linker<'a> {
 
     /// An empty place to read code in. It records nothing until `emit` is set.
     fn env(&self, file: FileId, from: SymId) -> Env<'a> {
+        let symbols = &self.n.symbols;
+        let mut around = std::iter::successors(symbols[from].parent, |s| symbols[*s].parent);
         Env {
             file,
             from,
@@ -226,6 +230,7 @@ impl<'a> Linker<'a> {
             class_body: None,
             self_name: None,
             layers: Vec::new(),
+            loading: !around.any(|s| matches!(symbols[s].kind, Kind::Function | Kind::Method)),
             emit: false,
             given: Vec::new(),
             yielded: Vec::new(),
@@ -715,6 +720,7 @@ impl<'a> Linker<'a> {
             layer.slots.insert(p.name.clone(), Slot::Value(val));
         }
         env.class_body = None;
+        env.loading = false;
         env.ever = layer.slots.clone();
         env.layers.push(layer);
         self.block(&f.body, env);
@@ -1170,7 +1176,9 @@ impl<'a> Linker<'a> {
                     layer.slots.insert(p.name.clone(), Slot::Value(val));
                 }
                 env.layers.push(layer);
+                let loading = std::mem::replace(&mut env.loading, false);
                 self.expr(body, Role::Use, env);
+                env.loading = loading;
                 env.layers.pop();
                 Vec::new()
             }
@@ -1255,11 +1263,18 @@ impl<'a> Linker<'a> {
                 return val.clone();
             }
         }
-        let found = self.n.lookup(env.file, name);
+        let found = self.lookup(env, name, line);
         if found.is_empty() && self.n.is_builtin(name) {
             return outside(&format!("builtins.{name}"));
         }
         self.found(found, role, line, env)
+    }
+
+    fn lookup(&self, env: &Env<'a>, name: &str, line: Line) -> Vec<Found> {
+        match env.loading {
+            true => self.n.lookup_at(env.file, name, line),
+            false => self.n.lookup(env.file, name),
+        }
     }
 
     /// Records the use of a name and gives its value.
@@ -1650,7 +1665,7 @@ impl<'a> Linker<'a> {
                 {
                     return vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
                 }
-                let found = self.n.lookup(env.file, name);
+                let found = self.lookup(env, name, e.line);
                 if found.is_empty() && self.n.is_builtin(name) {
                     let target = Target::Outside(format!("builtins.{name}"));
                     return vec![Found { target, likely: false, steps: Vec::new() }];
