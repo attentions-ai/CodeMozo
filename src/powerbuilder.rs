@@ -120,6 +120,9 @@ fn kid<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
     named(node).into_iter().find(|c| c.kind() == kind)
 }
 
+/// A chain of more operators than this is read as a list
+const LONG_CHAIN: usize = 64;
+
 /// The named children, without comments and the `&` that goes on to the next line
 fn named(node: Node) -> Vec<Node> {
     let mut cursor = node.walk();
@@ -669,6 +672,17 @@ impl<'s> Reader<'s> {
                 let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
                     return Expr { line, kind: ExprKind::Plain };
                 };
+                // A long chain, as SQL built from many strings, is a list of its parts, read
+                // without going deeper for each one.
+                let mut spine = vec![node];
+                while let Some(next) = spine.last().and_then(|n| n.child_by_field_name("left")).filter(|n| n.kind() == "binary_expression") {
+                    spine.push(next);
+                }
+                if spine.len() > LONG_CHAIN {
+                    let bottom = spine.last().and_then(|n| n.child_by_field_name("left"));
+                    let parts = bottom.into_iter().chain(spine.iter().rev().filter_map(|n| n.child_by_field_name("right")));
+                    return Expr { line, kind: ExprKind::Other(parts.map(|e| self.expr(e)).collect()) };
+                }
                 let op = node.child_by_field_name("operator").map(|o| self.text(o).to_lowercase()).unwrap_or_default();
                 let op = match op.as_str() {
                     "=" => "==".to_string(),
@@ -887,6 +901,21 @@ mod tests {
         let Stmt::Function(f) = &class(&m).body[0] else { panic!() };
         let Some(Stmt::Expr(Expr { kind: ExprKind::Call(_, args), .. })) = f.body.first() else { panic!("{:?}", f.body) };
         assert_eq!(args.len(), 2);
+    }
+
+    #[test]
+    fn a_very_long_chain_does_not_go_deep() {
+        let terms: Vec<String> = (0..20_000).map(|i| format!("ls_{i}")).collect();
+        let source = format!("global type n_sql from nonvisualobject\nend type\n\nforward prototypes\npublic subroutine of_sql ()\nend prototypes\n\npublic subroutine of_sql ();string ls_sql\nls_sql = {} + of_where()\nend subroutine\n", terms.join(" + &\n"));
+        let m = module(&source, "sru");
+        let Stmt::Function(f) = &class(&m).body[0] else { panic!() };
+        let value = f.body.iter().find_map(|s| match s {
+            Stmt::Assign { value: Some(Expr { kind: ExprKind::Other(parts), .. }), .. } => Some(parts),
+            _ => None,
+        });
+        let Some(parts) = value else { panic!("no list") };
+        assert_eq!(parts.len(), 20_001);
+        assert!(matches!(&parts[20_000].kind, ExprKind::Call(..)));
     }
 
     #[test]

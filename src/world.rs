@@ -164,6 +164,16 @@ impl File {
 /// Each folder is one repository if it holds `.git`, else a folder of repositories.
 /// Repositories whose name does not start with `only` are left out.
 pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
+    // Code that a program writes, as SQL built from thousands of strings, can be nested deeper
+    // than a thread's usual stack allows.
+    let pool = rayon::ThreadPoolBuilder::new().stack_size(READING_STACK).build()?;
+    pool.install(|| load_all(folders, only))
+}
+
+/// The stack of each thread that reads files
+const READING_STACK: usize = 256 << 20;
+
+fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
         let found = if folder.join(".git").exists() {
