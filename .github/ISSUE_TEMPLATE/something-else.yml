@@ -1,0 +1,13 @@
+name: Something else
+description: A crash, an idea or a question
+body:
+  - type: markdown
+    attributes:
+      value: Please never paste private code or names here. Everybody can read this.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+      description: For a crash, add the command, the full message and the output of `codezen --version`.
+    validations:
+      required: true

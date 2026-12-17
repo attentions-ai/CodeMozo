@@ -1,5 +1,13 @@
 # Contributing
 
+## A wrong or missing link
+
+This is the most useful thing to report. Write the smallest piece of code that shows it, and what the
+right answer is. Please invent the names, and never paste private code into an issue.
+
+If you want to fix it yourself, add that code to `tests/worlds` with its right answer first, and see the
+test fail. Then change CodeZen until it passes.
+
 ## Private names
 
 CodeZen is tested on private code, and that code must never leak into this repository: no company

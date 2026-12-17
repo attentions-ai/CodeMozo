@@ -1,0 +1,26 @@
+name: A wrong or missing link
+description: CodeZen links something it should not, or misses something it should find
+body:
+  - type: markdown
+    attributes:
+      value: Please invent the names, and never paste private code here. Everybody can read this.
+  - type: textarea
+    id: code
+    attributes:
+      label: The smallest code that shows it
+      description: Say which repository and file each part is in, when there is more than one.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: answers
+    attributes:
+      label: What CodeZen says, and what is right
+      description: The output of `codezen breaks NAME --proof` helps most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `codezen --version`
