@@ -17,6 +17,12 @@ class _BerthRoutes:
     async def free_berths(self) -> Dict[str, Any]:
         return await self._request("GET", "/berth/free")  # => call harbor_kit/clients/base_client.py::BaseClient._request; web berths:app/routes/berth_routes.py::list_free_berths
 
+    async def is_free(self, berth_id: str) -> bool:
+        return await self._ask(f"/berth/{berth_id}")  # => call ::_BerthRoutes._ask; web berths:app/routes/berth_routes.py::read_berth
+
+    async def _ask(self, path: str) -> bool:
+        return bool(await self._request("GET", path))  # => call harbor_kit/clients/base_client.py::BaseClient._request
+
     async def old_report(self) -> Dict[str, Any]:
         return await self._request("GET", "/berth/report/old")  # => call harbor_kit/clients/base_client.py::BaseClient._request  ??
 

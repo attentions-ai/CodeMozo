@@ -58,4 +58,4 @@ async def berth_through_front_door(berth_id: str) -> dict:
 
 async def weather() -> dict:
     async with httpx.AsyncClient(base_url=settings.weather_url) as http:  # => ref app/config.py::settings
-        return (await http.get("/berth/free")).json()  # ??
+        return (await http.get("/berth/free")).json()

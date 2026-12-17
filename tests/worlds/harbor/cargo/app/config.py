@@ -6,6 +6,10 @@ class Settings(BaseSettings):
     cranes_url: str
     front_door_url: str
     weather_url: str = "https://weather.example/api"
+    papers_url: str
+    elevator_vendor_url: str
+    customs_api_url: str
+    tides_url: str
 
 
 settings = Settings()  # => call ::Settings
