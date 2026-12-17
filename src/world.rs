@@ -183,7 +183,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             let mut found = Vec::new();
             for entry in entries {
                 let entry = entry?;
-                if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
+                // A link to a repository counts, so a folder of links can pick which ones to map.
+                if entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
                     found.push(entry.path());
                 }
             }
