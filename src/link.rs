@@ -1461,7 +1461,8 @@ impl<'a> Linker<'a> {
                     if found.is_empty() && self.n.world.files[*file].lang == Lang::TypeScript {
                         // `module.exports = ship`, then `require("./ship").sail`
                         let default = self.module_default(one(alt.ty.clone()), line, env);
-                        if !matches!(default.first().map(|a| &a.ty), None | Some(Ty::Module(_))) {
+                        let same = matches!(&default[..], [Alt { ty: Ty::Module(f), .. }] if f == file);
+                        if !default.is_empty() && !same {
                             let got = self.attr(default, name, line, role, env);
                             merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
                             continue;
@@ -1539,25 +1540,38 @@ impl<'a> Linker<'a> {
         out
     }
 
-    /// A JavaScript module used as a value means what it exports as `default`.
+    /// A JavaScript module used as a value means what it exports as `default`, which can be
+    /// another module that exports its own.
     fn module_default(&mut self, val: Val, line: Line, env: &mut Env<'a>) -> Val {
         let mut out = Vec::new();
         for alt in val {
-            match alt.ty {
-                Ty::Module(file) if self.n.world.files[file].lang == Lang::TypeScript => {
-                    let mut found = self.n.lookup_exported(file, "default");
-                    found.retain(|f| f.target != Target::File(file));
-                    if found.is_empty() {
-                        out.push(alt);
-                        continue;
-                    }
-                    with_why(&mut found, &alt);
-                    let emit = std::mem::replace(&mut env.emit, false);
-                    let got = self.found(found, Role::Callee, line, env);
-                    env.emit = emit;
-                    merge(&mut out, got);
+            let mut alt = alt;
+            let mut seen = Vec::new();
+            while let Ty::Module(file) = alt.ty {
+                if self.n.world.files[file].lang != Lang::TypeScript || seen.contains(&file) {
+                    break;
                 }
-                _ => out.push(alt),
+                seen.push(file);
+                let mut found = self.n.lookup_exported(file, "default");
+                found.retain(|f| f.target != Target::File(file));
+                if found.is_empty() {
+                    break;
+                }
+                with_why(&mut found, &alt);
+                let emit = std::mem::replace(&mut env.emit, false);
+                let got = self.found(found, Role::Callee, line, env);
+                env.emit = emit;
+                match &got[..] {
+                    [one @ Alt { ty: Ty::Module(_), .. }] => alt = one.clone(),
+                    _ => {
+                        merge(&mut out, got);
+                        alt = Alt { ty: Ty::Result(String::new()), likely: false, why: Vec::new() };
+                        break;
+                    }
+                }
+            }
+            if !matches!(&alt.ty, Ty::Result(n) if n.is_empty()) {
+                out.push(alt);
             }
         }
         out
