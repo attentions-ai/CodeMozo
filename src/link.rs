@@ -117,6 +117,9 @@ struct Env<'a> {
     /// C#: reading a type, where a name is never a local or a member, as `Barge` in
     /// `record Tide(Barge Barge)`
     typing: bool,
+    /// PowerBuilder: the number of arguments of the call whose function is being read. A control
+    /// whose function of that name takes others is passed over for the window around it.
+    calling: Option<usize>,
 }
 
 struct Order {
@@ -276,6 +279,7 @@ impl<'a> Linker<'a> {
             sends: Vec::new(),
             lambda: Vec::new(),
             typing: false,
+            calling: None,
         }
     }
 
@@ -1433,7 +1437,11 @@ impl<'a> Linker<'a> {
             }
             Cast(value, hint) => {
                 let val = self.expr(value, Role::Use, env);
-                self.type_use(hint, env);
+                // PowerBuilder's `parent` is an object of the class around, and names no class.
+                let parent = self.n.world.files[env.file].lang == Lang::PowerBuilder && matches!(&value.kind, Other(v) if v.is_empty());
+                if !parent {
+                    self.type_use(hint, env);
+                }
                 let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), !self.checked(env.file));
                 better(hinted, val)
             }
@@ -1539,10 +1547,11 @@ impl<'a> Linker<'a> {
             }
         }
         // In PHP a method is always called through `$this` or the class, and in Go through its
-        // receiver.
+        // receiver. In PowerBuilder a type can be a structure of the object.
+        let lang = self.n.world.files[env.file].lang;
         if sharp
-            && !env.typing
-            && !matches!(self.n.world.files[env.file].lang, Lang::Php | Lang::Go)
+            && (!env.typing || lang == Lang::PowerBuilder)
+            && !matches!(lang, Lang::Php | Lang::Go)
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
@@ -1570,17 +1579,25 @@ impl<'a> Linker<'a> {
 
     /// C#: a name inside a class can be a member of it, or of a class around it, without `this.`
     fn implicit_member(&mut self, class: SymId, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
-        let mut around = Some(class);
-        while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
-            if self.find_member(c, name).is_some() || self.has_attr(c, name) {
-                let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
-                    Some(Slot::Value(v)) if c == class => Some(v.clone()),
-                    _ => None,
-                });
-                let base = this.filter(|v| !v.is_empty()).unwrap_or_else(|| one(Ty::Class(c)));
-                return Some(self.attr(base, name, line, role, env));
+        let count = env.calling.take();
+        // PowerBuilder: a control is a class and a variable of the same name. The class of the
+        // window around wins over what a script of a control sets on itself.
+        let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
+        for members_first in [pb, false] {
+            let mut around = Some(class);
+            while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
+                // PowerBuilder: a function of this class that takes other arguments is not the one.
+                let fits = |m: SymId| count.is_none_or(|n| self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(f) if !takes(f, n))));
+                if self.find_member(c, name).is_some_and(fits) || !members_first && self.has_attr(c, name) {
+                    let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
+                        Some(Slot::Value(v)) if c == class => Some(v.clone()),
+                        _ => None,
+                    });
+                    let base = this.filter(|v| !v.is_empty()).unwrap_or_else(|| one(Ty::Class(c)));
+                    return Some(self.attr(base, name, line, role, env));
+                }
+                around = self.n.symbols[c].parent;
             }
-            around = self.n.symbols[c].parent;
         }
         None
     }
@@ -1653,8 +1670,11 @@ impl<'a> Linker<'a> {
                 return Some(m);
             }
         }
-        // A parent from outside the code, as `Writer.write(int)`, or code that is not complete
-        if order.outside { None } else { Some(method) }
+        // A parent from outside the code, as `Writer.write(int)`, or code that is not complete.
+        // PowerBuilder's own classes have no events of the code, which `TriggerEvent` calls
+        // without arguments.
+        let pb = n.world.files[n.symbols[method].file].lang == Lang::PowerBuilder;
+        if order.outside && !pb { None } else { Some(method) }
     }
 
     /// C#: what the parameters of a function written as an argument get, from the method it is
@@ -2018,7 +2038,11 @@ impl<'a> Linker<'a> {
         {
             return one(Ty::Super(class, env.object.unwrap_or(class)));
         }
+        let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
+        let plain = matches!(function.kind, ExprKind::Name(_));
+        let calling = std::mem::replace(&mut env.calling, (pb && plain).then_some(args.len()));
         let callee = self.expr(function, Role::Callee, env);
+        env.calling = calling;
         let callee = self.module_default(callee, function.line, env);
         let sharp = self.n.world.files[env.file].lang.has_spaces();
         let mut given: Vec<Val> = Vec::new();
@@ -2372,6 +2396,7 @@ impl<'a> Linker<'a> {
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let go = self.n.world.files[env.file].lang == Lang::Go;
+        let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
         let java = self.n.world.files[env.file].lang.is_java_like();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let mut out = Vec::new();
@@ -2379,7 +2404,8 @@ impl<'a> Linker<'a> {
             let got = match &f.target {
                 Target::Symbol(s) if self.n.symbols[*s].kind == Kind::Class => one(Ty::Object(*s)),
                 Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
-                    // Go: the types that its reader writes
+                    // Go: the types that its reader writes. PowerBuilder writes an array as Go does.
+                    "[]" if pb => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
                     "[]" | "chan" if go => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
                     "map" if go => {
                         let mut vals = keys.iter().map(|k| self.hint(k, env));
