@@ -8,7 +8,7 @@ use crate::python::last_name;
 use crate::text::{Piece, Text};
 use crate::types::*;
 use crate::web::{Send, Traffic};
-use crate::world::{FileId, World};
+use crate::world::{FileId, Lang, World};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -230,7 +230,9 @@ impl<'a> Linker<'a> {
             class_body: None,
             self_name: None,
             layers: Vec::new(),
-            loading: !around.any(|s| matches!(symbols[s].kind, Kind::Function | Kind::Method)),
+            // A TypeScript file defines its functions before any of its code runs.
+            loading: self.n.world.files[file].lang == Lang::Python
+                && !around.any(|s| matches!(symbols[s].kind, Kind::Function | Kind::Method)),
             emit: false,
             given: Vec::new(),
             yielded: Vec::new(),
@@ -538,6 +540,18 @@ impl<'a> Linker<'a> {
                     self.set(t, at(&val, Some(i), false), env);
                 }
             }
+            // `const { repo, save: keep } = this`
+            ExprKind::Dict(pairs) => {
+                for (key, inner) in pairs {
+                    let got = match key.as_ref().map(|k| &k.kind) {
+                        Some(ExprKind::Text(name)) => {
+                            self.attr(val.clone(), name, key.as_ref().map_or(target.line, |k| k.line), Role::Use, env)
+                        }
+                        _ => Vec::new(),
+                    };
+                    self.set(inner, got, env);
+                }
+            }
             ExprKind::Attr(base, name) => {
                 self.expr(base, Role::Base, env);
                 if let ExprKind::Name(n) = &base.kind
@@ -681,7 +695,7 @@ impl<'a> Linker<'a> {
 
     fn overrides(&mut self, class: SymId, id: SymId, f: &Function, env: &Env<'a>) {
         // A constructor is called on its own class, never through the parent.
-        if matches!(f.name.as_str(), "__init__" | "__new__" | "__post_init__" | "__init_subclass__") {
+        if matches!(f.name.as_str(), "__init__" | "__new__" | "__post_init__" | "__init_subclass__" | "constructor") {
             return;
         }
         let parents = self.order(class);
@@ -757,6 +771,7 @@ impl<'a> Linker<'a> {
         env.loading = false;
         env.ever = layer.slots.clone();
         env.layers.push(layer);
+        self.hoist(&f.body, env);
         self.block(&f.body, env);
         if let Some(layer) = env.layers.last_mut() {
             layer.slots = std::mem::take(&mut env.ever);
@@ -918,6 +933,11 @@ impl<'a> Linker<'a> {
         order
     }
 
+    /// `__init__` in Python, `constructor` in TypeScript
+    fn constructor(&mut self, class: SymId) -> Option<SymId> {
+        self.find_member(class, "__init__").or_else(|| self.find_member(class, "constructor"))
+    }
+
     fn find_member(&mut self, class: SymId, name: &str) -> Option<SymId> {
         self.order(class).classes.iter().find_map(|c| self.n.member(*c, name))
     }
@@ -976,7 +996,7 @@ impl<'a> Linker<'a> {
             }
             self.attrs.insert(class, Rc::new(attrs.clone()));
             let mut methods: Vec<&'a Function> = functions(&c.body);
-            methods.sort_by_key(|f| f.name != "__init__");
+            methods.sort_by_key(|f| !is_constructor(f));
             for f in methods {
                 let Some(id) = n.symbol_of(f) else { continue };
                 let mut inner = self.env(symbol.file, id);
@@ -987,7 +1007,7 @@ impl<'a> Linker<'a> {
                 for (name, val) in inner.attrs {
                     let old = attrs.entry(name).or_default();
                     // A type hint on the class says more than one value set later.
-                    if !old.iter().any(|a| matches!(a.ty, Ty::Object(_))) || f.name == "__init__" {
+                    if !old.iter().any(|a| matches!(a.ty, Ty::Object(_))) || is_constructor(f) {
                         merge(old, val);
                     }
                 }
@@ -1265,6 +1285,69 @@ impl<'a> Linker<'a> {
                 }
                 Vec::new()
             }
+            Cast(value, hint) => {
+                let val = self.expr(value, Role::Use, env);
+                self.expr(hint, Role::Use, env);
+                let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+                better(hinted, val)
+            }
+            Func(f) => {
+                self.inline_function(f, env);
+                Vec::new()
+            }
+            Require(spec) => {
+                let place = self.n.module(env.file, 0, spec);
+                self.import(env, place.clone(), spec, e.line);
+                let Where::Found(found) = place else { return Vec::new() };
+                self.found(found, Role::Base, e.line, env)
+            }
+        }
+    }
+
+    /// A function written inside an expression. It sees the names around it, and its `return`
+    /// belongs to it alone.
+    fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
+        let mut layer = Layer { slots: HashMap::new(), locals: Rc::new(locals(f)) };
+        for p in &f.params {
+            let mut val = Vec::new();
+            if let Some(hint) = &p.hint {
+                self.expr(hint, Role::Use, env);
+                val = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+            }
+            if let Some(default) = &p.default {
+                let given = self.expr(default, Role::Use, env);
+                val = better(val, given);
+            }
+            if p.spread {
+                val = Vec::new();
+            }
+            layer.slots.insert(p.name.clone(), Slot::Value(val));
+        }
+        let given = std::mem::take(&mut env.given);
+        let yielded = std::mem::take(&mut env.yielded);
+        let loading = std::mem::replace(&mut env.loading, false);
+        let class_body = env.class_body.take();
+        env.layers.push(layer);
+        self.hoist(&f.body, env);
+        self.block(&f.body, env);
+        env.layers.pop();
+        env.given = given;
+        env.yielded = yielded;
+        env.loading = loading;
+        env.class_body = class_body;
+    }
+
+    /// In TypeScript a function can be called above the line that defines it.
+    fn hoist(&mut self, body: &'a [Stmt], env: &mut Env<'a>) {
+        if self.n.world.files[env.file].lang == Lang::Python {
+            return;
+        }
+        for stmt in body {
+            if let Stmt::Function(f) = stmt
+                && let Some(id) = self.n.symbol_of(f)
+            {
+                self.bind_definition(env, &f.name, id);
+            }
         }
     }
 
@@ -1280,7 +1363,7 @@ impl<'a> Linker<'a> {
                 None => {}
             }
         }
-        if let Some(class) = env.class_body {
+        if let Some(class) = env.class_body.filter(|_| self.n.world.files[env.file].lang == Lang::Python) {
             if let Some(member) = self.n.member(class, name) {
                 let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
                 return self.found(found, role, line, env);
@@ -1290,7 +1373,7 @@ impl<'a> Linker<'a> {
             }
         }
         let found = self.lookup(env, name, line);
-        if found.is_empty() && self.n.is_builtin(name) {
+        if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
         }
         self.found(found, role, line, env)
@@ -1350,9 +1433,18 @@ impl<'a> Linker<'a> {
         for alt in base {
             let got = match &alt.ty {
                 Ty::Module(file) => {
-                    let mut found = self.n.lookup(*file, name);
+                    let mut found = self.n.lookup_exported(*file, name);
                     if found.is_empty() {
                         found = self.n.submodule(&Target::File(*file), name);
+                    }
+                    if found.is_empty() && self.n.world.files[*file].lang == Lang::TypeScript {
+                        // `module.exports = ship`, then `require("./ship").sail`
+                        let default = self.module_default(one(alt.ty.clone()), line, env);
+                        if !matches!(default.first().map(|a| &a.ty), None | Some(Ty::Module(_))) {
+                            let got = self.attr(default, name, line, role, env);
+                            merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                            continue;
+                        }
                     }
                     with_why(&mut found, &alt);
                     self.found(found, role, line, env)
@@ -1426,6 +1518,30 @@ impl<'a> Linker<'a> {
         out
     }
 
+    /// A JavaScript module used as a value means what it exports as `default`.
+    fn module_default(&mut self, val: Val, line: Line, env: &mut Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for alt in val {
+            match alt.ty {
+                Ty::Module(file) if self.n.world.files[file].lang == Lang::TypeScript => {
+                    let mut found = self.n.lookup_exported(file, "default");
+                    found.retain(|f| f.target != Target::File(file));
+                    if found.is_empty() {
+                        out.push(alt);
+                        continue;
+                    }
+                    with_why(&mut found, &alt);
+                    let emit = std::mem::replace(&mut env.emit, false);
+                    let got = self.found(found, Role::Callee, line, env);
+                    env.emit = emit;
+                    merge(&mut out, got);
+                }
+                _ => out.push(alt),
+            }
+        }
+        out
+    }
+
     fn use_member(&mut self, member: SymId, object: SymId, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
         let symbol = &self.n.symbols[member];
         if symbol.kind == Kind::Class {
@@ -1495,6 +1611,7 @@ impl<'a> Linker<'a> {
             return one(Ty::Super(class, env.object.unwrap_or(class)));
         }
         let callee = self.expr(function, Role::Callee, env);
+        let callee = self.module_default(callee, function.line, env);
         let given: Vec<Val> = args.iter().map(|a| self.expr(&a.value, Role::Use, env)).collect();
         if let ExprKind::Attr(container, method) = &function.kind
             && matches!(method.as_str(), "append" | "add" | "appendleft")
@@ -1520,7 +1637,7 @@ impl<'a> Linker<'a> {
                 }
                 Ty::Class(c) => {
                     self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
-                    if let Some(init) = self.find_member(*c, "__init__") {
+                    if let Some(init) = self.constructor(*c) {
                         self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
                         self.pass(init, true, args, &given, env);
                         let call = Passing { function: init, object: Some(*c), line: e.line, args, given: &given };
@@ -1692,7 +1809,7 @@ impl<'a> Linker<'a> {
                     return vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
                 }
                 let found = self.lookup(env, name, e.line);
-                if found.is_empty() && self.n.is_builtin(name) {
+                if found.is_empty() && self.n.is_builtin(env.file, name) {
                     let target = Target::Outside(format!("builtins.{name}"));
                     return vec![Found { target, likely: false, steps: Vec::new() }];
                 }
@@ -1751,6 +1868,10 @@ impl<'a> Linker<'a> {
                                 one(Ty::Each(Vec::new()))
                             }
                             "dict" | "Dict" | "Mapping" => one(Ty::Dict(Vec::new(), Vec::new())),
+                            // TypeScript
+                            "any" | "unknown" | "never" | "void" | "undefined" => Vec::new(),
+                            "Array" | "ReadonlyArray" => one(Ty::Each(Vec::new())),
+                            "string" => outside("builtins.str"),
                             _ => outside(name),
                         },
                         _ => Vec::new(),
@@ -1796,6 +1917,17 @@ impl<'a> Linker<'a> {
                         val
                     }
                     "Awaitable" => keys.first().map(|k| self.hint(k, env)).unwrap_or_default(),
+                    // TypeScript
+                    "Promise" | "PromiseLike" | "Partial" | "Readonly" | "NonNullable" | "Observable" => {
+                        keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
+                    }
+                    "Array" | "ReadonlyArray" | "ReadonlySet" => {
+                        each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
+                    }
+                    "Map" | "ReadonlyMap" | "Record" => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
                     "Coroutine" => keys.last().map(|k| self.hint(k, env)).unwrap_or_default(),
                     "tuple" | "Tuple" if !matches!(keys.last(), Some(Expr { kind: ExprKind::Plain, .. })) => {
                         one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect()))
@@ -1948,6 +2080,10 @@ fn better(hinted: Val, given: Val) -> Val {
         return out;
     }
     if informative(&hinted) || (!informative(&given) && !hinted.is_empty()) { hinted } else { given }
+}
+
+fn is_constructor(f: &Function) -> bool {
+    f.name == "__init__" || f.name == "constructor"
 }
 
 fn has_decorator(f: &Function, name: &str) -> bool {

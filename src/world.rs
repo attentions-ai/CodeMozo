@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::python;
+use crate::{python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +16,35 @@ const SKIP: [&str; 9] = [
     ".git", "node_modules", "venv", ".venv", "site-packages", "__pycache__", ".tox", ".mypy_cache", ".nox",
 ];
 
+/// Folders of TypeScript and JavaScript that hold built or copied code, not the source.
+const BUILT: [&str; 9] =
+    ["dist", "build", "out", "coverage", ".next", "bower_components", ".angular", ".nuxt", ".svelte-kit"];
+
 /// A larger YAML file holds data, not a list of services.
 const LARGEST_LIST: u64 = 1 << 20;
+/// A larger script is made by a tool, such as a bundle.
+const LARGEST_SCRIPT: u64 = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Python,
+    /// TypeScript and JavaScript, which one reader reads
+    TypeScript,
+}
+
+impl Lang {
+    pub fn of(path: &str) -> Option<Lang> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let ext = name.rsplit_once('.')?.1;
+        match ext {
+            "py" | "pyi" if ext == "py" => Some(Lang::Python),
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" if !name.ends_with(".min.js") => {
+                Some(Lang::TypeScript)
+            }
+            _ => None,
+        }
+    }
+}
 
 pub struct World {
     pub repos: Vec<Repo>,
@@ -39,6 +66,33 @@ pub struct Repo {
     pub offers: Vec<Offer>,
     /// Names of the packages it asks for, as in `requirements.txt`
     pub needs: BTreeSet<String>,
+    /// npm packages, each with a `package.json`
+    pub packages: Vec<Package>,
+    /// What each `package.json` asks for, by its folder
+    pub npm_needs: Vec<NpmNeeds>,
+    /// `paths` and `baseUrl` from `tsconfig.json` files
+    pub aliases: Vec<Alias>,
+}
+
+/// The folder of a `package.json`, and the packages it asks for
+pub type NpmNeeds = (String, BTreeSet<String>);
+
+/// An npm package that a repository holds
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
+    pub name: String,
+    pub dir: String,
+    /// The source file that the package starts from, when it is in the code
+    pub entry: Option<String>,
+}
+
+/// `"@app/*": ["src/app/*"]` in a `tsconfig.json`, for the files below `dir`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alias {
+    pub dir: String,
+    pub pattern: String,
+    /// Paths inside the repository, with `*` where the matched part goes
+    pub targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +111,7 @@ pub struct File {
     pub path: String,
     pub module: Module,
     pub is_test: bool,
+    pub lang: Lang,
 }
 
 impl File {
@@ -113,13 +168,22 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         paths.sort();
         let files: Vec<File> = paths
             .par_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "py"))
-            .map(|p| -> Result<File> {
+            .filter_map(|p| {
                 let path = relative(&root, p);
+                let lang = Lang::of(&path)?;
+                let built = lang == Lang::TypeScript
+                    && (is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT));
+                (!built).then_some((p, path, lang))
+            })
+            .map(|(p, path, lang)| -> Result<File> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
-                let module = python::read(source.trim_start_matches('\u{feff}'))?;
-                Ok(File { repo, is_test: is_test(&path), path, module })
+                let source = source.trim_start_matches('\u{feff}');
+                let module = match lang {
+                    Lang::Python => python::read(source)?,
+                    Lang::TypeScript => typescript::read(source, &path)?,
+                };
+                Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })
             .collect::<Result<_>>()?;
         for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml")) {
@@ -133,7 +197,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             }
         }
         let (offers, needs) = packaging(&root, &paths, &files);
-        world.repos.push(Repo { name, offers, needs });
+        let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
+        world.repos.push(Repo { name, offers, needs, packages, npm_needs, aliases });
         world.files.extend(files);
     }
     Ok(world)
@@ -146,10 +211,15 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn is_test(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    dir.split('/').any(|d| d == "tests" || d == "test")
+    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e"))
         || name == "conftest.py"
         || name.starts_with("test_")
         || name.ends_with("_test.py")
+        || [".spec.", ".test.", ".e2e-spec."].iter().any(|t| name.contains(t))
+}
+
+fn is_built(path: &str) -> bool {
+    path.split('/').rev().skip(1).any(|d| BUILT.contains(&d))
 }
 
 // ---------- shared packages ----------
@@ -239,6 +309,192 @@ fn packaging(root: &Path, paths: &[PathBuf], files: &[File]) -> (Vec<Offer>, BTr
     (offers, needs)
 }
 
+// ---------- npm packages ----------
+
+/// `package.json` files give npm packages, `tsconfig.json` files give other names for folders.
+fn npm(root: &Path, paths: &[PathBuf], files: &[File]) -> (Vec<Package>, Vec<NpmNeeds>, Vec<Alias>) {
+    let scripts: BTreeSet<&str> =
+        files.iter().filter(|f| f.lang == Lang::TypeScript).map(|f| f.path.as_str()).collect();
+    let (mut packages, mut needs, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
+    for path in paths {
+        let inside = relative(root, path);
+        if is_built(&inside) {
+            continue;
+        }
+        let (dir, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
+        match name {
+            "package.json" => {
+                let Ok(json) = std::fs::read_to_string(path).map(|t| loose_json(&t)) else { continue };
+                let mut asked = BTreeSet::new();
+                for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+                    if let Some(list) = json.get(key).and_then(|v| v.as_object()) {
+                        asked.extend(list.keys().cloned());
+                    }
+                }
+                needs.push((dir.to_string(), asked));
+                if let Some(name) = json.get("name").and_then(|v| v.as_str()) {
+                    let entry = entry(dir, &json, &scripts);
+                    packages.push(Package { name: name.to_string(), dir: dir.to_string(), entry });
+                }
+            }
+            _ if name.starts_with("tsconfig") && name.ends_with(".json") || name == "jsconfig.json" => {
+                let options = compiler_options(path, 0);
+                let at = |key: &str| options.get(key).and_then(|v| v.as_str()).map(|s| s.to_string());
+                let base = at("baseUrl").map(|b| clean(&join(dir, &b)));
+                let paths = options.get("paths").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                let start = base.clone().unwrap_or_else(|| dir.to_string());
+                for (pattern, targets) in paths {
+                    let targets: Vec<String> = targets
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| t.as_str())
+                        .map(|t| clean(&join(&start, t)))
+                        .collect();
+                    aliases.push(Alias { dir: dir.to_string(), pattern, targets });
+                }
+                if let Some(base) = base {
+                    aliases.push(Alias { dir: dir.to_string(), pattern: "*".into(), targets: vec![join(&base, "*")] });
+                }
+            }
+            _ => {}
+        }
+    }
+    // The nearest folder first
+    aliases.sort_by_key(|a| std::cmp::Reverse(a.dir.len()));
+    aliases.dedup();
+    (packages, needs, aliases)
+}
+
+/// `compilerOptions`, with what an `extends` file in the same repository adds
+fn compiler_options(path: &Path, depth: usize) -> serde_json::Map<String, serde_json::Value> {
+    let json = std::fs::read_to_string(path).map(|t| loose_json(&t)).unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    if let Some(parent) = json.get("extends").and_then(|v| v.as_str())
+        && parent.starts_with('.')
+        && depth < 5
+    {
+        let parent = path.parent().unwrap_or(Path::new("")).join(parent);
+        let parent = if parent.extension().is_none() { parent.with_extension("json") } else { parent };
+        let mut inherited = compiler_options(&parent, depth + 1);
+        // Paths in the parent are relative to the parent's folder.
+        let from =
+            parent.parent().and_then(|p| p.strip_prefix(path.parent()?).ok()).map(|p| p.to_string_lossy().into_owned());
+        if let (Some(from), Some(serde_json::Value::String(base))) = (from, inherited.get_mut("baseUrl")) {
+            *base = join(&from, base);
+        }
+        out.append(&mut inherited);
+    }
+    if let Some(own) = json.get("compilerOptions").and_then(|v| v.as_object()) {
+        out.extend(own.clone());
+    }
+    out
+}
+
+/// The source file an npm package starts from: what `package.json` names, else `index`
+fn entry(dir: &str, json: &serde_json::Value, scripts: &BTreeSet<&str>) -> Option<String> {
+    let mut tried = Vec::new();
+    for key in ["types", "typings", "source", "main", "module"] {
+        let Some(field) = json.get(key).and_then(|v| v.as_str()) else { continue };
+        let plain = field.trim_start_matches("./");
+        let plain =
+            ["d.ts", "js", "cjs", "mjs"].iter().find_map(|e| plain.strip_suffix(&format!(".{e}"))).unwrap_or(plain);
+        tried.push(plain.to_string());
+        for built in ["dist/", "lib/", "build/", "out/"] {
+            if let Some(rest) = plain.strip_prefix(built) {
+                tried.push(rest.to_string());
+                tried.push(format!("src/{rest}"));
+            }
+        }
+    }
+    tried.extend(["index", "src/index", "lib/index"].map(String::from));
+    tried.iter().find_map(|base| script_at(&clean(&join(dir, base)), scripts))
+}
+
+/// The script file for a path written without its ending, or a folder with an `index` file
+pub fn script_at(path: &str, scripts: &BTreeSet<&str>) -> Option<String> {
+    const ENDINGS: [&str; 9] = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts"];
+    for ending in ENDINGS {
+        let p = format!("{path}{ending}");
+        if scripts.contains(p.as_str()) {
+            return Some(p);
+        }
+    }
+    ENDINGS[1..].iter().map(|e| join(path, &format!("index{e}"))).find(|p| scripts.contains(p.as_str()))
+}
+
+/// `a/./b/../c` is `a/c`. Paths that go above the repository keep their `..`.
+pub fn clean(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
+}
+
+/// JSON with comments and trailing commas, as `tsconfig.json` allows
+pub fn loose_json(text: &str) -> serde_json::Value {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_text = false;
+    while let Some(c) = chars.next() {
+        if in_text {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            } else if c == '"' {
+                in_text = false;
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_text = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                while chars.peek().is_some_and(|c| *c != '\n') {
+                    chars.next();
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    // Trailing commas
+    let mut clean = String::with_capacity(out.len());
+    let bytes: Vec<char> = out.chars().collect();
+    let mut in_text = false;
+    for (i, c) in bytes.iter().enumerate() {
+        if *c == '"' && (i == 0 || bytes[i - 1] != '\\') {
+            in_text = !in_text;
+        }
+        if *c == ','
+            && !in_text
+            && bytes[i + 1..].iter().find(|c| !c.is_whitespace()).is_some_and(|n| *n == '}' || *n == ']')
+        {
+            continue;
+        }
+        clean.push(*c);
+    }
+    serde_json::from_str(&clean).unwrap_or_default()
+}
+
 pub fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
 }
@@ -278,8 +534,19 @@ mod tests {
     }
 
     #[test]
+    fn json_with_comments() {
+        let json = loose_json("{ // a\n \"a\": \"x//y\", /* b */ \"c\": [1, 2,], }");
+        assert_eq!(json["a"], "x//y");
+        assert_eq!(json["c"][1], 2);
+        assert_eq!(clean("a/./b/../c"), "a/c");
+        assert_eq!(clean("../a"), "../a");
+    }
+
+    #[test]
     fn test_files() {
         assert!(is_test("tests/a.py") && is_test("app/test_x.py") && is_test("app/conftest.py"));
         assert!(!is_test("app/contest.py") && !is_test("app/latest/x.py"));
+        assert!(is_test("src/a.spec.ts") && is_test("e2e/a.ts") && !is_test("src/testing.ts"));
+        assert!(is_built("dist/a.js") && !is_built("src/a.ts") && !is_built("dist"));
     }
 }

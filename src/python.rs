@@ -15,6 +15,7 @@ pub fn read(source: &str) -> Result<Module> {
         body: reader.block(root),
         lines: source.lines().count() as Line,
         has_errors: root.has_error(),
+        exports: None,
     })
 }
 

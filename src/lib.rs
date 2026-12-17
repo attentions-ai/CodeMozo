@@ -12,6 +12,7 @@ pub mod score;
 pub mod store;
 pub mod text;
 pub mod types;
+pub mod typescript;
 pub mod view;
 pub mod web;
 pub mod world;

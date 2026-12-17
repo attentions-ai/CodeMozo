@@ -1,7 +1,7 @@
 //! Says what a name means: which file an import points to, and where a name is really defined.
 
 use crate::facts::*;
-use crate::world::{FileId, RepoId, World, join};
+use crate::world::{FileId, Lang, RepoId, World, clean, join, script_at};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -134,8 +134,12 @@ pub struct Names<'a> {
     /// Counts the meanings that names got so far
     bound: usize,
     trees: Vec<Tree>,
+    /// The TypeScript and JavaScript files of each repository
+    scripts: Vec<BTreeSet<&'a str>>,
     stdlib: HashSet<&'static str>,
     builtins: HashSet<&'static str>,
+    js_builtins: HashSet<&'static str>,
+    node_modules: HashSet<&'static str>,
     places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
 }
 
@@ -155,12 +159,21 @@ impl<'a> Names<'a> {
             trees: Vec::new(),
             stdlib: include_str!("python_stdlib.txt").lines().collect(),
             builtins: include_str!("python_builtins.txt").lines().collect(),
+            js_builtins: include_str!("js_builtins.txt").lines().collect(),
+            node_modules: include_str!("node_modules.txt").lines().collect(),
+            scripts: vec![BTreeSet::new(); world.repos.len()],
             places: RefCell::default(),
         };
+        for file in world.files.iter().filter(|f| f.lang == Lang::TypeScript) {
+            names.scripts[file.repo].insert(&file.path);
+        }
         for repo in 0..world.repos.len() {
             let mut tree = Tree { files: HashMap::new(), dirs: HashSet::new(), starts: HashMap::new() };
             for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.repo == repo) {
                 tree.files.insert(file.path.clone(), id);
+                if file.lang != Lang::Python {
+                    continue;
+                }
                 let mut parts: Vec<&str> = file.path.split('/').collect();
                 let last = parts.pop().unwrap_or("").trim_end_matches(".py");
                 for i in 0..parts.len() {
@@ -394,6 +407,9 @@ impl<'a> Names<'a> {
 
     /// What a dotted name written as text means, as in `patch("app.ships.sail")`
     pub fn dotted(&self, file: FileId, dotted: &str) -> Vec<Found> {
+        if self.world.files[file].lang != Lang::Python {
+            return Vec::new();
+        }
         let parts: Vec<&str> = dotted.split('.').collect();
         for split in (1..parts.len()).rev() {
             let Where::Found(places) = self.module(file, 0, &parts[..split].join(".")) else { continue };
@@ -419,8 +435,12 @@ impl<'a> Names<'a> {
         Vec::new()
     }
 
-    pub fn is_builtin(&self, name: &str) -> bool {
-        self.builtins.contains(name)
+    /// A name that the language itself gives, such as `len` in Python or `Promise` in TypeScript
+    pub fn is_builtin(&self, file: FileId, name: &str) -> bool {
+        match self.world.files[file].lang {
+            Lang::Python => self.builtins.contains(name),
+            Lang::TypeScript => self.js_builtins.contains(name),
+        }
     }
 
     // ---------- names ----------
@@ -428,15 +448,29 @@ impl<'a> Names<'a> {
     /// What a name at the top level of a file means, followed to where it is defined. This is what
     /// functions and other files see, when the whole file has run.
     pub fn lookup(&self, file: FileId, name: &str) -> Vec<Found> {
-        self.lookup_in(file, name, None, &mut Vec::new())
+        self.lookup_in(file, name, None, false, &mut Vec::new())
+    }
+
+    /// What another file gets when it imports the name. A TypeScript file gives only what it
+    /// exports.
+    pub fn lookup_exported(&self, file: FileId, name: &str) -> Vec<Found> {
+        self.lookup_in(file, name, None, true, &mut Vec::new())
     }
 
     /// What the name means to code on this line, at the top level of the file
     pub fn lookup_at(&self, file: FileId, name: &str, line: Line) -> Vec<Found> {
-        self.lookup_in(file, name, Some(line), &mut Vec::new())
+        self.lookup_in(file, name, Some(line), false, &mut Vec::new())
     }
 
-    fn lookup_in(&self, file: FileId, name: &str, at: Option<Line>, seen: &mut Vec<(FileId, String)>) -> Vec<Found> {
+    /// `outside` is set when another file imports the name.
+    fn lookup_in(
+        &self,
+        file: FileId,
+        name: &str,
+        at: Option<Line>,
+        outside: bool,
+        seen: &mut Vec<(FileId, String)>,
+    ) -> Vec<Found> {
         let key = (file, name.to_string());
         if seen.contains(&key) {
             return Vec::new();
@@ -444,7 +478,9 @@ impl<'a> Names<'a> {
         seen.push(key);
         let scope = &self.scopes[&self.modules[file]];
         let mut out: Vec<Found> = Vec::new();
-        let all = scope.names.get(name).map_or(&[][..], Vec::as_slice);
+        let module = &self.world.files[file].module;
+        let hidden = outside && module.exports.as_ref().is_some_and(|e| !e.contains(name));
+        let all = if hidden { &[][..] } else { scope.names.get(name).map_or(&[][..], Vec::as_slice) };
         let mut now: Vec<&Bound> = all.iter().filter(|b| at.is_some_and(|line| b.after < line && line <= b.until)).collect();
         if now.is_empty() {
             now = all.iter().filter(|b| b.until == LAST).collect();
@@ -468,7 +504,12 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        if out.is_empty() && !scope.names.contains_key(name) && !name.starts_with('_') {
+        // `export * from` passes on every name in TypeScript, but never `default`.
+        let quiet = match self.world.files[file].lang {
+            Lang::Python => name.starts_with('_'),
+            Lang::TypeScript => name == "default",
+        };
+        if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
                 let step = Step { file, line, what: "passed on by import *" };
                 let found = with_step(self.from_import_in(file, up, dotted, name, seen), step);
@@ -501,7 +542,7 @@ impl<'a> Names<'a> {
         for place in places {
             let inner = match &place.target {
                 Target::File(f) => {
-                    let found = self.lookup_in(*f, name, None, seen);
+                    let found = self.lookup_in(*f, name, None, *f != file, seen);
                     if found.is_empty() { self.submodule(&place.target, name) } else { found }
                 }
                 Target::Dir(..) => self.submodule(&place.target, name),
@@ -510,6 +551,14 @@ impl<'a> Names<'a> {
                     vec![Found { target, likely: false, steps: Vec::new() }]
                 }
                 Target::Symbol(_) => Vec::new(),
+            };
+            // `import ship from "./ship"` of a file with no default export gives the whole file, as
+            // `module.exports` does.
+            let inner = match (&place.target, inner.is_empty() && name == "default") {
+                (Target::File(f), true) if self.world.files[*f].lang == Lang::TypeScript => {
+                    vec![Found { target: place.target.clone(), likely: false, steps: Vec::new() }]
+                }
+                _ => inner,
             };
             for mut found in inner {
                 found.likely |= place.likely;
@@ -557,6 +606,9 @@ impl<'a> Names<'a> {
     /// The module that `dotted` means in this file. `up` is the number of leading dots.
     pub fn module(&self, file: FileId, up: usize, dotted: &str) -> Where {
         let from = &self.world.files[file];
+        if from.lang == Lang::TypeScript {
+            return self.script_module(file, dotted);
+        }
         if up > 0 {
             let mut dir: Vec<&str> = from.dir().split('/').filter(|d| !d.is_empty()).collect();
             if up - 1 > dir.len() {
@@ -674,6 +726,152 @@ impl<'a> Names<'a> {
     }
 }
 
+// ---------- TypeScript and JavaScript modules ----------
+
+impl Names<'_> {
+    /// The file that `import ... from "spec"` means in a TypeScript or JavaScript file
+    fn script_module(&self, file: FileId, spec: &str) -> Where {
+        let from = &self.world.files[file];
+        let found = |target, likely| Where::Found(vec![Found { target, likely, steps: Vec::new() }]);
+        let outside = || found(Target::Outside(spec.to_string()), false);
+        if spec.is_empty() {
+            return found(Target::File(file), false);
+        }
+        let key = (from.repo, from.dir().to_string(), format!("\0{spec}"));
+        if let Some(known) = self.places.borrow().get(&key) {
+            return (**known).clone();
+        }
+        let place = self.find_script(file, spec).unwrap_or_else(outside);
+        self.places.borrow_mut().insert(key, Rc::new(place.clone()));
+        place
+    }
+
+    fn find_script(&self, file: FileId, spec: &str) -> Option<Where> {
+        let from = &self.world.files[file];
+        let repo = from.repo;
+        let scripts = &self.scripts[repo];
+        let file_at = |path: &str| -> Option<Target> {
+            let hit = script_at(path, scripts).or_else(|| {
+                // `./ship.js` in TypeScript means `./ship.ts`.
+                let (base, ending) = path.rsplit_once('.')?;
+                matches!(ending, "js" | "jsx" | "mjs" | "cjs").then(|| script_at(base, scripts))?
+            })?;
+            self.file_at(repo, &hit).map(Target::File)
+        };
+        let found = |target| Some(Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]));
+        let bare = spec.strip_prefix("node:").unwrap_or(spec);
+        if spec.starts_with("node:") || self.node_modules.contains(bare.split('/').next().unwrap_or(bare)) {
+            return None;
+        }
+        if spec.starts_with('.') || spec.starts_with('/') {
+            let path = clean(&join(from.dir(), spec));
+            if let Some(target) = file_at(&path) {
+                return found(target);
+            }
+            // A style sheet, a picture or data
+            let is_asset = spec.rsplit('/').next().is_some_and(|n| n.contains('.') && Lang::of(n).is_none());
+            return Some(match is_asset {
+                true => {
+                    Where::Found(vec![Found { target: Target::Outside(spec.into()), likely: false, steps: Vec::new() }])
+                }
+                false => Where::Missing("no such file in this repository"),
+            });
+        }
+        // `paths` in the nearest `tsconfig.json` above the file
+        let aliases = &self.world.repos[repo].aliases;
+        let above = |dir: &str| dir.is_empty() || from.path.starts_with(&format!("{dir}/"));
+        if let Some(nearest) = aliases.iter().find(|a| above(&a.dir)).map(|a| a.dir.as_str()) {
+            let mut matching: Vec<(&crate::world::Alias, &str)> = aliases
+                .iter()
+                .filter(|a| a.dir == nearest)
+                .filter_map(|a| Some((a, matches_pattern(&a.pattern, spec)?)))
+                .collect();
+            matching.sort_by_key(|(a, _)| std::cmp::Reverse(a.pattern.find('*').unwrap_or(a.pattern.len())));
+            for (alias, rest) in matching {
+                for target in &alias.targets {
+                    if let Some(hit) = file_at(&target.replacen('*', rest, 1)) {
+                        return found(hit);
+                    }
+                }
+            }
+        }
+        self.package(file, spec)
+    }
+
+    /// A module of an npm package that one of the repositories holds
+    fn package(&self, file: FileId, spec: &str) -> Option<Where> {
+        let from = &self.world.files[file];
+        let parts: Vec<&str> = spec.splitn(if spec.starts_with('@') { 3 } else { 2 }, '/').collect();
+        let (name, sub) = match &parts[..] {
+            [scope, name, sub] if spec.starts_with('@') => (format!("{scope}/{name}"), *sub),
+            [scope, name] if spec.starts_with('@') => (format!("{scope}/{name}"), ""),
+            [name, sub] => (name.to_string(), *sub),
+            _ => (spec.to_string(), ""),
+        };
+        let offers: Vec<(RepoId, &crate::world::Package)> = self
+            .world
+            .repos
+            .iter()
+            .enumerate()
+            .flat_map(|(id, r)| r.packages.iter().filter(|p| p.name == name).map(move |p| (id, p)))
+            .collect();
+        // A package of the same repository, as in a workspace, comes first.
+        let own: Vec<_> = offers.iter().filter(|(r, _)| *r == from.repo).collect();
+        let (repo, package, likely) = match (&own[..], &offers[..]) {
+            ([(r, p)], _) => (*r, *p, false),
+            ([], []) => return None,
+            ([], [(r, p)]) => (*r, *p, !self.asks_for(file, &name)),
+            ([], _) => {
+                let asked: Vec<_> = offers.iter().filter(|_| self.asks_for(file, &name)).collect();
+                match &asked[..] {
+                    [(r, p)] => (*r, *p, false),
+                    _ => return Some(Where::Missing("several repositories offer this package")),
+                }
+            }
+            _ => return Some(Where::Missing("several packages have this name")),
+        };
+        let scripts = &self.scripts[repo];
+        let path = if sub.is_empty() {
+            package.entry.clone()
+        } else {
+            let sub = sub.trim_end_matches(".js");
+            let mut tried = vec![join(&package.dir, sub), join(&package.dir, &format!("src/{sub}"))];
+            for built in ["dist/", "lib/", "build/", "out/"] {
+                if let Some(rest) = sub.strip_prefix(built) {
+                    tried.push(join(&package.dir, &format!("src/{rest}")));
+                    tried.push(join(&package.dir, rest));
+                }
+            }
+            tried.iter().find_map(|p| script_at(p, scripts))
+        };
+        let target = path.and_then(|p| self.file_at(repo, &p)).map(Target::File);
+        Some(match target {
+            Some(target) => Where::Found(vec![Found { target, likely, steps: Vec::new() }]),
+            None => Where::Missing("the package has no such module in the code"),
+        })
+    }
+
+    /// The nearest `package.json` above the file asks for the package.
+    fn asks_for(&self, file: FileId, name: &str) -> bool {
+        let from = &self.world.files[file];
+        let above = |dir: &str| dir.is_empty() || from.path.starts_with(&format!("{dir}/"));
+        let nearest =
+            self.world.repos[from.repo].npm_needs.iter().filter(|(d, _)| above(d)).max_by_key(|(d, _)| d.len());
+        nearest.is_some_and(|(_, needs)| needs.contains(name))
+    }
+}
+
+/// What `*` stands for when `spec` matches a `paths` pattern such as `@app/*`
+fn matches_pattern<'s>(pattern: &str, spec: &'s str) -> Option<&'s str> {
+    match pattern.split_once('*') {
+        None => (pattern == spec).then_some(""),
+        Some((start, end)) => {
+            let rest = spec.strip_prefix(start)?.strip_suffix(end)?;
+            Some(rest)
+        }
+    }
+}
+
 fn with_step(place: Where, step: Step) -> Vec<Found> {
     let Where::Found(mut found) = place else { return Vec::new() };
     for f in &mut found {
@@ -689,6 +887,8 @@ pub fn target_names(target: &Expr) -> Vec<(&str, Line)> {
         ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Other(items) => {
             items.iter().flat_map(target_names).collect()
         }
+        // `const { a, b: c } = x` in TypeScript
+        ExprKind::Dict(pairs) => pairs.iter().flat_map(|(_, v)| target_names(v)).collect(),
         _ => Vec::new(),
     }
 }

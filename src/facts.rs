@@ -42,6 +42,12 @@ pub enum ExprKind {
     /// `name := value`
     Named(String, Box<Expr>),
     Yield(Option<Box<Expr>>),
+    /// `value as Type`: the value, with what the code says it is
+    Cast(Box<Expr>, Box<Expr>),
+    /// A function written inside an expression, as in `items.map((x) => x.id)`
+    Func(Box<Function>),
+    /// `require("./x")`: the module that the text names
+    Require(String),
     /// Anything else. Its parts are still uses.
     Other(Vec<Expr>),
 }
@@ -51,7 +57,9 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use ExprKind::*;
         match &self.kind {
-            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) => Vec::new(),
+            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) | Require(_) => Vec::new(),
+            Cast(e, hint) => vec![e, hint],
+            Func(f) => f.params.iter().filter_map(|p| p.default.as_ref()).collect(),
             Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => vec![e],
             Call(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
             Index(e, keys) => std::iter::once(&**e).chain(keys).collect(),
@@ -196,4 +204,7 @@ pub struct Module {
     pub lines: Line,
     /// The file has syntax the reader does not understand. The rest is still read.
     pub has_errors: bool,
+    /// The names that other files can import, when the language says so. A Python file passes
+    /// on every name.
+    pub exports: Option<std::collections::BTreeSet<String>>,
 }
