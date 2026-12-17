@@ -2224,6 +2224,7 @@ impl<'a> Linker<'a> {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let java = self.n.world.files[env.file].lang == Lang::Java;
+        let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
@@ -2241,6 +2242,10 @@ impl<'a> Linker<'a> {
                             n if java && crate::java::is_collection(n) => one(Ty::Each(Vec::new())),
                             n if java && crate::java::is_map(n) => one(Ty::Dict(Vec::new(), Vec::new())),
                             n if java => outside(n),
+                            // PHP
+                            "string" if php => outside("builtins.str"),
+                            "array" if php => one(Ty::Each(Vec::new())),
+                            n if php => outside(n),
                             "Self" => env.object.map(|c| one(Ty::Object(c))).unwrap_or_default(),
                             "Any" | "object" | "Optional" | "Union" => Vec::new(),
                             "list" | "List" | "set" | "Set" | "Sequence" | "Iterable" | "Iterator" | "tuple" => {
@@ -2277,6 +2282,7 @@ impl<'a> Linker<'a> {
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let java = self.n.world.files[env.file].lang == Lang::Java;
+        let php = self.n.world.files[env.file].lang == Lang::Php;
         let mut out = Vec::new();
         for f in self.place(base, env) {
             let got = match &f.target {
@@ -2292,6 +2298,9 @@ impl<'a> Linker<'a> {
                     }
                     "Array" if java => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
                     n if java => outside(n),
+                    // PHP: `array<int, Ship>` and `Ship[]`
+                    "array" if php => each(keys.last().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    n if php => outside(n),
                     "Optional" | "ClassVar" | "Final" | "Required" | "NotRequired" | "Mapped" | "ReadOnly" => {
                         keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
                     }
