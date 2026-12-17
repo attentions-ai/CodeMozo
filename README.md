@@ -16,6 +16,7 @@ The first version reads Python. It is being built; see [the design](docs/design.
 cargo install --path .
 codezen index ~/code          # a folder of repositories; writes codezen.db
 codezen breaks Ship.sail      # what breaks if you change it, and why
+codezen view                  # the whole map as one web page; writes codezen.html
 codezen links --kind call     # every call as JSON, with how sure it is
 codezen ask                   # optional: say where addresses go that are not in the code
 ```
@@ -55,14 +56,29 @@ The answer is about the code in the folder. A service that installs an older ver
 package gets the change only when it updates. Fields of a class, such as `ship.name`, are not followed
 yet: ask about the class instead.
 
+## The view
+
+`codezen view` writes one web page. Open it in a browser: it needs no server and has no access to the
+network.
+
+![What breaks when one method changes](docs/view.png)
+
+- Start with all repositories, then go into a repository, a file, a class or function, and down to the
+  lines that prove a link.
+- A change always travels from left to right. What something depends on is on the left, and what it can
+  break is on the right.
+- **What breaks** shows the same answer as `codezen breaks`. Point at a place to see its route, and open
+  **Why** to read it step by step.
+
+The page holds names and places, never source code. The names can still be private, so share the page
+only with people who may see them.
+
 ## Accuracy
 
 `cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line
 has its right answer. A missing link and an extra link both fail. Two outside checks for any code are
 in [accuracy](accuracy): right answers for imports made with Python's own parser, and a comparison of
 calls with Jedi.
-
-The visual view is not built yet.
 
 ## Addresses that are not in the code
 

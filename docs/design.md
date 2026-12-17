@@ -86,6 +86,18 @@ How the lists are made:
   uses reaches those callers.
 - An unclear method call is listed only where the repository imports something of this one.
 
+## The view
+
+One file holds the page and the whole map, so it works offline and can be sent like a document. Its
+security policy blocks every request to the network.
+
+- It never draws everything at once. Each level shows one thing, what it depends on and what uses it.
+  Long lists show their first rows, grouped by repository.
+- The first level shows repositories. A web call that a shared package makes is drawn to the repository
+  that asked for it, because that is who breaks.
+- The page works out "what breaks" by itself, so the rules are written twice: in `src/breaks.rs` and in
+  `src/view/graph.js`. A test compares both for every symbol of the invented repositories.
+
 ## Accuracy
 
 Scoring is strict. A link that is not in the right answers is wrong, even when the file it points to
