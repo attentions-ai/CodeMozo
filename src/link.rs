@@ -1778,6 +1778,15 @@ impl<'a> Linker<'a> {
                     let member = after.copied().find_map(|c| self.n.member(c, name));
                     match member {
                         Some(m) => self.use_member(m, *object, &alt, role, line, env),
+                        // C# and Java: a parent with no constructor in the code has one that the
+                        // compiler wrote, and calling it is a use of the class.
+                        None if name == "constructor" && self.n.world.files[env.file].lang.has_spaces() => {
+                            let parent = order.classes.iter().skip_while(|c| *c != class).nth(1).copied();
+                            match parent {
+                                Some(p) => one(Ty::Class(p)),
+                                None => one(Ty::Outside("builtins.object".into())),
+                            }
+                        }
                         None => one(Ty::Outside("builtins.object".into())),
                     }
                 }

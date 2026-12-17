@@ -76,6 +76,13 @@ fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     node.named_children(&mut cursor).filter(|n| !matches!(n.kind(), "line_comment" | "block_comment")).collect()
 }
 
+/// Whether a statement is `super(...)` or `this(...)`, as read into `super().constructor(...)`
+/// and `this.constructor(...)`
+fn calls_constructor(stmt: &Stmt) -> bool {
+    let Stmt::Expr(Expr { kind: ExprKind::Call(callee, _), .. }) = stmt else { return false };
+    matches!(&callee.kind, ExprKind::Attr(_, name) if name == "constructor")
+}
+
 /// Whether a child of the node, words such as `new` included, is one that `test` accepts
 fn has_word(node: Node, test: impl Fn(Node) -> bool) -> bool {
     let mut cursor = node.walk();
@@ -302,6 +309,39 @@ impl<'s> Reader<'s> {
                     "compact_constructor_declaration" => {}
                     _ => self.member(m, &mut body),
                 }
+            }
+        }
+        // Java calls the constructor of the parent class when a constructor calls no other, and
+        // gives a class with no constructor one that does that.
+        if node.kind() == "class_declaration" && children(node).iter().any(|p| p.kind() == "superclass") {
+            let calls_parent = |line: Line| {
+                let parent = Expr { line, kind: ExprKind::Call(Box::new(name_expr("super", line)), Vec::new()) };
+                let callee = Expr { line, kind: ExprKind::Attr(Box::new(parent), "constructor".into()) };
+                Stmt::Expr(Expr { line, kind: ExprKind::Call(Box::new(callee), Vec::new()) })
+            };
+            let mut found = false;
+            for stmt in &mut body {
+                let Stmt::Function(f) = stmt else { continue };
+                if f.name != "constructor" {
+                    continue;
+                }
+                found = true;
+                // An anonymous class in the arguments of `super(...)` comes before it.
+                if !f.body.iter().find(|s| !matches!(s, Stmt::Class(_))).is_some_and(calls_constructor) {
+                    f.body.insert(0, calls_parent(f.line));
+                }
+            }
+            if !found {
+                body.push(Stmt::Function(Function {
+                    name: "constructor".into(),
+                    line: at,
+                    end: at,
+                    params: vec![this_param(at)],
+                    returns: None,
+                    decorators: Vec::new(),
+                    body: vec![calls_parent(at)],
+                    doc: None,
+                }));
             }
         }
         Some(Class { name, line: at, end: self.end(node), bases, decorators, body, doc: None })
