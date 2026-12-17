@@ -330,9 +330,13 @@ impl<'a> Linker<'a> {
                     let place = self.n.module(env.file, *up, dotted);
                     self.import(env, place, dotted, *line);
                 }
+                // `export { a as b }` gives a name of this file another name. That is no import.
+                let own = dotted.is_empty() && *up == 0;
                 for one in names {
                     let place = self.n.from_import(env.file, *up, dotted, &one.name);
-                    self.import(env, place.clone(), &one.name, one.line);
+                    if !own {
+                        self.import(env, place.clone(), &one.name, one.line);
+                    }
                     if !env.layers.is_empty() {
                         self.bind_import(env, &one.known_as, place, one.line);
                     }
