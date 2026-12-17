@@ -313,14 +313,24 @@ impl<'a> Linker<'a> {
             return false;
         };
         let mut left: Vec<Layer> = Vec::new();
+        // C#, Java, PHP and Go: what a check says about a variable holds inside its branch only.
+        let checked = self.checked(env.file);
         for (body, known) in bodies {
             let mut layer = start.clone();
+            let narrowed = known.as_ref().map(|(name, _)| name.clone());
             if let Some((name, val)) = known {
                 layer.slots.insert(name, Slot::Value(val));
             }
             *env.layers.last_mut().expect("checked above") = layer;
             if !self.block(body, env) {
-                left.push(env.layers.last().expect("checked above").clone());
+                let mut after = env.layers.last().expect("checked above").clone();
+                if let Some(name) = narrowed.filter(|_| checked) {
+                    match start.slots.get(&name) {
+                        Some(before) => after.slots.insert(name, before.clone()),
+                        None => after.slots.remove(&name),
+                    };
+                }
+                left.push(after);
             }
         }
         let all_end = left.is_empty();
