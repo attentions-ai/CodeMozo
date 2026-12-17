@@ -155,14 +155,17 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
     for root in repos.iter().filter(|r| r.is_dir()) {
         let repo = root.file_name().context("no folder name")?.to_string_lossy().into_owned();
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
-            if entry.path().extension().is_none_or(|e| e != "py") {
-                continue;
-            }
             let inside = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            // Marks are comments, written as the language writes them.
+            let marker = match crate::world::Lang::of(&inside) {
+                Some(crate::world::Lang::Python) => "  # ",
+                Some(crate::world::Lang::TypeScript) => "  // ",
+                None => continue,
+            };
             let from = format!("{repo}/{inside}");
             for (i, text) in std::fs::read_to_string(entry.path())?.lines().enumerate() {
                 let line = i as u32 + 1;
-                let Some((_, comment)) = text.rsplit_once("  # ") else { continue };
+                let Some((_, comment)) = text.rsplit_once(marker) else { continue };
                 if !comment.starts_with("=>") && !comment.starts_with("??") {
                     continue;
                 }

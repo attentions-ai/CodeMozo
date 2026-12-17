@@ -12,6 +12,8 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
+In TypeScript and JavaScript files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
   `::Name` in the same file, and a path alone for a whole module.
@@ -20,7 +22,8 @@ thing.save()                      # ??
 
 A few rules:
 
-- Making an object links to the class, and to `__init__` when it is written in the code.
+- Making an object links to the class, and to `__init__` (`constructor` in TypeScript) when it is
+  written in the code.
 - `with Thing()` calls `__enter__` and `__exit__`.
 - A web call belongs to the line where the full path is known. When a helper gets the path or the
   address from its callers, each caller has the link.
