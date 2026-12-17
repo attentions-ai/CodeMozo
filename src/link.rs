@@ -1469,7 +1469,7 @@ impl<'a> Linker<'a> {
         let sharp = self.n.world.files[env.file].lang.has_spaces();
         // Java keeps the names of methods apart from those of variables: `reader(s)` calls a
         // method even where a variable `reader` is declared.
-        let java = self.n.world.files[env.file].lang == Lang::Java;
+        let java = self.n.world.files[env.file].lang.is_java_like();
         let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
         let symbols = &self.n.symbols;
         let is_class = |slot: &Slot| match slot {
@@ -2039,7 +2039,7 @@ impl<'a> Linker<'a> {
                         self.router_call(*site, name, e.line, args, &given, env);
                         one(Ty::Result(format!("fastapi.{name}")))
                     }
-                    container if self.n.world.files[env.file].lang == Lang::Java => {
+                    container if self.n.world.files[env.file].lang.is_java_like() => {
                         crate::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
                     _ => method(container, name, &given),
@@ -2247,7 +2247,7 @@ impl<'a> Linker<'a> {
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let java = self.n.world.files[env.file].lang == Lang::Java;
+        let java = self.n.world.files[env.file].lang.is_java_like();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
             Name(_) | Attr(..) => {
@@ -2305,7 +2305,7 @@ impl<'a> Linker<'a> {
 
     fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let java = self.n.world.files[env.file].lang == Lang::Java;
+        let java = self.n.world.files[env.file].lang.is_java_like();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let mut out = Vec::new();
         for f in self.place(base, env) {
