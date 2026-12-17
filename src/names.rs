@@ -267,11 +267,13 @@ impl<'a> Names<'a> {
                 self.reaches.insert((repo, start), seen);
             }
         }
-        // A `global using` counts in every file of the repository.
+        // A `global using` counts in every file of its project.
         for repo in 0..world.repos.len() {
             let files: Vec<FileId> = (0..world.files.len()).filter(|f| world.files[*f].repo == repo && sharp(&&world.files[*f])).collect();
             for &giver in files.iter().filter(|f| !world.files[**f].module.shared.is_empty()) {
-                for &file in &files {
+                let project = self.projects.get(&giver).copied();
+                let same: Vec<FileId> = files.iter().copied().filter(|f| self.projects.get(f).copied() == project).collect();
+                for file in same {
                     self.define(&world.files[giver].module.shared, file, self.modules[file]);
                 }
             }
