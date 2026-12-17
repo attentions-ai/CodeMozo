@@ -394,9 +394,11 @@ fn compiler_options(path: &Path, depth: usize) -> serde_json::Map<String, serde_
 /// The source file an npm package starts from: what `package.json` names, else `index`
 fn entry(dir: &str, json: &serde_json::Value, scripts: &BTreeSet<&str>) -> Option<String> {
     let mut tried = Vec::new();
-    for key in ["types", "typings", "source", "main", "module"] {
+    // The code itself before a file that only describes its types
+    for key in ["source", "main", "module", "types", "typings"] {
         let Some(field) = json.get(key).and_then(|v| v.as_str()) else { continue };
         let plain = field.trim_start_matches("./");
+        tried.push(plain.to_string());
         let plain =
             ["d.ts", "js", "cjs", "mjs"].iter().find_map(|e| plain.strip_suffix(&format!(".{e}"))).unwrap_or(plain);
         tried.push(plain.to_string());
@@ -413,7 +415,8 @@ fn entry(dir: &str, json: &serde_json::Value, scripts: &BTreeSet<&str>) -> Optio
 
 /// The script file for a path written without its ending, or a folder with an `index` file
 pub fn script_at(path: &str, scripts: &BTreeSet<&str>) -> Option<String> {
-    const ENDINGS: [&str; 9] = ["", ".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts"];
+    // A file that only describes the types of JavaScript code comes after that code.
+    const ENDINGS: [&str; 10] = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts"];
     for ending in ENDINGS {
         let p = format!("{path}{ending}");
         if scripts.contains(p.as_str()) {

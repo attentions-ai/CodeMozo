@@ -591,7 +591,13 @@ impl<'a> Names<'a> {
         for place in places {
             let inner = match &place.target {
                 Target::File(f) => {
-                    let found = self.lookup_in(*f, name, None, *f != file, seen);
+                    let mut found = self.lookup_in(*f, name, None, *f != file, seen);
+                    // A type that only the `.d.ts` file beside JavaScript code describes
+                    if found.is_empty()
+                        && let Some(twin) = self.described_in(*f)
+                    {
+                        found = self.lookup_in(twin, name, None, true, seen);
+                    }
                     if found.is_empty() { self.submodule(&place.target, name) } else { found }
                 }
                 Target::Dir(..) => self.submodule(&place.target, name),
@@ -898,6 +904,19 @@ impl Names<'_> {
             Some(target) => Where::Found(vec![Found { target, likely, steps: Vec::new() }]),
             None => Where::Missing("the package has no such module in the code"),
         })
+    }
+
+    /// The `.d.ts` file that describes the types of a JavaScript file
+    fn described_in(&self, file: FileId) -> Option<FileId> {
+        let f = &self.world.files[file];
+        let (base, ending) = f.path.rsplit_once('.')?;
+        let twin = match ending {
+            "js" => format!("{base}.d.ts"),
+            "mjs" => format!("{base}.d.mts"),
+            "cjs" => format!("{base}.d.cts"),
+            _ => return None,
+        };
+        self.file_at(f.repo, &twin)
     }
 
     /// The nearest `package.json` above the file asks for the package.
