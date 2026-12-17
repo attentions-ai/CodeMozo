@@ -21,3 +21,7 @@ something carries its right answer as a comment, so a missing link and an extra 
 
 The page of `codezen view` works out its answers in JavaScript. One test compares them with
 `codezen breaks`. It needs Node.js, or the engine that comes with macOS, and says so when it finds neither.
+
+## Licence
+
+What you contribute is shared under the same [Apache License 2.0](LICENSE) as the rest of CodeZen.

@@ -86,3 +86,7 @@ A service often finds another one through a setting, such as `papers_url`, and t
 where it goes. CodeZen does not guess. `codezen ask` shows each one with the answers that fit, and
 you can skip any of them. `codezen ask --json` gives the same list to other programs. Your answers go
 in `codezen.answers.toml`, and the next `codezen index` uses them.
+
+## Licence
+
+CodeZen is free to use, change and share under the [Apache License 2.0](LICENSE).
