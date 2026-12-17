@@ -1,0 +1,32 @@
+$PBExportHeader$m_base.srm
+forward
+global type m_base from menu
+end type
+type m_file from menu within m_base
+end type
+type m_close from menu within m_file
+end type
+end forward
+
+global type m_base from menu
+m_file m_file
+end type
+global m_base m_base
+
+type m_file from menu within m_base
+m_close m_close
+end type
+
+on m_file.create
+this.m_close=create m_close  // => call ::m_base.m_close
+end on
+
+type m_close from menu within m_file
+end type
+
+on m_close.create
+this.text = "Close"
+end on
+
+event clicked;ParentWindow.TriggerEvent("ue_tide")
+end event

@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C#, Java, PHP, Apex and Go files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C#, Java, PHP, Apex, Go and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -44,6 +44,11 @@ A few rules:
   the second only names it. In a case of a type switch the value is of that case's type, and in
   `default` of the type it was declared with. A method that another file of the package declares
   belongs to its type all the same.
+- In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
+  as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
+  and overloads share one name, so a call of another overload is no link. `create X` calls the class
+  `X`. `Open(w_main)` and `TriggerEvent("ue_x")` call the event they name. A name in any case means
+  the one declared. A library sees the libraries of the targets (`.pbt`, `.pbproj`) that list it.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 that says how two database tables belong together), `inherits`, `overrides`, `web`.

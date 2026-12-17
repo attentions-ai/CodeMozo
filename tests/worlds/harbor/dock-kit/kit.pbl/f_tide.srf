@@ -1,0 +1,10 @@
+$PBExportHeader$f_tide.srf
+global type f_tide from function_object
+end type
+
+forward prototypes
+global function long f_tide (string as_port)
+end prototypes
+
+global function long f_tide (string as_port);return len(as_port)
+end function
