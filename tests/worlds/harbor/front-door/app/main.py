@@ -8,7 +8,7 @@ router = APIRouter()
 _PATH = os.getenv("SERVICES_FILE", "app/services.yaml")
 
 
-@router.api_route("/{service_name}/{endpoint:path}", methods=["GET", "POST", "PUT", "DELETE"])  # => ref ::router
+@router.api_route("/{service_name}/{endpoint:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])  # => ref ::router
 async def forward(service_name: str, endpoint: str, request: Request):
     target = request.app.state.services.get(service_name)
     async with httpx.AsyncClient() as http:

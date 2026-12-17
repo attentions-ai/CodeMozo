@@ -46,6 +46,26 @@ pub struct Map {
     pub symbols: Vec<MapSymbol>,
     pub links: Vec<Link>,
     pub unresolved: Vec<Unresolved>,
+    pub questions: Vec<Question>,
+}
+
+/// An address that is not in the code. Somebody who knows where it goes can say so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub repo: RepoId,
+    /// The name of the setting
+    pub name: String,
+    pub uses: Vec<AddressUse>,
+    /// Answers that fit at least one use, the best one first
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddressUse {
+    pub from: SymId,
+    pub line: Line,
+    /// The method and path, such as `GET /ships/{}`
+    pub call: String,
 }
 
 pub struct MapFile {

@@ -25,6 +25,11 @@ def same_path_at_another_company() -> dict:
     return httpx.post(f"{settings.elevator_vendor_url}/lifts/start").json()  # => ref app/config.py::settings  ??
 
 
+def weigh_crate() -> dict:
+    # The address and the path share a word, but both come from this line. That shows nothing.
+    return httpx.post(f"{settings.crate_scales_url}/crate_weight/measure").json()  # => ref app/config.py::settings  ??
+
+
 def stamp_papers(paper_id: str) -> dict:
     # A service has a route that ends like this, but nothing proves it is the one.
     return httpx.put(f"{settings.papers_url}/papers/{paper_id}/stamp").json()  # => ref app/config.py::settings  ??

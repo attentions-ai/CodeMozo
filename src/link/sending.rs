@@ -1,0 +1,643 @@
+//! Follows addresses and paths through the code, up to the web call that uses them, and collects
+//! the routes of every FastAPI app. `web.rs` then finds the route for each call.
+
+use super::*;
+use crate::text::{Site, Unknown};
+use crate::web::{Ask, Entry, Mount, RouteAt};
+
+/// Web calls that the same function makes with different addresses. More says nothing.
+const MOST_SENDS: usize = 8;
+
+/// One call of a function that was read
+pub(super) struct Passing<'c> {
+    pub function: SymId,
+    pub object: Option<SymId>,
+    pub line: Line,
+    pub args: &'c [Arg],
+    pub given: &'c [Val],
+}
+
+const CLIENTS: [&str; 10] = [
+    "httpx.AsyncClient",
+    "httpx.Client",
+    "requests.Session",
+    "requests.session",
+    "requests.sessions.Session",
+    "aiohttp.ClientSession",
+    "aiohttp.client.ClientSession",
+    "fastapi.testclient.TestClient",
+    "starlette.testclient.TestClient",
+    "httpx.ASGITransport",
+];
+
+fn is_app_class(name: &str) -> bool {
+    matches!(name, "fastapi.FastAPI" | "fastapi.applications.FastAPI")
+}
+
+fn is_router_class(name: &str) -> bool {
+    matches!(name, "fastapi.APIRouter" | "fastapi.routing.APIRouter" | "fastapi.routers.APIRouter")
+}
+
+fn is_str_class(name: &str) -> bool {
+    name == "builtins.str" || name.starts_with("pydantic") && (name.ends_with("Url") || name.ends_with("SecretStr"))
+}
+
+pub(super) fn is_verb(name: &str) -> bool {
+    matches!(name, "get" | "post" | "put" | "patch" | "delete" | "head" | "options")
+        || matches!(name, "request" | "stream" | "build_request" | "ws_connect" | "websocket_connect")
+}
+
+pub(super) fn is_route_maker(name: &str) -> bool {
+    matches!(name, "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "websocket" | "api_route" | "route")
+        || matches!(name, "include_router" | "mount" | "add_api_route" | "add_api_websocket_route" | "add_route")
+}
+
+pub(super) fn is_text_method(name: &str) -> bool {
+    matches!(name, "rstrip" | "lstrip" | "strip" | "removesuffix" | "removeprefix" | "lower" | "upper" | "format")
+        || matches!(name, "replace" | "join" | "split" | "encode" | "startswith" | "endswith" | "title" | "capitalize")
+}
+
+/// The name says what it is, but not which address or which routes it has.
+pub(super) fn is_vague(val: &Val) -> bool {
+    val.iter().any(|a| match &a.ty {
+        Ty::Outside(n) => CLIENTS.contains(&n.as_str()) || is_app_class(n) || is_router_class(n),
+        Ty::Each(inner) => is_vague(inner),
+        _ => false,
+    })
+}
+
+pub(super) fn is_exact_for(hint: &Ty, given: &Ty) -> bool {
+    match (hint, given) {
+        (Ty::Outside(n), Ty::Text(_)) => is_str_class(n),
+        (Ty::Outside(n), Ty::Client(..)) => CLIENTS.contains(&n.as_str()),
+        (Ty::Outside(n), Ty::Router(_, true)) => is_app_class(n),
+        (Ty::Outside(n), Ty::Router(_, false)) => is_router_class(n),
+        (Ty::Each(h), Ty::Each(g)) => h.iter().any(|h| g.iter().any(|g| is_exact_for(&h.ty, &g.ty))),
+        _ => false,
+    }
+}
+
+pub(super) fn known_text(text: &str) -> Val {
+    let text = Text::known(text);
+    if text.fits() { one(Ty::Text(text)) } else { outside("builtins.str") }
+}
+
+pub(super) fn is_text(left: &Val, right: &Val) -> bool {
+    let only = |v: &Val| v.iter().all(|a| matches!(&a.ty, Ty::Text(_)) || matches!(&a.ty, Ty::Outside(n) if is_str_class(n)));
+    let some = |v: &Val| v.iter().any(|a| matches!(&a.ty, Ty::Text(t) if !t.is_param()));
+    only(left) && only(right) && (some(left) || some(right))
+}
+
+/// Every text of the first followed by every text of the second
+pub(super) fn join_texts(first: &Val, second: &Val) -> Val {
+    let mut out = Vec::new();
+    for a in first {
+        for b in second {
+            let (Ty::Text(x), Ty::Text(y)) = (&a.ty, &b.ty) else { return outside("builtins.str") };
+            let text = x.clone().then(y);
+            if !text.fits() {
+                return outside("builtins.str");
+            }
+            let joined = Alt { ty: Ty::Text(text), likely: a.likely, why: a.why.clone() };
+            merge(&mut out, vec![add_why(Alt { why: b.why.clone(), likely: b.likely, ..joined.clone() }, &joined)]);
+        }
+    }
+    out
+}
+
+/// `"/ships/{}".format(x)` and `"/ships/%s" % x`: what fills the gaps is not followed.
+pub(super) fn with_gaps(val: &Val, mark: &str, file: FileId, n: &Names) -> Val {
+    let repo = n.world.files[file].repo;
+    let fill = |known: &str| {
+        let mut out = Text::default();
+        let mut rest = known;
+        while let Some(start) = rest.find(mark) {
+            out.add(Piece::Known(rest[..start].to_string()));
+            out.add(Piece::Unknown(Unknown { repo, name: String::new(), default: None }));
+            let after = &rest[start + mark.len()..];
+            let end = if mark == "{" { after.find('}') } else { after.find(|c: char| c.is_alphabetic()) };
+            rest = end.map_or("", |e| &after[e + 1..]);
+        }
+        out.add(Piece::Known(rest.to_string()));
+        out
+    };
+    val.iter()
+        .map(|a| match &a.ty {
+            Ty::Text(t) => {
+                let filled = t.fill(|p| if let Piece::Known(k) = p { Some(vec![fill(k)]) } else { None });
+                Alt { ty: Ty::Text(filled.into_iter().next().unwrap_or_default()), ..a.clone() }
+            }
+            _ => a.clone(),
+        })
+        .collect()
+}
+
+/// The name that the code gives to a value
+fn label(e: &Expr) -> &str {
+    match &e.kind {
+        ExprKind::Name(n) => n,
+        ExprKind::Attr(base, n) if n == "value" => label(base),
+        ExprKind::Attr(_, n) => n,
+        ExprKind::Index(_, keys) => match &keys[..] {
+            [Expr { kind: ExprKind::Text(key), .. }] => key,
+            _ => "",
+        },
+        ExprKind::Await(inner) => label(inner),
+        ExprKind::Binary(op, left, _) if op == "or" => label(left),
+        ExprKind::Call(f, args) => match (&f.kind, &args[..]) {
+            (ExprKind::Attr(base, n), _) if is_text_method(n) => label(base),
+            (ExprKind::Name(n), [only]) if n == "str" => label(&only.value),
+            (_, []) => last_name(f).unwrap_or(""),
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+fn arg<'c>(args: &'c [Arg], given: &'c [Val], name: &str, place: Option<usize>) -> Option<(&'c Expr, &'c Val)> {
+    let named = args.iter().position(|a| a.name.as_deref() == Some(name));
+    let placed = || place.filter(|i| args.iter().take(i + 1).filter(|a| a.name.is_none() && !a.spread).count() == i + 1);
+    let i = named.or_else(placed)?;
+    Some((&args[i].value, &given[i]))
+}
+
+impl<'a> Linker<'a> {
+    // ---------- text ----------
+
+    /// Every text that a value can be. A value that is not known becomes a gap with a name.
+    pub(super) fn texts(&self, e: &Expr, val: &Val, env: &Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for alt in val.iter().filter(|a| matches!(a.ty, Ty::Text(_))) {
+            merge(&mut out, vec![alt.clone()]);
+        }
+        out.retain(|a| matches!(a.ty, Ty::Text(_)));
+        if out.is_empty() {
+            let text = Text::unknown(self.n.world.files[env.file].repo, label(e));
+            out = because(one(Ty::Text(text)), self.step(env, e.line, "value used here"), false);
+        }
+        out
+    }
+
+    pub(super) fn text_call(&mut self, text: &Text, name: &str, args: &[Arg], given: &[Val], env: &Env<'a>) -> Val {
+        let itself = || one(Ty::Text(text.clone()));
+        let chars = match args.first().map(|a| &a.value.kind) {
+            Some(ExprKind::Text(t)) => t.as_str(),
+            None => " \n\t",
+            _ => "",
+        };
+        match name {
+            "rstrip" | "removesuffix" => one(Ty::Text(text.clone().trim(chars, false, true))),
+            "lstrip" | "removeprefix" => one(Ty::Text(text.clone().trim(chars, true, false))),
+            "strip" => one(Ty::Text(text.clone().trim(chars, true, true))),
+            "lower" | "upper" => match text.as_known() {
+                Some(known) if name == "lower" => known_text(&known.to_lowercase()),
+                Some(known) => known_text(&known.to_uppercase()),
+                None => itself(),
+            },
+            "format" => with_gaps(&itself(), "{", env.file, self.n),
+            "replace" => match (text.as_known(), &args.iter().map(|a| &a.value.kind).collect::<Vec<_>>()[..]) {
+                (Some(known), [ExprKind::Text(old), ExprKind::Text(new)]) => known_text(&known.replace(old.as_str(), new)),
+                _ => itself(),
+            },
+            "split" => each(outside("builtins.str")),
+            "join" if !given.is_empty() => outside("builtins.str"),
+            _ => outside("builtins.object"),
+        }
+    }
+
+    /// `BaseSettings`: what the code gives is only used when nothing else sets it.
+    pub(super) fn is_settings(&mut self, class: SymId) -> bool {
+        let n = self.n;
+        self.order(class).classes.iter().any(|c| {
+            n.symbols[*c].defs.iter().any(|d| {
+                matches!(d, Def::Class(c) if c.bases.iter().any(|b| last_name(&b.value) == Some("BaseSettings")))
+            })
+        })
+    }
+
+    pub(super) fn only_default(&self, val: &mut Val, targets: &[Expr], file: FileId) {
+        let [Expr { kind: ExprKind::Name(name), .. }] = targets else { return };
+        for alt in val {
+            if let Ty::Text(text) = &alt.ty {
+                let repo = self.n.world.files[file].repo;
+                let default = text.as_known().filter(|t| !t.is_empty());
+                alt.ty = Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.clone(), default })]));
+            }
+        }
+    }
+
+    /// Gives a name to text that comes from an object, such as `settings.berths_url`.
+    pub(super) fn named_texts(&self, mut val: Val, class: SymId, name: &str, env: &Env<'a>) -> Val {
+        for alt in &mut val {
+            match &mut alt.ty {
+                Ty::Outside(n) if is_str_class(n) => {
+                    alt.ty = Ty::Text(Text::unknown(self.n.world.files[env.file].repo, name));
+                }
+                // The constructor of a parent class ran for this class.
+                Ty::Text(text) | Ty::Client(_, text) => {
+                    for piece in &mut text.0 {
+                        if let Piece::Param { object: object @ Some(_), .. } = piece {
+                            *object = Some(class);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        val
+    }
+
+    // ---------- what callers give ----------
+
+    /// Marks text and web clients that a parameter brings in, so that a caller can fill them in.
+    pub(super) fn given_by_caller(&self, f: &Function, p: &Param, val: Val, env: &Env<'a>) -> Val {
+        if p.spread {
+            return val;
+        }
+        let object = if f.name == "__init__" { env.object } else { None };
+        let param = || Text(vec![Piece::Param { function: env.from, object, name: p.name.clone() }]);
+        let mut out = Vec::new();
+        let mut is_text = val.is_empty();
+        for mut alt in val {
+            match &alt.ty {
+                // A default value. The caller's side knows about it.
+                Ty::Text(_) => {
+                    is_text = true;
+                    continue;
+                }
+                Ty::Outside(n) if is_str_class(n) => is_text = true,
+                Ty::Outside(n) if CLIENTS.contains(&n.as_str()) => alt.ty = Ty::Client(n.clone(), param()),
+                _ => {}
+            }
+            merge(&mut out, vec![alt]);
+        }
+        if is_text {
+            merge(&mut out, one(Ty::Text(param())));
+        }
+        out
+    }
+
+    /// The text that a call gives to each parameter
+    fn bound(&self, call: &Passing<'_>, env: &Env<'a>) -> HashMap<String, Vec<Text>> {
+        let n = self.n;
+        let symbol = &n.symbols[call.function];
+        let Some(Def::Function(f)) = symbol.defs.last() else { return HashMap::new() };
+        let is_method = call.object.is_some() && symbol.kind == Kind::Method;
+        let skip = usize::from(is_method && !has_decorator(f, "staticmethod"));
+        let mut out = HashMap::new();
+        for p in f.params.iter().skip(skip) {
+            let text = p.default.as_ref().and_then(|d| if let ExprKind::Text(t) = &d.kind { Some(Text::known(t)) } else { None });
+            let text = text.unwrap_or_else(|| Text::unknown(n.world.files[env.file].repo, &p.name));
+            out.insert(p.name.clone(), vec![text]);
+        }
+        for (param, i) in given_to(f, skip, call.args) {
+            let mut texts = Vec::new();
+            for alt in &call.given[i] {
+                match &alt.ty {
+                    Ty::Text(t) | Ty::Client(_, t) => texts.push(t.clone()),
+                    Ty::Outside(n) if CLIENTS.contains(&n.as_str()) => texts.push(Text::default()),
+                    _ => {}
+                }
+            }
+            if texts.is_empty() {
+                texts.push(Text::unknown(n.world.files[env.file].repo, label(&call.args[i].value)));
+            }
+            out.insert(param.name.clone(), texts);
+        }
+        out
+    }
+
+    /// Puts the arguments of a call into what the function gives back.
+    pub(super) fn with_passed(&self, mut val: Val, call: &Passing<'_>, env: &Env<'a>) -> Val {
+        let here = |t: &Text| t.0.iter().any(|p| matches!(p, Piece::Param { function, .. } if *function == call.function));
+        if !val.iter().any(|a| matches!(&a.ty, Ty::Text(t) | Ty::Client(_, t) if here(t))) {
+            return val;
+        }
+        let bound = self.bound(call, env);
+        let mut out = Vec::new();
+        for alt in val.drain(..) {
+            let (Ty::Text(text) | Ty::Client(_, text)) = &alt.ty else {
+                merge(&mut out, vec![alt]);
+                continue;
+            };
+            for text in filled(text, call.function, &bound) {
+                let ty = match &alt.ty {
+                    Ty::Client(class, _) => Ty::Client(class.clone(), text),
+                    _ => Ty::Text(text),
+                };
+                merge(&mut out, vec![Alt { ty, ..alt.clone() }]);
+            }
+        }
+        out
+    }
+
+    // ---------- web calls ----------
+
+    /// Web calls in a function that wait for what its callers give
+    fn sends_of(&mut self, function: SymId, object: Option<SymId>) -> Rc<Vec<Send>> {
+        if let Some(known) = self.sends.get(&(function, object)) {
+            return known.clone();
+        }
+        self.sends.insert((function, object), Rc::default());
+        let n = self.n;
+        let symbol = &n.symbols[function];
+        let mut sends = Vec::new();
+        if let Some(Def::Function(f)) = symbol.defs.last() {
+            let mut env = self.env(symbol.file, function);
+            env.class = symbol.parent.filter(|p| n.symbols[*p].kind == Kind::Class);
+            env.object = object.or(env.class);
+            env.follows_web = true;
+            self.function_body(f, &mut env);
+            for send in env.sends {
+                if send.waits_for().contains(&function) && !sends.contains(&send) && sends.len() < MOST_SENDS {
+                    sends.push(send);
+                }
+            }
+        }
+        let sends = Rc::new(sends);
+        self.sends.insert((function, object), sends.clone());
+        sends
+    }
+
+    /// Completes the web calls of a function with what this call gives to it.
+    pub(super) fn sent_inside(&mut self, call: &Passing<'_>, alt: &Alt, env: &mut Env<'a>) {
+        let n = self.n;
+        let symbol = &n.symbols[call.function];
+        let is_test = |file: FileId| n.world.files[file].is_test;
+        // What a test gives to real code is often a fake.
+        if env.emit && (is_test(symbol.file) || !is_test(env.file)) {
+            for (name, texts) in self.bound(call, env) {
+                let object = call.object.filter(|_| symbol.name() == "__init__");
+                let known = self.traffic.given.entry((call.function, object, name)).or_default();
+                for text in texts {
+                    if !known.contains(&text) && known.len() < MOST_SENDS {
+                        known.push(text);
+                    }
+                }
+            }
+        }
+        if !env.follows_web {
+            return;
+        }
+        let object = call.object.filter(|_| symbol.kind == Kind::Method);
+        let sends = self.sends_of(call.function, object);
+        if sends.is_empty() {
+            return;
+        }
+        if env.emit {
+            self.traffic.reached.insert(call.function);
+        }
+        let bound = self.bound(call, env);
+        for send in sends.iter() {
+            for method in filled(&send.method, call.function, &bound) {
+                for base in filled(&send.base, call.function, &bound) {
+                    for url in filled(&send.url, call.function, &bound) {
+                        let mut why = alt.why.clone();
+                        why.extend(send.why.iter().filter(|s| !alt.why.contains(s)).cloned());
+                        let likely = send.likely || alt.likely;
+                        let send = Send { method: method.clone(), base: base.clone(), url, likely, why };
+                        self.send(send, call.line, env);
+                    }
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, send: Send, line: Line, env: &mut Env<'a>) {
+        let waits = send.waits_for();
+        let ask = Ask { from: env.from, file: env.file, line, send };
+        if !waits.is_empty() {
+            if env.emit {
+                self.traffic.waiting.push((waits, ask.clone()));
+            }
+            if env.sends.len() < MOST_SENDS && !env.sends.contains(&ask.send) {
+                env.sends.push(ask.send);
+            }
+        } else if env.emit && !self.traffic.asks.contains(&ask) {
+            self.traffic.asks.push(ask);
+        }
+    }
+
+    /// `client.get(url)`, `httpx.post(url)` and the like
+    pub(super) fn web_call(
+        &mut self,
+        client: Option<(&str, &Text)>,
+        verb: &str,
+        line: Line,
+        args: &[Arg],
+        given: &[Val],
+        env: &mut Env<'a>,
+    ) {
+        let (method, url) = match verb {
+            "request" | "stream" | "build_request" => {
+                (arg(args, given, "method", Some(0)), arg(args, given, "url", Some(1)))
+            }
+            _ => (None, arg(args, given, "url", Some(0))),
+        };
+        let Some((url, url_val)) = url else { return };
+        let methods = match (method, verb) {
+            (Some((e, val)), _) => self.texts(e, val, env),
+            (None, "ws_connect" | "websocket_connect" | "connect") => known_text("WS"),
+            (None, _) => known_text(&verb.to_uppercase()),
+        };
+        let step = self.step(env, line, "web call sent here");
+        for url in self.texts(url, url_val, env) {
+            for method in &methods {
+                let (Ty::Text(method), Ty::Text(text)) = (&method.ty, &url.ty) else { continue };
+                let mut why = url.why.clone();
+                why.push(step.clone());
+                let base = client.map(|(_, base)| base.clone()).unwrap_or_default();
+                let send = Send { method: method.clone(), base, url: text.clone(), likely: url.likely, why };
+                self.send(send, line, env);
+            }
+        }
+    }
+
+    /// Outside functions and classes that matter for web calls
+    pub(super) fn made_for_web(
+        &mut self,
+        name: &str,
+        line: Line,
+        args: &'a [Arg],
+        given: &[Val],
+        env: &mut Env<'a>,
+    ) -> Option<Val> {
+        if CLIENTS.contains(&name) {
+            let mut out = Vec::new();
+            for (key, place) in [("app", Some(0)), ("transport", None), ("base_url", Some(0))] {
+                let Some((e, val)) = arg(args, given, key, place) else { continue };
+                let is_test_client = name.ends_with("TestClient") || name.ends_with("ASGITransport");
+                for alt in val {
+                    let base = match &alt.ty {
+                        Ty::Router(site, true) if key == "app" => Text(vec![Piece::App(*site)]),
+                        Ty::Client(_, base) if key == "transport" && !base.0.is_empty() => base.clone(),
+                        _ => continue,
+                    };
+                    merge(&mut out, vec![Alt { ty: Ty::Client(name.into(), base), ..alt.clone() }]);
+                }
+                if out.is_empty() && key == "base_url" && !is_test_client {
+                    for alt in self.texts(e, val, env) {
+                        if let Ty::Text(base) = alt.ty {
+                            merge(&mut out, vec![Alt { ty: Ty::Client(name.into(), base), ..alt }]);
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return Some(out);
+                }
+            }
+            return Some(one(Ty::Client(name.into(), Text::default())));
+        }
+        if is_app_class(name) || is_router_class(name) {
+            let site: Site = (env.file, line);
+            let prefix = arg(args, given, "prefix", None).map(|(e, val)| self.known_parts(e, val, env));
+            self.traffic.routers.entry(site).or_insert((is_app_class(name), prefix.unwrap_or(vec![Text::default()])));
+            return Some(one(Ty::Router(site, is_app_class(name))));
+        }
+        let (owner, last) = name.rsplit_once('.').unwrap_or(("", name));
+        if matches!(owner, "httpx" | "requests" | "requests.api") && is_verb(last)
+            || matches!(name, "websockets.connect" | "websockets.client.connect" | "websockets.asyncio.client.connect")
+        {
+            self.web_call(None, last, line, args, given, env);
+            return None;
+        }
+        // Settings that are read by name
+        let setting = match name {
+            "os.getenv" | "os.environ.get" => true,
+            "pydantic.Field" | "pydantic.fields.Field" | "dataclasses.field" => {
+                let default = arg(args, given, "default", (!name.starts_with("data")).then_some(0));
+                let factory = || args.iter().position(|a| a.name.as_deref() == Some("default_factory"));
+                return Some(match (default, factory()) {
+                    (Some((_, val)), _) => val.clone(),
+                    (None, Some(i)) => given[i]
+                        .iter()
+                        .filter_map(|a| match &a.ty {
+                            Ty::Class(c) => Some(Alt { ty: Ty::Object(*c), ..a.clone() }),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                });
+            }
+            "urllib.parse.urljoin" => {
+                let (Some((a, x)), Some((b, y))) = (arg(args, given, "base", Some(0)), arg(args, given, "url", Some(1)))
+                else {
+                    return None;
+                };
+                let slash = known_text("/");
+                return Some(join_texts(&join_texts(&self.texts(a, x, env), &slash), &self.texts(b, y, env)));
+            }
+            "httpx.URL" | "urllib.parse.quote" | "builtins.str" | "str" => {
+                let (e, val) = arg(args, given, "url", Some(0))?;
+                return Some(self.texts(e, val, env));
+            }
+            _ => false,
+        };
+        let (key, default) = (args.first()?, arg(args, given, "default", Some(1)));
+        let (true, ExprKind::Text(key)) = (setting, &key.value.kind) else { return None };
+        let default = default.and_then(|(_, val)| match val.first().map(|a| &a.ty) {
+            Some(Ty::Text(t)) => t.as_known().filter(|t| !t.is_empty()),
+            _ => None,
+        });
+        Some(self.setting(key, default, env))
+    }
+
+    /// The value of an environment variable
+    pub(super) fn setting(&self, name: &str, default: Option<String>, env: &Env<'a>) -> Val {
+        let repo = self.n.world.files[env.file].repo;
+        one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
+    }
+
+    // ---------- routes ----------
+
+    fn known_parts(&self, e: &Expr, val: &Val, env: &Env<'a>) -> Vec<Text> {
+        self.texts(e, val, env).into_iter().filter_map(|a| if let Ty::Text(t) = a.ty { Some(t) } else { None }).collect()
+    }
+
+    /// `@router.get("/ships")`
+    pub(super) fn route(&mut self, decorator: &'a Expr, handler: SymId, env: &mut Env<'a>) {
+        let ExprKind::Call(f, args) = &decorator.kind else { return };
+        let ExprKind::Attr(..) = &f.kind else { return };
+        if !env.emit || !last_name(f).is_some_and(is_route_maker) {
+            return;
+        }
+        for alt in self.quiet(f, Role::Callee, env) {
+            let Ty::Method(router, verb) = &alt.ty else { continue };
+            let Ty::Router(site, _) = **router else { continue };
+            let given: Vec<Val> = args.iter().map(|a| self.quiet(&a.value, Role::Use, env)).collect();
+            let Some((e, val)) = arg(args, &given, "path", Some(0)) else { continue };
+            let paths = self.known_parts(e, val, env);
+            let methods = methods(verb, args);
+            let route = RouteAt { methods, paths, handler, file: env.file, line: decorator.line };
+            self.traffic.entries.push((site, Entry::Route(route)));
+        }
+    }
+
+    pub(super) fn router_call(
+        &mut self,
+        site: Site,
+        name: &str,
+        line: Line,
+        args: &'a [Arg],
+        given: &[Val],
+        env: &mut Env<'a>,
+    ) {
+        if !env.emit {
+            return;
+        }
+        let file = env.file;
+        match name {
+            "include_router" | "mount" => {
+                let (child, prefix) = match name {
+                    "mount" => (arg(args, given, "app", Some(1)), arg(args, given, "path", Some(0))),
+                    _ => (arg(args, given, "router", Some(0)), arg(args, given, "prefix", None)),
+                };
+                let prefixes = prefix.map_or(vec![Text::default()], |(e, val)| self.known_parts(e, val, env));
+                for alt in child.map(|(_, val)| val.clone()).unwrap_or_default() {
+                    if let Ty::Router(child, _) = alt.ty {
+                        let mount = Mount { child, prefixes: prefixes.clone(), file, line };
+                        self.traffic.entries.push((site, Entry::Mount(mount)));
+                    }
+                }
+            }
+            "add_api_route" | "add_api_websocket_route" | "add_route" => {
+                let (Some((e, val)), Some((_, handlers))) =
+                    (arg(args, given, "path", Some(0)), arg(args, given, "endpoint", Some(1)))
+                else {
+                    return;
+                };
+                let paths = self.known_parts(e, val, env);
+                for alt in handlers {
+                    if let Ty::Function(handler, _) = alt.ty {
+                        let methods = methods(name, args);
+                        let route = RouteAt { methods, paths: paths.clone(), handler, file, line };
+                        self.traffic.entries.push((site, Entry::Route(route)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The HTTP methods of a route. Empty when they are not known.
+fn methods(verb: &str, args: &[Arg]) -> Vec<String> {
+    match verb {
+        "websocket" | "add_api_websocket_route" => return vec!["WS".into()],
+        "api_route" | "route" | "add_api_route" | "add_route" => {}
+        _ => return vec![verb.to_uppercase()],
+    }
+    let Some(list) = args.iter().find(|a| a.name.as_deref() == Some("methods")) else { return vec!["GET".into()] };
+    let (ExprKind::List(all) | ExprKind::Tuple(all)) = &list.value.kind else { return Vec::new() };
+    all.iter()
+        .filter_map(|e| if let ExprKind::Text(t) = &e.kind { Some(t.to_uppercase()) } else { None })
+        .collect()
+}
+
+/// Puts what a call gives in the place of the parameters of one function.
+fn filled(text: &Text, function: SymId, bound: &HashMap<String, Vec<Text>>) -> Vec<Text> {
+    text.fill(|piece| match piece {
+        Piece::Param { function: f, name, .. } if *f == function => bound.get(name).cloned(),
+        _ => None,
+    })
+}

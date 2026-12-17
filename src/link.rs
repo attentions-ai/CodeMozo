@@ -1,13 +1,19 @@
 //! Walks every file once, works out what each value is, and records a link for each use.
 
+use crate::ask::Answers;
 use crate::facts::*;
 use crate::map::*;
 use crate::names::*;
 use crate::python::last_name;
+use crate::text::{Piece, Text};
 use crate::types::*;
+use crate::web::{Send, Traffic};
 use crate::world::{FileId, World};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+mod sending;
+use sending::*;
 
 /// Code that calls code that calls code: following it needs a deep stack.
 const STACK: usize = 1 << 30;
@@ -21,7 +27,8 @@ fn same_types(a: &Passed, b: &Passed) -> bool {
     a.len() == b.len() && a.iter().all(|(key, val)| b.get(key).is_some_and(|other| types(val) == types(other)))
 }
 
-pub fn link(world: &World) -> anyhow::Result<Map> {
+/// `answers` says where addresses go that are not in the code.
+pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
@@ -33,13 +40,13 @@ pub fn link(world: &World) -> anyhow::Result<Map> {
                 linker.read();
                 let more = std::mem::take(&mut linker.passing);
                 if same_types(&more, &passed) {
-                    return linker.finish();
+                    return linker.finish(answers);
                 }
                 passed = more;
             }
             let mut linker = Linker::new(&names, passed);
             linker.read();
-            linker.finish()
+            linker.finish(answers)
         })?;
         thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
     })
@@ -91,6 +98,10 @@ struct Env<'a> {
     waiting: Vec<(SymId, &'a Function)>,
     /// Everything each name of this function ever held, for the functions inside it
     ever: HashMap<String, Slot>,
+    /// Set while looking for web calls. Working out a value must not start another search.
+    follows_web: bool,
+    /// Web calls that only the callers of this function complete
+    sends: Vec<Send>,
 }
 
 struct Order {
@@ -112,6 +123,8 @@ struct Linker<'a> {
     /// What the round before found
     passed: Passed,
     passing: Passed,
+    sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
+    traffic: Traffic,
 }
 
 /// Parent classes that add no methods of their own worth asking about
@@ -131,6 +144,8 @@ impl<'a> Linker<'a> {
             aliases: HashSet::new(),
             passed,
             passing: HashMap::new(),
+            sends: HashMap::new(),
+            traffic: Traffic::default(),
         };
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
             for parent in linker.order(class).classes.iter().skip(1) {
@@ -145,11 +160,12 @@ impl<'a> Linker<'a> {
         for (file, &module) in n.modules.iter().enumerate() {
             let mut env = self.env(file, module);
             env.emit = true;
+            env.follows_web = true;
             self.block(&n.world.files[file].module.body, &mut env);
         }
     }
 
-    fn finish(self) -> Map {
+    fn finish(self, answers: &Answers) -> Map {
         let n = self.n;
         let is_test = |symbol: SymId| n.world.files[n.symbols[symbol].file].is_test;
         // Real code never calls a method that only a test has.
@@ -158,12 +174,14 @@ impl<'a> Linker<'a> {
             methods.insert((s.name(), is_test(id)));
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
-        let mut links: Vec<Link> = self.links.into_values().collect();
+        let web = crate::web::follow(n, &self.traffic, answers);
+        let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
         links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
             .filter(|u| u.why.starts_with("import") || known(&u.name, is_test(u.from)))
+            .chain(web.unresolved)
             .collect();
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         Map {
@@ -173,6 +191,7 @@ impl<'a> Linker<'a> {
                 .files
                 .iter()
                 .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors })
+                .chain(web.files)
                 .collect(),
             symbols: n
                 .symbols
@@ -188,6 +207,7 @@ impl<'a> Linker<'a> {
                 .collect(),
             links,
             unresolved,
+            questions: web.questions,
         }
     }
 
@@ -207,6 +227,8 @@ impl<'a> Linker<'a> {
             attrs: HashMap::new(),
             waiting: Vec::new(),
             ever: HashMap::new(),
+            follows_web: false,
+            sends: Vec::new(),
         }
     }
 
@@ -568,6 +590,7 @@ impl<'a> Linker<'a> {
         for e in &f.decorators {
             self.expr(e, Role::Use, env);
             self.named_fixtures(e, env);
+            self.route(e, id, env);
         }
         for p in &f.params {
             for e in p.hint.iter().chain(&p.default) {
@@ -587,6 +610,7 @@ impl<'a> Linker<'a> {
         if env.layers.is_empty() || env.class_body.is_some() {
             let mut inner = self.env(env.file, id);
             inner.emit = env.emit;
+            inner.follows_web = env.follows_web;
             inner.class = env.class_body;
             inner.object = env.class_body;
             inner.layers = env.layers.clone();
@@ -676,6 +700,7 @@ impl<'a> Linker<'a> {
                 continue;
             }
             let val = self.param(f, p, env);
+            let val = self.given_by_caller(f, p, val, env);
             layer.slots.insert(p.name.clone(), Slot::Value(val));
         }
         env.class_body = None;
@@ -688,7 +713,9 @@ impl<'a> Linker<'a> {
         for (id, inner) in std::mem::take(&mut env.waiting) {
             let mut inside = env.clone();
             inside.from = id;
+            inside.sends.clear();
             self.function_body(inner, &mut inside);
+            env.sends.extend(inside.sends);
             for (name, val) in inside.attrs {
                 merge(env.attrs.entry(name).or_default(), val);
             }
@@ -702,22 +729,22 @@ impl<'a> Linker<'a> {
             let step = self.step(env, hint.line, "type hint");
             val = because(self.hint(hint, env), step, true);
         }
-        if !informative(&val)
+        if (!informative(&val) || is_vague(&val))
             && let Some(default) = &p.default
         {
             let given = self.quiet(default, Role::Use, env);
             val = better(val, because(given, self.step(env, default.line, "default value"), true));
         }
-        if !informative(&val)
-            && let Some(passed) = self.passed.get(&(env.from, p.name.clone()))
+        if let Some(passed) = self.passed.get(&(env.from, p.name.clone()))
+            && (!informative(&val) || is_vague(&val))
         {
-            val = passed.clone();
+            val = better(val, passed.clone());
         }
-        if val.is_empty()
+        if (val.is_empty() || is_vague(&val))
             && let Some(fixture) = self.fixture(f, p, env.file, env.class)
         {
             let given = self.unwrapped(fixture);
-            val = because(given, self.step(env, p.line, "test fixture"), true);
+            val = better(val, because(given, self.step(env, p.line, "test fixture"), true));
         }
         match p.spread {
             true => each(val),
@@ -868,6 +895,7 @@ impl<'a> Linker<'a> {
         let is_enum = symbol.defs.iter().any(|d| {
             matches!(d, Def::Class(c) if c.bases.iter().any(|b| last_name(&b.value).is_some_and(|n| n.ends_with("Enum"))))
         });
+        let is_settings = self.is_settings(class);
         let mut attrs: HashMap<String, Val> = HashMap::new();
         let mut env = self.env(symbol.file, class);
         env.class = Some(class);
@@ -884,6 +912,9 @@ impl<'a> Linker<'a> {
                 }
                 if is_enum {
                     val = one(Ty::Object(class));
+                }
+                if is_settings {
+                    self.only_default(&mut val, targets, symbol.file);
                 }
                 for target in targets {
                     if let ExprKind::Name(name) = &target.kind {
@@ -947,7 +978,7 @@ impl<'a> Linker<'a> {
                 let step = self.step(&env, hint.line, "return type");
                 val = because(self.hint(hint, &mut env), step, true);
             }
-            if !informative(&val) && !says_nothing {
+            if (!informative(&val) || is_vague(&val)) && !says_nothing {
                 self.function_body(f, &mut env);
                 let given = match env.yielded.is_empty() {
                     true => env.given,
@@ -1042,17 +1073,28 @@ impl<'a> Linker<'a> {
                     _ => None,
                 };
                 let is_slice = matches!(&keys[..], [Expr { kind: Slice(_), .. }]);
+                if let (Some(Ty::Outside(n)), [Expr { kind: Text(setting), .. }]) = (val.first().map(|a| &a.ty), &keys[..])
+                    && n == "os.environ"
+                {
+                    return self.setting(setting, None, env);
+                }
                 merge(&mut out, at(&val, key, is_slice));
                 out
             }
-            Text(_) => outside("builtins.str"),
+            Text(text) => known_text(text),
             Format(parts) => {
+                let mut out = one(Ty::Text(crate::text::Text::default()));
                 for part in parts {
-                    if let Part::Value(v) = part {
-                        self.expr(v, Role::Use, env);
-                    }
+                    let more = match part {
+                        Part::Text(text) => one(Ty::Text(crate::text::Text::known(text))),
+                        Part::Value(v) => {
+                            let val = self.expr(v, Role::Use, env);
+                            self.texts(v, &val, env)
+                        }
+                    };
+                    out = join_texts(&out, &more);
                 }
-                outside("builtins.str")
+                out
             }
             Nothing => Vec::new(),
             Int(_) | Plain => outside("builtins.int"),
@@ -1083,16 +1125,24 @@ impl<'a> Linker<'a> {
                 if depth(&values) > 4 { Vec::new() } else { one(Ty::Dict(keys, values)) }
             }
             Binary(op, left, right) => {
+                let (left_side, right_side) = (left, right);
                 let mut left = self.expr(left, Role::Use, env);
                 let right = self.expr(right, Role::Use, env);
                 match op.as_str() {
+                    "+" if is_text(&left, &right) => {
+                        join_texts(&self.texts(left_side, &left, env), &self.texts(right_side, &right, env))
+                    }
+                    "%" if is_text(&left, &left) => with_gaps(&left, "%", env.file, self.n),
                     "or" | "|" => {
                         merge(&mut left, right);
                         left
                     }
                     "and" => right,
-                    "+" if left.is_empty() => right,
-                    _ => left.into_iter().filter(|a| matches!(a.ty, Ty::Each(_) | Ty::Outside(_) | Ty::Result(_))).collect(),
+                    "+" if left.iter().all(|a| matches!(&a.ty, Ty::Text(t) if t.is_param())) => right,
+                    _ => left
+                        .into_iter()
+                        .filter(|a| matches!(a.ty, Ty::Each(_) | Ty::Outside(_) | Ty::Result(_) | Ty::Text(_)))
+                        .collect(),
                 }
             }
             Choice { yes, test, no } => {
@@ -1240,7 +1290,8 @@ impl<'a> Linker<'a> {
 
     /// Records the use of `value.name` and gives its value.
     fn attr(&mut self, base: Val, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
-        if base.is_empty() && role == Role::Callee {
+        let unknown = base.iter().all(|a| matches!(&a.ty, Ty::Text(t) if t.is_param())) && !is_text_method(name);
+        if unknown && role == Role::Callee {
             self.unclear(env, line, name, "the type of the object is not known".into());
         }
         let mut out = Vec::new();
@@ -1302,7 +1353,21 @@ impl<'a> Linker<'a> {
                     }
                     one(Ty::Result(from.clone()))
                 }
-                Ty::Function(..) | Ty::Method(..) => outside("builtins.object"),
+                Ty::Text(_) if is_text_method(name) => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
+                Ty::Text(text) if text.is_param() => Vec::new(),
+                Ty::Client(class, _) => match is_verb(name) {
+                    true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
+                    false => outside(&format!("{class}.{name}")),
+                },
+                Ty::Router(_, is_app) => match is_route_maker(name) {
+                    true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
+                    false => outside(&format!("fastapi.{}.{name}", if *is_app { "FastAPI" } else { "APIRouter" })),
+                },
+                Ty::Function(..) | Ty::Method(..) | Ty::Text(_) => outside("builtins.object"),
+            };
+            let got = match alt.ty {
+                Ty::Object(class) | Ty::Class(class) => self.named_texts(got, class, name, env),
+                _ => got,
             };
             merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
         }
@@ -1395,14 +1460,19 @@ impl<'a> Linker<'a> {
                 Ty::Function(f, object) => {
                     self.emit(env, *f, LinkKind::Call, e.line, likely, &alt.why);
                     self.pass(*f, object.is_some(), args, &given, env);
+                    let call = Passing { function: *f, object: *object, line: e.line, args, given: &given };
+                    self.sent_inside(&call, alt, env);
                     let object = object.filter(|_| self.n.symbols[*f].kind == Kind::Method);
-                    self.returned(*f, object)
+                    let val = self.returned(*f, object);
+                    self.with_passed(val, &call, env)
                 }
                 Ty::Class(c) => {
                     self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
                     if let Some(init) = self.find_member(*c, "__init__") {
                         self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
                         self.pass(init, true, args, &given, env);
+                        let call = Passing { function: init, object: Some(*c), line: e.line, args, given: &given };
+                        self.sent_inside(&call, alt, env);
                     }
                     let step = self.step(env, e.line, "created here");
                     because(one(Ty::Object(*c)), step, false)
@@ -1414,8 +1484,22 @@ impl<'a> Linker<'a> {
                     }
                     None => Vec::new(),
                 },
-                Ty::Method(container, name) => method(container, name, &given),
-                Ty::Outside(name) => self.outside_call(name, args, &given, env),
+                Ty::Method(container, name) => match &**container {
+                    Ty::Text(text) => self.text_call(text, name, args, &given, env),
+                    Ty::Client(class, base) => {
+                        self.web_call(Some((class, base)), name, e.line, args, &given, env);
+                        one(Ty::Result(format!("{class}.{name}")))
+                    }
+                    Ty::Router(site, _) => {
+                        self.router_call(*site, name, e.line, args, &given, env);
+                        one(Ty::Result(format!("fastapi.{name}")))
+                    }
+                    _ => method(container, name, &given),
+                },
+                Ty::Outside(name) => match self.made_for_web(name, e.line, args, &given, env) {
+                    Some(val) => val,
+                    None => self.outside_call(name, args, &given, env),
+                },
                 Ty::Result(name) => one(Ty::Result(name.clone())),
                 _ => Vec::new(),
             };
@@ -1435,20 +1519,12 @@ impl<'a> Linker<'a> {
         }
         let Some(Def::Function(f)) = symbol.defs.last() else { return };
         let skip = usize::from(on_object && symbol.kind == Kind::Method && !has_decorator(f, "staticmethod"));
-        let mut place = skip;
-        for (arg, val) in args.iter().zip(given) {
-            if arg.spread {
-                return;
-            }
-            let param = match &arg.name {
-                Some(name) => f.params.iter().find(|p| p.name == *name),
-                None => f.params.get(place).filter(|p| !p.spread),
-            };
-            place += usize::from(arg.name.is_none());
-            let Some(param) = param else { continue };
-            if param.hint.is_none() && informative(val) && depth(val) < 4 {
-                let step = self.step(env, arg.value.line, "passed here");
-                let val = because(val.clone(), step, true);
+        for (param, i) in given_to(f, skip, args) {
+            // A hint such as `FastAPI` does not say which app it is.
+            let exact = given[i].iter().any(|a| matches!(a.ty, Ty::Router(..)));
+            if (param.hint.is_none() || exact) && informative(&given[i]) && depth(&given[i]) < 4 {
+                let step = self.step(env, args[i].value.line, "passed here");
+                let val = because(given[i].clone(), step, true);
                 merge(self.passing.entry((function, param.name.clone())).or_default(), val);
             }
         }
@@ -1785,12 +1861,40 @@ fn informative(val: &Val) -> bool {
         Ty::Tuple(all) => all.iter().any(informative),
         // `Callable` does not say which function it is.
         Ty::Outside(name) => !name.starts_with("builtins.") && !name.ends_with(".Callable"),
-        Ty::Result(_) => false,
+        Ty::Result(_) | Ty::Text(_) => false,
         _ => true,
     })
 }
 
+/// Which parameter gets which argument. It stops at `*args`, because then nothing is sure.
+fn given_to<'f>(f: &'f Function, skip: usize, args: &[Arg]) -> Vec<(&'f Param, usize)> {
+    let mut place = skip;
+    let mut out = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if arg.spread {
+            break;
+        }
+        let param = match &arg.name {
+            Some(name) => f.params.iter().find(|p| p.name == *name),
+            None => f.params.get(place).filter(|p| !p.spread),
+        };
+        place += usize::from(arg.name.is_none());
+        out.extend(param.map(|p| (p, i)));
+    }
+    out
+}
+
 fn better(hinted: Val, given: Val) -> Val {
+    // A hint such as `str` or `AsyncClient` says less than the value itself.
+    let exact = |h: &Alt| given.iter().filter(|g| is_exact_for(&h.ty, &g.ty)).cloned().collect::<Val>();
+    if hinted.iter().any(|h| !exact(h).is_empty()) {
+        let mut out = Vec::new();
+        for h in &hinted {
+            let better = exact(h);
+            merge(&mut out, if better.is_empty() { vec![h.clone()] } else { better });
+        }
+        return out;
+    }
     if informative(&hinted) || (!informative(&given) && !hinted.is_empty()) { hinted } else { given }
 }
 

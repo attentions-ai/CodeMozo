@@ -1,6 +1,7 @@
 //! What a value in the code can be.
 
 use crate::names::{Step, SymId};
+use crate::text::{Site, Text};
 use crate::world::{FileId, RepoId};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +23,12 @@ pub enum Ty {
     Method(Box<Ty>, String),
     /// Something by name from outside the code that was read: a module, a class, an object of it
     Outside(String),
+    /// Text that is known at least in part
+    Text(Text),
+    /// An object of an outside class that makes web calls, with the address it was made with
+    Client(String, Text),
+    /// A FastAPI router, or an app when the second value is set
+    Router(Site, bool),
     /// What an outside function gave back. It can be anything, also one of our objects.
     Result(String),
 }
@@ -38,6 +45,8 @@ pub struct Alt {
 pub type Val = Vec<Alt>;
 
 const MOST_ALTS: usize = 12;
+/// Beyond this it is a list of words, and which one it is does not matter.
+const MOST_TEXTS: usize = 4;
 const MOST_STEPS: usize = 8;
 
 pub fn one(ty: Ty) -> Val {
@@ -49,12 +58,16 @@ pub fn outside(name: &str) -> Val {
 }
 
 pub fn merge(into: &mut Val, more: Val) {
-    for alt in more {
+    for mut alt in more {
+        let is_text = |a: &Alt| matches!(a.ty, Ty::Text(_));
+        if is_text(&alt) && into.iter().filter(|a| is_text(a) && a.ty != alt.ty).count() >= MOST_TEXTS {
+            alt.ty = Ty::Outside("builtins.str".to_string());
+        }
         let old = into.iter().position(|a| a.ty == alt.ty);
         match old {
             Some(i) if into[i].likely && !alt.likely => into[i] = alt,
             Some(_) => {}
-            None if into.len() < MOST_ALTS => into.push(alt),
+            None if into.len() < MOST_ALTS || matches!(alt.ty, Ty::Router(..)) => into.push(alt),
             None => {}
         }
     }

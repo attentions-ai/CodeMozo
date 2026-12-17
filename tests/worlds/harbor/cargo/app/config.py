@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     elevator_vendor_url: str
     customs_api_url: str
     tides_url: str
+    crate_scales_url: str
 
 
 settings = Settings()  # => call ::Settings

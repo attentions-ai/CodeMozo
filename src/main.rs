@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use codezen::ask::Answers;
 use codezen::{link, score, store, world};
 use std::path::PathBuf;
 
@@ -53,7 +54,7 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Index { folders, only, map } => {
-            let made = link::link(&world::load(&folders, &only)?)?;
+            let made = link::link(&world::load(&folders, &only)?, &Answers::default())?;
             store::save(&made, &map)?;
             let broken = made.files.iter().filter(|f| f.has_errors).count();
             println!(
@@ -81,7 +82,7 @@ fn main() -> Result<()> {
                 }
                 None => score::read_marks(&folder)?,
             };
-            let map = link::link(&world::load(&[folder], &only)?)?;
+            let map = link::link(&world::load(&[folder], &only)?, &Answers::default())?;
             score::score(&map, &answers).print(show);
         }
     }

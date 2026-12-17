@@ -1,0 +1,888 @@
+//! Finds the route that answers each web call.
+//!
+//! The HTTP method and the full path must fit a route, and something must show that the address is
+//! that service: the path starts with its name, the setting is named after it, a gateway's list
+//! says so, or the user said so. The path alone is not enough, because an outside company can use
+//! the same one. When the address is the only thing missing, it becomes a question for the user.
+
+use crate::ask::{Answer, Answers};
+use crate::facts::Line;
+use crate::map::{AddressUse, Link, LinkKind, MapFile, Question, Unresolved};
+use crate::names::{Names, Step, SymId};
+use crate::text::{Piece, Site, Text, Unknown, words};
+use crate::world::{FileId, RepoId};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+// ---------- what the linker collects ----------
+
+/// One web call, as far as the code around it says
+#[derive(Debug, Clone, PartialEq)]
+pub struct Send {
+    pub method: Text,
+    /// The address the client was made with
+    pub base: Text,
+    pub url: Text,
+    pub likely: bool,
+    pub why: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub from: SymId,
+    pub file: FileId,
+    pub line: Line,
+    pub send: Send,
+}
+
+#[derive(Debug)]
+pub struct RouteAt {
+    /// Empty when they are not known
+    pub methods: Vec<String>,
+    pub paths: Vec<Text>,
+    pub handler: SymId,
+    pub file: FileId,
+    pub line: Line,
+}
+
+#[derive(Debug)]
+pub struct Mount {
+    pub child: Site,
+    pub prefixes: Vec<Text>,
+    pub file: FileId,
+    pub line: Line,
+}
+
+#[derive(Debug)]
+pub enum Entry {
+    Route(RouteAt),
+    Mount(Mount),
+}
+
+#[derive(Debug, Default)]
+pub struct Traffic {
+    pub asks: Vec<Ask>,
+    /// Calls that wait for the callers of these functions
+    pub waiting: Vec<(Vec<SymId>, Ask)>,
+    pub reached: HashSet<SymId>,
+    /// What callers give to a parameter. For a constructor, also the class that is made.
+    pub given: HashMap<(SymId, Option<SymId>, String), Vec<Text>>,
+    /// Whether it is an app, and its own prefixes
+    pub routers: HashMap<Site, (bool, Vec<Text>)>,
+    /// In the order of the code, because the first route that fits gets the call
+    pub entries: Vec<(Site, Entry)>,
+}
+
+impl Send {
+    /// The whole address, as the client puts it together
+    fn whole(&self) -> Text {
+        let absolute = match self.url.0.first() {
+            Some(Piece::Known(t)) => t.contains("://"),
+            Some(Piece::App(_)) => true,
+            Some(Piece::Unknown(u)) => self.base.0.is_empty() || is_address(&u.name),
+            Some(Piece::Param { name, object, .. }) => self.base.0.is_empty() || object.is_some() && is_address(name),
+            None => false,
+        };
+        if absolute || self.base.0.is_empty() {
+            return self.url.clone();
+        }
+        let starts = matches!(self.url.0.first(), None | Some(Piece::Param { .. }));
+        let slashed = matches!(self.url.0.first(), Some(Piece::Known(t)) if t.starts_with('/'));
+        let base = self.base.clone().trim("/", false, true);
+        if starts || slashed { base.then(&self.url) } else { base.then(&Text::known("/")).then(&self.url) }
+    }
+
+    /// The functions whose callers decide where this goes. A parameter that fills one part of the
+    /// path does not matter: `/ships/{ship_id}` is the same route for every ship.
+    pub fn waits_for(&self) -> Vec<SymId> {
+        let whole = self.whole();
+        let in_path = whole.0.iter().enumerate().filter(|(i, _)| !whole.is_path_part(*i)).map(|(_, p)| p);
+        let mut out = Vec::new();
+        for piece in in_path.chain(&self.method.0) {
+            if let Piece::Param { function, object: None, .. } = piece
+                && !out.contains(function)
+            {
+                out.push(*function);
+            }
+        }
+        out
+    }
+}
+
+/// The name of a value that holds an address, not a path
+fn is_address(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["url", "uri", "host", "address", "endpoint", "base", "server"].iter().any(|w| name.contains(w))
+}
+
+// ---------- addresses ----------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Known(String),
+    /// One part of the path that can be anything
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Path {
+    Parts(Vec<Part>),
+    /// The whole address is one setting
+    None,
+    Unclear,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Address {
+    App(Site),
+    /// Somebody else's
+    Outside,
+    Unknown(Option<Unknown>),
+}
+
+fn parts(path: &str) -> Vec<Part> {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let part = |p: &str| if p.contains('\0') { Part::Any } else { Part::Known(p.to_string()) };
+    path.split('/').filter(|p| !p.is_empty()).map(part).collect()
+}
+
+fn show(parts: &[Part]) -> String {
+    parts.iter().map(|p| if let Part::Known(t) = p { format!("/{t}") } else { "/{}".into() }).collect()
+}
+
+/// The host, and everything after it
+fn split_host(address: &str) -> (&str, &str) {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.find('/').map_or((rest, ""), |i| rest.split_at(i))
+}
+
+/// A name that everybody can reach, such as `api.example.com`, is not inside a cluster or a laptop.
+fn is_public(host: &str) -> bool {
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h).split(':').next().unwrap_or("");
+    let inside = [".internal", ".local", ".localhost", ".svc", ".lan", ".test"];
+    host.contains('.') && !inside.iter().any(|end| host.ends_with(end)) && !host.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn read_address(text: &Text) -> (Address, Path) {
+    let mut pieces = text.0.iter().peekable();
+    let mut rest = String::new();
+    let mut address = Address::Unknown(None);
+    if let Some(Piece::Known(t)) = pieces.peek()
+        && let Some((_, after)) = t.split_once("://")
+    {
+        pieces.next();
+        if !after.is_empty() {
+            let (host, path) = split_host(after);
+            let name = Unknown { repo: 0, name: String::new(), default: Some(host.to_string()) };
+            address = if is_public(host) { Address::Outside } else { Address::Unknown(Some(name)) };
+            rest.push_str(path);
+        }
+    }
+    if rest.is_empty() && address == Address::Unknown(None) {
+        match pieces.peek() {
+            Some(Piece::App(site)) => {
+                address = Address::App(*site);
+                pieces.next();
+            }
+            Some(Piece::Unknown(u)) => {
+                address = Address::Unknown(Some(u.clone()));
+                pieces.next();
+            }
+            _ => {}
+        }
+    }
+    let mut first = true;
+    for piece in pieces {
+        match piece {
+            Piece::Known(t) => rest.push_str(t),
+            // What comes right after the address can hold any number of parts.
+            _ if first && rest.is_empty() => return (address, Path::Unclear),
+            _ => rest.push('\0'),
+        }
+        first = false;
+    }
+    let path = if rest.is_empty() { Path::None } else { Path::Parts(parts(&rest)) };
+    (address, path)
+}
+
+// ---------- routes ----------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Seg {
+    Known(String),
+    Param,
+    /// `{name:path}`: everything that is left
+    Rest,
+}
+
+#[derive(Debug, Clone)]
+struct Route {
+    methods: Vec<String>,
+    path: Vec<Seg>,
+    handler: SymId,
+    why: Vec<Step>,
+}
+
+struct App {
+    site: Site,
+    repo: RepoId,
+    is_test: bool,
+    routes: Vec<Route>,
+}
+
+#[derive(PartialEq)]
+enum Fit {
+    No,
+    /// Only if an unknown part of the path is this very word
+    Maybe,
+    Yes,
+}
+
+impl Route {
+    fn fit(&self, path: &[Part]) -> Fit {
+        let mut fit = Fit::Yes;
+        for (i, seg) in self.path.iter().enumerate() {
+            match (seg, path.get(i)) {
+                (Seg::Rest, _) => return fit,
+                (_, None) => return Fit::No,
+                (Seg::Param, _) => {}
+                (Seg::Known(a), Some(Part::Known(b))) if a == b => {}
+                (Seg::Known(_), Some(Part::Any)) => fit = Fit::Maybe,
+                _ => return Fit::No,
+            }
+        }
+        if path.len() == self.path.len() { fit } else { Fit::No }
+    }
+
+    fn takes(&self, method: Option<&str>) -> bool {
+        method.is_none_or(|m| self.methods.is_empty() || self.methods.iter().any(|x| x == m))
+    }
+
+    /// A route that takes every address only sends calls on.
+    fn is_forward(&self) -> bool {
+        self.path.last() == Some(&Seg::Rest) && self.path.iter().rev().nth(1) == Some(&Seg::Param)
+    }
+
+    /// The known parts before the first one that can be anything
+    fn start(&self) -> Vec<&str> {
+        self.path.iter().map_while(|s| if let Seg::Known(t) = s { Some(t.as_str()) } else { None }).collect()
+    }
+}
+
+fn segs(path: &str) -> Vec<Seg> {
+    let seg = |p: &str| match p {
+        _ if !p.contains('{') => Seg::Known(p.to_string()),
+        _ if p.contains(":path}") => Seg::Rest,
+        _ => Seg::Param,
+    };
+    path.split('/').filter(|p| !p.is_empty()).map(seg).collect()
+}
+
+/// All routes below a router, in the order in which they are tried
+fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>) -> Vec<Route> {
+    let mut out = Vec::new();
+    if seen.contains(&site) {
+        return out;
+    }
+    seen.push(site);
+    let no_prefix = vec![Text::default()];
+    let own = traffic.routers.get(&site).map_or(&no_prefix, |(_, prefixes)| prefixes);
+    for own in own.iter().filter_map(Text::as_known) {
+        let start = format!("{start}{own}");
+        for (_, entry) in traffic.entries.iter().filter(|(s, _)| *s == site) {
+            match entry {
+                Entry::Route(r) => {
+                    for path in r.paths.iter().filter_map(Text::as_known) {
+                        let mut why = why.to_vec();
+                        why.push(Step { file: r.file, line: r.line, what: "route set here" });
+                        let path = segs(&format!("{start}{path}"));
+                        out.push(Route { methods: r.methods.clone(), path, handler: r.handler, why });
+                    }
+                }
+                Entry::Mount(m) => {
+                    for prefix in m.prefixes.iter().filter_map(Text::as_known) {
+                        let mut why = why.to_vec();
+                        why.push(Step { file: m.file, line: m.line, what: "router added here" });
+                        out.extend(routes(traffic, m.child, &format!("{start}{prefix}"), &why, seen));
+                    }
+                }
+            }
+        }
+    }
+    seen.pop();
+    out
+}
+
+// ---------- matching ----------
+
+/// One service in a gateway's list
+struct Behind {
+    name: String,
+    address: String,
+    step: Step,
+}
+
+struct Gateway {
+    app: usize,
+    list: Vec<Behind>,
+}
+
+struct Target {
+    app: usize,
+    handler: SymId,
+    why: Vec<Step>,
+    /// What shows that the address is this service
+    shown: Option<&'static str>,
+}
+
+/// What is known about the address of one call
+#[derive(Default)]
+struct About {
+    /// Small words of the names that the address has
+    words: Vec<String>,
+    /// Only this repository, because the user said so
+    only: Option<RepoId>,
+}
+
+enum Outcome {
+    Found(Vec<Target>),
+    /// Why not, and answers that the user could give
+    Not(String, Vec<String>),
+}
+
+struct Matcher<'a> {
+    n: &'a Names<'a>,
+    traffic: &'a Traffic,
+    apps: Vec<App>,
+    gateways: Vec<Gateway>,
+    /// Words that only a few repositories have in their name
+    repo_words: Vec<Vec<String>>,
+}
+
+const MOST_CHOICES: usize = 5;
+const NAMED: &str = "the address is named after this service";
+
+/// The links, the calls that stay unclear, and files that are not Python but are part of a proof
+#[derive(Default)]
+pub struct Followed {
+    pub links: Vec<Link>,
+    pub unresolved: Vec<Unresolved>,
+    pub questions: Vec<Question>,
+    pub files: Vec<MapFile>,
+}
+
+pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers) -> Followed {
+    let mut out = Followed::default();
+    let matcher = Matcher::new(n, traffic, &mut out.files);
+    let mut questions: BTreeMap<(RepoId, String), Question> = BTreeMap::new();
+    let nobody_calls = |(waits, _): &&(Vec<SymId>, Ask)| !waits.iter().any(|f| traffic.reached.contains(f));
+    let alone = traffic.waiting.iter().filter(nobody_calls).map(|(_, ask)| ask);
+    for ask in traffic.asks.iter().chain(alone) {
+        matcher.follow(ask, answers, &mut out, &mut questions);
+    }
+    let mut seen = HashSet::new();
+    out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
+    // One address of several can be unclear while another one is found.
+    out.unresolved.retain(|u| !out.links.iter().any(|l| (l.from, l.line) == (u.from, u.line)));
+    let mut seen = HashSet::new();
+    out.unresolved.retain(|u| seen.insert(u.clone()));
+    // A name such as `url` says nothing when the same call has a better one.
+    let is_plain = |q: &Question| !q.name.trim_matches('_').contains('_') && words(&q.name).is_empty();
+    let named: HashSet<(SymId, Line)> =
+        questions.values().filter(|q| !is_plain(q)).flat_map(|q| &q.uses).map(|u| (u.from, u.line)).collect();
+    questions.retain(|_, q| !is_plain(q) || q.uses.iter().any(|u| !named.contains(&(u.from, u.line))));
+    out.questions = questions.into_values().collect();
+    out.questions.sort_by_key(|q| (q.choices.is_empty(), std::cmp::Reverse(q.uses.len())));
+    out
+}
+
+impl<'a> Matcher<'a> {
+    fn new(n: &'a Names<'a>, traffic: &'a Traffic, files: &mut Vec<MapFile>) -> Self {
+        let world = n.world;
+        let mut sites: Vec<Site> = traffic.routers.iter().filter(|(_, (is_app, _))| *is_app).map(|(s, _)| *s).collect();
+        sites.sort();
+        let apps: Vec<App> = sites
+            .into_iter()
+            .map(|site| {
+                let file = &world.files[site.0];
+                let routes = routes(traffic, site, "", &[], &mut Vec::new());
+                App { site, repo: file.repo, is_test: file.is_test, routes }
+            })
+            .collect();
+        let mut repo_words: Vec<Vec<String>> = world.repos.iter().map(|r| words(&r.name)).collect();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for word in repo_words.iter().flatten() {
+            *counts.entry(word.clone()).or_default() += 1;
+        }
+        let most = (world.repos.len() / 4).max(1);
+        repo_words.iter_mut().for_each(|all| all.retain(|w| counts[w] <= most));
+        let mut gateways = Vec::new();
+        for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && a.routes.iter().any(Route::is_forward)) {
+            let mut list = Vec::new();
+            for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
+                let file = world.files.len() + files.len();
+                files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false });
+                list.extend(yaml.entries.iter().map(|e| Behind {
+                    name: e.name.clone(),
+                    address: plain_address(&e.address),
+                    step: Step { file, line: e.line, what: "the gateway's list sends it here" },
+                }));
+            }
+            gateways.push(Gateway { app: i, list });
+        }
+        Matcher { n, traffic, apps, gateways, repo_words }
+    }
+
+    fn forwards(&self, function: SymId) -> bool {
+        self.gateways.iter().any(|g| self.apps[g.app].routes.iter().any(|r| r.handler == function && r.is_forward()))
+    }
+
+    fn is_test(&self, file: FileId) -> bool {
+        self.n.world.files[file].is_test
+    }
+
+    /// Replaces what a constructor got with what its callers give.
+    fn filled(&self, text: &Text, names: &mut Vec<String>, depth: usize) -> Vec<Text> {
+        text.fill(|piece| {
+            let Piece::Param { function, object, name } = piece else { return None };
+            if let Some(class) = object {
+                names.push(self.n.symbols[*class].name().to_string());
+            }
+            let known = self.traffic.given.get(&(*function, *object, name.clone())).filter(|_| depth < 6);
+            let mut out: Vec<Text> = Vec::new();
+            for text in known.into_iter().flatten() {
+                out.extend(self.filled(text, names, depth + 1));
+            }
+            if out.is_empty() {
+                // Only a constructor's parameter is something a user can know about.
+                let symbol = object.unwrap_or(*function);
+                let name = object.map(|_| format!("{}.{name}", self.n.symbols[symbol].name())).unwrap_or_default();
+                out.push(Text::unknown(self.n.world.files[self.n.symbols[symbol].file].repo, &name));
+            }
+            Some(out)
+        })
+    }
+
+    fn follow(
+        &self,
+        ask: &Ask,
+        answers: &Answers,
+        out: &mut Followed,
+        questions: &mut BTreeMap<(RepoId, String), Question>,
+    ) {
+        let mut names = Vec::new();
+        let send = &ask.send;
+        let methods: Vec<Option<String>> =
+            self.filled(&send.method, &mut Vec::new(), 0).iter().map(|m| m.as_known().map(|m| m.to_uppercase())).collect();
+        let mut wholes: Vec<Text> = Vec::new();
+        for base in self.filled(&send.base, &mut names, 0) {
+            for url in self.filled(&send.url, &mut names, 0) {
+                let whole = Send { base: base.clone(), url, ..send.clone() }.whole();
+                if !wholes.contains(&whole) {
+                    wholes.push(whole);
+                }
+            }
+        }
+        for whole in &wholes {
+            let (address, path) = read_address(whole);
+            for method in &methods {
+                let method = method.as_deref();
+                let known = if let Path::Parts(p) = &path { show(p) } else { String::new() };
+                let call = format!("{} {known}", method.unwrap_or("?")).trim().to_string();
+                let outcome = self.place(ask, &address, &path, method, &names, answers);
+                match outcome {
+                    None => {}
+                    Some(Outcome::Found(targets)) => {
+                        for t in targets.into_iter().filter(|t| t.handler != ask.from) {
+                            let from_app = matches!(address, Address::App(_));
+                            let mut proof = vec![Step { file: ask.file, line: ask.line, what: "used here" }];
+                            for step in send.why.iter().chain(&t.why) {
+                                if !proof.iter().any(|p| (p.file, p.line) == (step.file, step.line)) {
+                                    proof.push(step.clone());
+                                }
+                            }
+                            proof.extend(t.shown.map(|what| Step { file: ask.file, line: ask.line, what }));
+                            let likely = !from_app || send.likely;
+                            let kind = LinkKind::Web;
+                            out.links.push(Link { from: ask.from, to: t.handler, kind, line: ask.line, likely, proof });
+                        }
+                    }
+                    Some(Outcome::Not(why, choices)) => {
+                        let name = if call.is_empty() { "?".into() } else { call.clone() };
+                        let why = format!("web call: {why}");
+                        out.unresolved.push(Unresolved { from: ask.from, line: ask.line, name, why });
+                        self.question(ask, &address, &path, &call, choices, questions);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks only about an address with a name, and only when the path does not say whose it is.
+    fn question(
+        &self,
+        ask: &Ask,
+        address: &Address,
+        path: &Path,
+        call: &str,
+        choices: Vec<String>,
+        questions: &mut BTreeMap<(RepoId, String), Question>,
+    ) {
+        let Address::Unknown(Some(u)) = address else { return };
+        if u.name.is_empty() || *path == Path::Unclear {
+            return;
+        }
+        if let Path::Parts(p) = path
+            && choices.is_empty()
+            && let Some(Part::Known(first)) = p.first()
+            && self.names_a_service(first)
+        {
+            return;
+        }
+        let new = || Question { repo: u.repo, name: u.name.clone(), uses: Vec::new(), choices: Vec::new() };
+        let question = questions.entry((u.repo, u.name.clone())).or_insert_with(new);
+        let used = AddressUse { from: ask.from, line: ask.line, call: call.to_string() };
+        if !question.uses.contains(&used) {
+            question.uses.push(used);
+        }
+        for choice in choices {
+            if question.choices.len() < MOST_CHOICES && !question.choices.contains(&choice) {
+                question.choices.push(choice);
+            }
+        }
+    }
+
+    /// `None`: the call goes to somebody else, so there is nothing to say.
+    fn place(
+        &self,
+        ask: &Ask,
+        address: &Address,
+        path: &Path,
+        method: Option<&str>,
+        names: &[String],
+        answers: &Answers,
+    ) -> Option<Outcome> {
+        let unknown = match address {
+            Address::App(site) => {
+                let Path::Parts(parts) = path else { return None };
+                let app = self.apps.iter().position(|a| a.site == *site)?;
+                return Some(self.in_app(app, parts, method, Vec::new()));
+            }
+            // A test calls made-up addresses, unless it runs the app itself.
+            _ if self.is_test(ask.file) => return None,
+            // This is how a gateway sends calls on. Each caller has its own link.
+            _ if self.forwards(ask.from) => return None,
+            Address::Outside => return None,
+            Address::Unknown(u) => u.as_ref(),
+        };
+        let mut about = About::default();
+        let mut start = Vec::new();
+        for name in names.iter().map(String::as_str).chain(unknown.map(|u| u.name.as_str())) {
+            about.words.extend(words(name));
+        }
+        if let Some(u) = unknown {
+            let repo = &self.n.world.repos[u.repo].name;
+            match answers.get(repo, &u.name) {
+                Some(Answer::Outside) => return None,
+                Some(Answer::Goes { repo, path }) => {
+                    about.only = self.n.world.repos.iter().position(|r| r.name == *repo);
+                    start = parts(path);
+                }
+                None => {
+                    if let Some(default) = &u.default {
+                        let (host, path) = split_host(default);
+                        if is_public(host) {
+                            return None;
+                        }
+                        about.words.extend(words(host));
+                        start = parts(path);
+                    }
+                }
+            }
+        }
+        let parts = match path {
+            Path::Unclear => return Some(Outcome::Not("the path is not known".into(), Vec::new())),
+            Path::None if start.is_empty() => {
+                let choices = self.whole_choices(&about, method);
+                return Some(Outcome::Not("the whole address is a setting".into(), choices));
+            }
+            Path::None => start,
+            Path::Parts(p) => start.into_iter().chain(p.iter().cloned()).collect(),
+        };
+        Some(self.in_services(&about, &parts, method))
+    }
+
+    fn in_services(&self, about: &About, parts: &[Part], method: Option<&str>) -> Outcome {
+        let is_named = |repo: RepoId| self.repo_words[repo].iter().any(|w| about.words.contains(w));
+        let is_gateway = |g: &&Gateway| match about.only {
+            Some(repo) => self.apps[g.app].repo == repo,
+            None => is_named(self.apps[g.app].repo),
+        };
+        // The address is a gateway's: what counts is where it sends the call.
+        let named: Vec<&Gateway> = self.gateways.iter().filter(is_gateway).collect();
+        let mut last = None;
+        for gateway in &named {
+            match self.through(gateway, parts, method) {
+                Outcome::Not(why, _) => last = Some(why),
+                found => return found,
+            }
+        }
+        if let Some(why) = last {
+            return Outcome::Not(why, Vec::new());
+        }
+        let direct = self.direct(about, parts, method);
+        if about.only.is_some() || matches!(direct, Outcome::Found(_)) {
+            return direct;
+        }
+        for gateway in &self.gateways {
+            if let found @ Outcome::Found(_) = self.through(gateway, parts, method) {
+                return found;
+            }
+        }
+        direct
+    }
+
+    /// The service whose own route fits, with something that shows it is that service
+    fn direct(&self, about: &About, parts: &[Part], method: Option<&str>) -> Outcome {
+        let (mut proven, mut only_path, mut other_method, mut maybe) = (Vec::new(), Vec::new(), false, false);
+        for (i, app) in self.apps.iter().enumerate().filter(|(_, a)| !a.is_test) {
+            if about.only.is_some_and(|repo| repo != app.repo) {
+                continue;
+            }
+            match self.in_app(i, parts, method, Vec::new()) {
+                Outcome::Found(found) => {
+                    for target in found.into_iter().filter(|t| !self.sends_on(t)) {
+                        let shown = self.shows(about, i, parts);
+                        let target = Target { shown, ..target };
+                        if shown.is_some() { proven.push(target) } else { only_path.push(target) }
+                    }
+                }
+                Outcome::Not(why, _) => {
+                    other_method |= why.contains("method");
+                    maybe |= why.contains("part");
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        proven.retain(|t| seen.insert(t.handler));
+        match proven.len() {
+            1 => return Outcome::Found(proven),
+            0 => {}
+            many => return Outcome::Not(format!("{many} routes fit"), Vec::new()),
+        }
+        let choices = self.choices(about, parts, method, &only_path);
+        let why = match () {
+            _ if !only_path.is_empty() => "a route fits, but nothing shows that the address is that service",
+            _ if other_method => "a route has this path, but not this HTTP method",
+            _ if maybe => "one part of the path is not known",
+            _ => "no route has this path",
+        };
+        Outcome::Not(why.into(), choices)
+    }
+
+    /// The first route of an app that fits
+    fn in_app(&self, app: usize, parts: &[Part], method: Option<&str>, why: Vec<Step>) -> Outcome {
+        let (mut other_method, mut maybe) = (false, false);
+        for route in &self.apps[app].routes {
+            match route.fit(parts) {
+                Fit::No => {}
+                Fit::Maybe => maybe = true,
+                Fit::Yes if !route.takes(method) => other_method = true,
+                Fit::Yes => {
+                    let why = why.into_iter().chain(route.why.iter().cloned()).collect();
+                    return Outcome::Found(vec![Target { app, handler: route.handler, why, shown: None }]);
+                }
+            }
+        }
+        let why = match () {
+            _ if other_method => "a route has this path, but not this HTTP method",
+            _ if maybe => "one part of the path is not known",
+            _ => "no route has this path",
+        };
+        Outcome::Not(why.into(), Vec::new())
+    }
+
+    /// A route that takes everything is never where a call ends.
+    fn sends_on(&self, target: &Target) -> bool {
+        let mut routes = self.apps[target.app].routes.iter().filter(|r| r.handler == target.handler);
+        routes.any(|r| r.is_forward() || r.path.first() == Some(&Seg::Rest))
+    }
+
+    /// Something other than the path shows that this is the service.
+    fn shows(&self, about: &About, app: usize, parts: &[Part]) -> Option<&'static str> {
+        if about.only.is_some() {
+            return Some("you said that the address is this service");
+        }
+        let repo = &self.repo_words[self.apps[app].repo];
+        let Part::Known(first) = parts.first()? else { return None };
+        let first_words = words(first);
+        let in_list = self.gateways.iter().flat_map(|g| &g.list).any(|b| {
+            let start = crate::web::parts(split_host(&b.address).1);
+            !start.is_empty() && parts.starts_with(&start)
+        });
+        match () {
+            _ if first_words.iter().any(|w| repo.contains(w)) => Some("the path starts with the name of this service"),
+            _ if about.words.iter().any(|w| repo.contains(w)) => Some(NAMED),
+            _ if in_list => Some("a gateway's list has a service at the start of this path"),
+            _ => None,
+        }
+    }
+
+    /// Follows a gateway's list to the service behind it.
+    fn through(&self, gateway: &Gateway, parts: &[Part], method: Option<&str>) -> Outcome {
+        let mut not = Outcome::Not("no route has this path".into(), Vec::new());
+        for route in &self.apps[gateway.app].routes {
+            if route.fit(parts) != Fit::Yes || !route.takes(method) {
+                continue;
+            }
+            if !route.is_forward() {
+                let target = Target { app: gateway.app, handler: route.handler, why: route.why.clone(), shown: Some(NAMED) };
+                return Outcome::Found(vec![target]);
+            }
+            let at = route.path.len() - 2;
+            let Part::Known(name) = &parts[at] else {
+                return Outcome::Not("one part of the path is not known".into(), Vec::new());
+            };
+            let mut found: Vec<Target> = Vec::new();
+            let behind: Vec<&Behind> = gateway.list.iter().filter(|b| b.name == *name).collect();
+            if behind.is_empty() {
+                return Outcome::Not(format!("the gateway's list has no `{name}`"), Vec::new());
+            }
+            for b in behind {
+                let (host, path) = split_host(&b.address);
+                let mut next = crate::web::parts(path);
+                next.extend_from_slice(&parts[at + 1..]);
+                let about = About { words: words(name).into_iter().chain(words(host)).collect(), only: None };
+                match self.direct(&about, &next, method) {
+                    Outcome::Found(all) => {
+                        for mut t in all {
+                            t.why.splice(0..0, route.why.iter().cloned().chain([b.step.clone()]));
+                            if !found.iter().any(|f| f.handler == t.handler) {
+                                found.push(t);
+                            }
+                        }
+                    }
+                    other => not = other,
+                }
+            }
+            return match found.len() {
+                0 => not,
+                1 => Outcome::Found(found),
+                many => Outcome::Not(format!("{many} routes fit"), Vec::new()),
+            };
+        }
+        not
+    }
+
+    // ---------- answers to offer ----------
+
+    /// This first part of a path belongs to a service that was read, or to a gateway's list.
+    fn names_a_service(&self, first: &str) -> bool {
+        let behind = self.gateways.iter().flat_map(|g| &g.list).any(|b| b.name == first);
+        let words = words(first);
+        behind
+            || self.apps.iter().filter(|a| !a.is_test).any(|a| {
+                a.routes.iter().any(|r| r.path.first() == Some(&Seg::Known(first.to_string())))
+                    && words.iter().any(|w| self.repo_words[a.repo].contains(w))
+            })
+    }
+
+    fn choice(&self, repo: RepoId, path: &[&str]) -> String {
+        let path: String = path.iter().map(|p| format!("/{p}")).collect();
+        format!("{}{path}", self.n.world.repos[repo].name)
+    }
+
+    /// Services that this call fits when the address already holds the start of the path
+    fn choices(&self, about: &About, parts: &[Part], method: Option<&str>, fits: &[Target]) -> Vec<String> {
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for t in fits {
+            let repo = self.apps[t.app].repo;
+            found.push((self.shared(about, repo, &[]) + 1, self.choice(repo, &[])));
+        }
+        for app in self.apps.iter().filter(|a| !a.is_test) {
+            for route in app.routes.iter().filter(|r| r.takes(method) && !r.is_forward()) {
+                let start = route.start();
+                let Some(ahead) = route.path.len().checked_sub(parts.len()).filter(|a| *a > 0 && *a <= start.len()) else {
+                    continue;
+                };
+                let tail = Route { path: route.path[ahead..].to_vec(), ..route.clone() };
+                let begins = matches!((tail.path.first(), parts.first()), (Some(Seg::Known(a)), Some(Part::Known(b))) if a == b);
+                if begins && tail.fit(parts) == Fit::Yes {
+                    let ahead = &start[..ahead];
+                    found.push((self.shared(about, app.repo, ahead), self.choice(app.repo, ahead)));
+                }
+            }
+        }
+        best(found)
+    }
+
+    /// Routes that share a word with a setting that holds a whole address
+    fn whole_choices(&self, about: &About, method: Option<&str>) -> Vec<String> {
+        let mut found = Vec::new();
+        for app in self.apps.iter().filter(|a| !a.is_test) {
+            for route in app.routes.iter().filter(|r| r.takes(method) && r.start().len() == r.path.len()) {
+                let score = self.shared(about, app.repo, &route.start());
+                if score > 0 {
+                    found.push((score, self.choice(app.repo, &route.start())));
+                }
+            }
+        }
+        best(found)
+    }
+
+    fn shared(&self, about: &About, repo: RepoId, path: &[&str]) -> usize {
+        let mut known: Vec<String> = self.repo_words[repo].clone();
+        known.extend(path.iter().flat_map(|p| words(p)));
+        about.words.iter().filter(|w| known.contains(w)).count()
+    }
+}
+
+fn best(mut found: Vec<(usize, String)>) -> Vec<String> {
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut out: Vec<String> = Vec::new();
+    for (_, choice) in found {
+        if !out.contains(&choice) && out.len() < MOST_CHOICES {
+            out.push(choice);
+        }
+    }
+    out
+}
+
+/// `${NAME:-http://berths/berths}` holds its own default.
+fn plain_address(address: &str) -> String {
+    match address.strip_prefix("${").and_then(|rest| rest.split_once('}')) {
+        Some((inside, after)) => {
+            let default = inside.split_once(":-").map_or("http://unknown", |(_, default)| default);
+            format!("{default}{after}")
+        }
+        None => address.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known(all: &[&str]) -> Path {
+        Path::Parts(all.iter().map(|p| if *p == "*" { Part::Any } else { Part::Known(p.to_string()) }).collect())
+    }
+
+    #[test]
+    fn addresses() {
+        let setting = Piece::Unknown(Unknown { repo: 0, name: "berths_url".into(), default: None });
+        let text = Text(vec![setting.clone(), Piece::Known("/berth/".into()), setting.clone(), Piece::Known("/x?y=1".into())]);
+        assert_eq!(read_address(&text).1, known(&["berth", "*", "x"]));
+        assert_eq!(read_address(&Text(vec![setting.clone()])).1, Path::None);
+        assert_eq!(read_address(&Text(vec![setting.clone(), setting.clone()])).1, Path::Unclear);
+        assert_eq!(read_address(&Text::known("https://api.example.com/x")).0, Address::Outside);
+        assert!(!is_public("berths:8080") && !is_public("10.0.0.1:80") && !is_public("berths.internal"));
+    }
+
+    #[test]
+    fn routes_fit() {
+        let route = |path: &str| Route { methods: vec!["GET".into()], path: segs(path), handler: 0, why: Vec::new() };
+        let fit = |path: &str, call: &str| route(path).fit(&parts(call));
+        assert!(fit("/a/{b}/c", "/a/7/c") == Fit::Yes && fit("/a/{b}", "/a/7/c") == Fit::No);
+        assert!(fit("/a/free", "/a/\0") == Fit::Maybe && fit("/{x}/{y:path}", "/a/b/c") == Fit::Yes);
+        assert!(route("/{x}/{y:path}").is_forward() && !route("/files/{y:path}").is_forward());
+    }
+}
