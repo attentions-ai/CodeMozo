@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 const TABLES: &str = "
 CREATE TABLE repository (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -50,6 +50,10 @@ CREATE TABLE unresolved (
     name TEXT NOT NULL,
     reason TEXT NOT NULL
 );
+CREATE TABLE unresolved_target (
+    unresolved INTEGER NOT NULL REFERENCES unresolved,
+    symbol INTEGER NOT NULL REFERENCES symbol
+);
 CREATE TABLE question (id INTEGER PRIMARY KEY, repository INTEGER NOT NULL REFERENCES repository, name TEXT NOT NULL);
 CREATE TABLE question_use (
     question INTEGER NOT NULL REFERENCES question,
@@ -68,6 +72,7 @@ CREATE INDEX link_from ON link (from_symbol);
 CREATE INDEX link_to ON link (to_symbol);
 CREATE INDEX unresolved_name ON unresolved (name);
 CREATE INDEX unresolved_from ON unresolved (from_symbol);
+CREATE INDEX unresolved_target_symbol ON unresolved_target (symbol);
 ";
 
 /// Writes the whole map. An old file is replaced only when the new one is complete.
@@ -106,8 +111,12 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
             }
         }
         let mut add = tx.prepare("INSERT INTO unresolved VALUES (?, ?, ?, ?, ?)")?;
+        let mut add_maybe = tx.prepare("INSERT INTO unresolved_target VALUES (?, ?)")?;
         for (id, u) in map.unresolved.iter().enumerate() {
             add.execute(params![id as i64, u.from as i64, u.line, u.name, u.why])?;
+            for symbol in &u.maybe {
+                add_maybe.execute(params![id as i64, *symbol as i64])?;
+            }
         }
         let mut add = tx.prepare("INSERT INTO question VALUES (?, ?, ?)")?;
         let mut add_use = tx.prepare("INSERT INTO question_use VALUES (?, ?, ?, ?)")?;

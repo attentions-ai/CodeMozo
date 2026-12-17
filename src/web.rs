@@ -288,11 +288,15 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
     let own = traffic.routers.get(&site).map_or(&no_prefix, |(_, prefixes)| prefixes);
     for own in own.iter().filter_map(Text::as_known) {
         let start = format!("{start}{own}");
+        let mut why = why.to_vec();
+        if !own.is_empty() {
+            why.push(Step { file: site.0, line: site.1, what: "router made here" });
+        }
         for (_, entry) in traffic.entries.iter().filter(|(s, _)| *s == site) {
             match entry {
                 Entry::Route(r) => {
                     for path in r.paths.iter().filter_map(Text::as_known) {
-                        let mut why = why.to_vec();
+                        let mut why = why.clone();
                         why.push(Step { file: r.file, line: r.line, what: "route set here" });
                         let path = segs(&format!("{start}{path}"));
                         out.push(Route { methods: r.methods.clone(), path, handler: r.handler, why });
@@ -300,7 +304,7 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
                 }
                 Entry::Mount(m) => {
                     for prefix in m.prefixes.iter().filter_map(Text::as_known) {
-                        let mut why = why.to_vec();
+                        let mut why = why.clone();
                         why.push(Step { file: m.file, line: m.line, what: "router added here" });
                         out.extend(routes(traffic, m.child, &format!("{start}{prefix}"), &why, seen));
                     }
@@ -346,7 +350,16 @@ struct About {
 enum Outcome {
     Found(Vec<Target>),
     /// Why not, and answers that the user could give
-    Not(String, Vec<String>),
+    Not(String, Vec<Choice>),
+}
+
+#[derive(Debug, Clone)]
+struct Choice {
+    score: usize,
+    /// `repository/path`, as the user would write it
+    answer: String,
+    /// The function that the call reaches if this is the answer
+    handler: SymId,
 }
 
 struct Matcher<'a> {
@@ -509,7 +522,10 @@ impl<'a> Matcher<'a> {
                     Some(Outcome::Not(why, choices)) => {
                         let name = if call.is_empty() { "?".into() } else { call.clone() };
                         let why = format!("web call: {why}");
-                        out.unresolved.push(Unresolved { from: ask.from, line: ask.line, name, why });
+                        let mut maybe: Vec<SymId> = choices.iter().map(|c| c.handler).collect();
+                        maybe.sort();
+                        maybe.dedup();
+                        out.unresolved.push(Unresolved { from: ask.from, line: ask.line, name, why, maybe });
                         self.question(ask, &address, &path, &call, choices, questions);
                     }
                 }
@@ -524,7 +540,7 @@ impl<'a> Matcher<'a> {
         address: &Address,
         path: &Path,
         call: &str,
-        choices: Vec<String>,
+        choices: Vec<Choice>,
         questions: &mut BTreeMap<(RepoId, String), Question>,
     ) {
         let Address::Unknown(Some(u)) = address else { return };
@@ -545,8 +561,8 @@ impl<'a> Matcher<'a> {
             question.uses.push(used);
         }
         for choice in choices {
-            if question.choices.len() < MOST_CHOICES && !question.choices.contains(&choice) {
-                question.choices.push(choice);
+            if question.choices.len() < MOST_CHOICES && !question.choices.contains(&choice.answer) {
+                question.choices.push(choice.answer);
             }
         }
     }
@@ -792,11 +808,12 @@ impl<'a> Matcher<'a> {
     }
 
     /// Services that this call fits when the address already holds the start of the path
-    fn choices(&self, about: &About, parts: &[Part], method: Option<&str>, fits: &[Target]) -> Vec<String> {
-        let mut found: Vec<(usize, String)> = Vec::new();
+    fn choices(&self, about: &About, parts: &[Part], method: Option<&str>, fits: &[Target]) -> Vec<Choice> {
+        let mut found: Vec<Choice> = Vec::new();
         for t in fits {
             let repo = self.apps[t.app].repo;
-            found.push((self.shared(about, repo, &[]) + 1, self.choice(repo, &[])));
+            let score = self.shared(about, repo, &[]) + 1;
+            found.push(Choice { score, answer: self.choice(repo, &[]), handler: t.handler });
         }
         for app in self.apps.iter().filter(|a| !a.is_test) {
             for route in app.routes.iter().filter(|r| r.takes(method) && !r.is_forward()) {
@@ -808,7 +825,8 @@ impl<'a> Matcher<'a> {
                 let begins = matches!((tail.path.first(), parts.first()), (Some(Seg::Known(a)), Some(Part::Known(b))) if a == b);
                 if begins && tail.fit(parts) == Fit::Yes {
                     let ahead = &start[..ahead];
-                    found.push((self.shared(about, app.repo, ahead), self.choice(app.repo, ahead)));
+                    let score = self.shared(about, app.repo, ahead);
+                    found.push(Choice { score, answer: self.choice(app.repo, ahead), handler: route.handler });
                 }
             }
         }
@@ -816,13 +834,14 @@ impl<'a> Matcher<'a> {
     }
 
     /// Routes that share a word with a setting that holds a whole address
-    fn whole_choices(&self, about: &About, method: Option<&str>) -> Vec<String> {
+    fn whole_choices(&self, about: &About, method: Option<&str>) -> Vec<Choice> {
         let mut found = Vec::new();
         for app in self.apps.iter().filter(|a| !a.is_test) {
             for route in app.routes.iter().filter(|r| r.takes(method) && r.start().len() == r.path.len()) {
                 let score = self.shared(about, app.repo, &route.start());
                 if score > 0 {
-                    found.push((score, self.choice(app.repo, &route.start())));
+                    let answer = self.choice(app.repo, &route.start());
+                    found.push(Choice { score, answer, handler: route.handler });
                 }
             }
         }
@@ -836,15 +855,16 @@ impl<'a> Matcher<'a> {
     }
 }
 
-fn best(mut found: Vec<(usize, String)>) -> Vec<String> {
-    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut out: Vec<String> = Vec::new();
-    for (_, choice) in found {
-        if !out.contains(&choice) && out.len() < MOST_CHOICES {
-            out.push(choice);
+fn best(mut found: Vec<Choice>) -> Vec<Choice> {
+    found.sort_by(|a, b| b.score.cmp(&a.score).then(a.answer.cmp(&b.answer)));
+    let mut answers: Vec<String> = Vec::new();
+    found.retain(|c| {
+        if !answers.contains(&c.answer) && answers.len() < MOST_CHOICES {
+            answers.push(c.answer.clone());
         }
-    }
-    out
+        answers.contains(&c.answer)
+    });
+    found
 }
 
 /// `${NAME:-http://berths/berths}` holds its own default.

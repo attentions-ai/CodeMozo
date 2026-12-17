@@ -103,4 +103,6 @@ pub struct Unresolved {
     pub line: Line,
     pub name: String,
     pub why: String,
+    /// For a web call: the functions that it may reach
+    pub maybe: Vec<SymId>,
 }

@@ -253,7 +253,7 @@ impl<'a> Linker<'a> {
 
     fn unclear(&mut self, env: &Env<'a>, line: Line, name: &str, why: String) {
         if env.emit && !name.starts_with("__") {
-            self.unresolved.insert(Unresolved { from: env.from, line, name: name.to_string(), why });
+            self.unresolved.insert(Unresolved { from: env.from, line, name: name.to_string(), why, maybe: Vec::new() });
         }
     }
 
