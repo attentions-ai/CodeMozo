@@ -306,7 +306,56 @@ impl<'a> Names<'a> {
                 }
                 _ => {}
             }
+            if self.symbols[inside].kind != Kind::Class {
+                for f in statement_exprs(stmt).into_iter().flat_map(inline_functions) {
+                    self.define_inline(&f.body, file, inside);
+                }
+            }
         }
+    }
+
+    /// Functions and classes defined inside a function written in an expression, as in a test's
+    /// `describe(() => { class Ship {} })`. Only the code around them sees their names, so they
+    /// are not added to any scope.
+    fn define_inline(&mut self, body: &'a [Stmt], file: FileId, inside: SymId) {
+        for stmt in body {
+            match stmt {
+                Stmt::Function(f) => {
+                    let id = self.add_hidden(file, inside, &f.name, Kind::Function, f.line, f.end, Def::Function(f));
+                    self.by_def.insert(address(f), id);
+                    self.define(&f.body, file, id);
+                }
+                Stmt::Class(c) => {
+                    let id = self.add_hidden(file, inside, &c.name, Kind::Class, c.line, c.end, Def::Class(c));
+                    self.by_def.insert(address(c), id);
+                    self.scopes.entry(id).or_default();
+                    self.define(&c.body, file, id);
+                }
+                Stmt::If { body, other, .. } | Stmt::While { body, other, .. } | Stmt::For { body, other, .. } => {
+                    self.define_inline(body, file, inside);
+                    self.define_inline(other, file, inside);
+                }
+                Stmt::With { body, .. } => self.define_inline(body, file, inside),
+                Stmt::Try { body, catches, other, last } => {
+                    for block in [body, other, last].into_iter().chain(catches.iter().map(|c| &c.body)) {
+                        self.define_inline(block, file, inside);
+                    }
+                }
+                Stmt::Match { cases, .. } => cases.iter().for_each(|(_, body)| self.define_inline(body, file, inside)),
+                _ => {}
+            }
+            for f in statement_exprs(stmt).into_iter().flat_map(inline_functions) {
+                self.define_inline(&f.body, file, inside);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_hidden(&mut self, file: FileId, inside: SymId, name: &str, kind: Kind, line: Line, end: Line, def: Def<'a>) -> SymId {
+        let parent = &self.symbols[inside];
+        let qual = if parent.qual.is_empty() { name.to_string() } else { format!("{}.{name}", parent.qual) };
+        self.symbols.push(Symbol { file, qual, kind, line, end, parent: Some(inside), defs: vec![def] });
+        self.symbols.len() - 1
     }
 
     /// The body of a loop. What it sets at its end is there at its start the next time.
@@ -869,6 +918,30 @@ fn matches_pattern<'s>(pattern: &str, spec: &'s str) -> Option<&'s str> {
             let rest = spec.strip_prefix(start)?.strip_suffix(end)?;
             Some(rest)
         }
+    }
+}
+
+/// The expressions of a statement itself, not of the statements inside it
+fn statement_exprs(stmt: &Stmt) -> Vec<&Expr> {
+    match stmt {
+        Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Change(_, e) => vec![e],
+        Stmt::Assign { value: Some(v), .. } => vec![v],
+        Stmt::Raise(all) | Stmt::Delete(all) => all.iter().collect(),
+        Stmt::If { test, .. } | Stmt::While { test, .. } => vec![test],
+        Stmt::For { over, .. } => vec![over],
+        Stmt::With { items, .. } => items.iter().map(|(v, _)| v).collect(),
+        Stmt::Match { subject, .. } => vec![subject],
+        Stmt::Function(f) => f.decorators.iter().chain(f.params.iter().filter_map(|p| p.default.as_ref())).collect(),
+        Stmt::Class(c) => c.decorators.iter().chain(c.bases.iter().map(|b| &b.value)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The functions written inside an expression, not inside those functions
+fn inline_functions(e: &Expr) -> Vec<&Function> {
+    match &e.kind {
+        ExprKind::Func(f) => vec![f],
+        _ => e.parts().into_iter().flat_map(inline_functions).collect(),
     }
 }
 

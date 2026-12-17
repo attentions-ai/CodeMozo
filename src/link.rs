@@ -1339,9 +1339,18 @@ impl<'a> Linker<'a> {
         let yielded = std::mem::take(&mut env.yielded);
         let loading = std::mem::replace(&mut env.loading, false);
         let class_body = env.class_body.take();
+        let waiting = std::mem::take(&mut env.waiting);
         env.layers.push(layer);
         self.hoist(&f.body, env);
         self.block(&f.body, env);
+        // Functions defined inside it, which see its names
+        for (id, inner) in std::mem::replace(&mut env.waiting, waiting) {
+            let mut inside = env.clone();
+            inside.from = id;
+            inside.sends.clear();
+            self.function_body(inner, &mut inside);
+            env.sends.extend(inside.sends);
+        }
         env.layers.pop();
         env.given = given;
         env.yielded = yielded;
