@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript and C# files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C# and Java files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -31,6 +31,9 @@ A few rules:
 - A constructor does not override the one above it, because nobody calls it through the parent.
 - In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
   partial parts is the part in the first file by path.
+- In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
+  constructor of the parent. A record's header is its constructor. A method that takes other
+  parameters than the parent's overloads it and does not override it.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 that says how two database tables belong together), `inherits`, `overrides`, `web`.
