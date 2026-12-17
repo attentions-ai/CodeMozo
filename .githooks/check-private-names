@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stops a commit that contains a private word (a company, a person, a private repository).
+# The word list never goes into this repository. Each line is one case-insensitive
+# extended regular expression. Its path comes from:
+#   git config codezen.privateWords /path/outside/this/repository/words.txt
+# $1 is a file with the text to check.
+words=$(git config --path codezen.privateWords) || {
+    echo "No private word list is set. See CONTRIBUTING.md." >&2
+    exit 1
+}
+case "$words" in "$(git rev-parse --show-toplevel)"/*)
+    echo "The private word list must be outside this repository." >&2; exit 1 ;;
+esac
+[ -s "$words" ] || { echo "The private word list is missing or empty: $words" >&2; exit 1; }
+list=$(mktemp) || exit 1
+trap 'rm -f "$list"' EXIT
+grep -vE '^[[:space:]]*(#|$)' "$words" > "$list"
+[ -s "$list" ] || { echo "The private word list has no words: $words" >&2; exit 1; }
+if grep -nEi -f "$list" "$1" >&2; then
+    echo "Commit stopped: the lines above contain a private word." >&2
+    exit 1
+fi
