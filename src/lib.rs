@@ -9,6 +9,7 @@ pub mod link;
 pub mod lists;
 pub mod map;
 pub mod names;
+pub mod pbl;
 pub mod php;
 pub mod python;
 pub mod score;
