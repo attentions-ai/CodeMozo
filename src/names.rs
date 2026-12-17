@@ -256,6 +256,10 @@ impl<'a> Names<'a> {
                 let mut seen = HashSet::new();
                 let mut todo = vec![start];
                 while let Some(p) = todo.pop() {
+                    // A PowerBuilder library sees the libraries of its targets, and no further.
+                    if p != start && crate::world::pb_library(&format!("{}/", r.build_projects[p].dir)).is_some() {
+                        continue;
+                    }
                     for dir in &r.build_projects[p].refers_to {
                         if let Some(next) = r.build_projects.iter().position(|q| &q.dir == dir)
                             && seen.insert(next)
@@ -341,8 +345,8 @@ impl<'a> Names<'a> {
             let declared = module.spaces.iter().filter(|(n, s, _)| n == name && s == space);
             let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
-            // PHP: a namespace also holds functions, and a Go package its variables too.
-            let go = self.world.files[f].lang == Lang::Go;
+            // PHP: a namespace also holds functions, and a Go package or PowerBuilder its variables too.
+            let go = matches!(self.world.files[f].lang, Lang::Go | Lang::PowerBuilder);
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
                     Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
@@ -373,6 +377,10 @@ impl<'a> Names<'a> {
                 return list.into_iter().map(|c| found(c, likely)).collect();
             }
         }
+        // PowerBuilder: `message` is the application's own, or else PowerBuilder's.
+        if self.world.files[file].lang == Lang::PowerBuilder && self.is_builtin(file, name) {
+            return Vec::new();
+        }
         let asks = &self.world.repos[repo].build_needs;
         let mut out: Vec<Found> = others
             .into_iter()
@@ -394,7 +402,7 @@ impl<'a> Names<'a> {
         // writes names in full, and Go names a package only by importing it.
         let mut around: Vec<&str> = match self.world.files[file].lang {
             Lang::Java | Lang::Php | Lang::Apex => Vec::new(),
-            Lang::Go => return None,
+            Lang::Go | Lang::PowerBuilder => return None,
             _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
         };
         around.push("");
@@ -736,6 +744,7 @@ impl<'a> Names<'a> {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
             Lang::Go => crate::golang::BUILTINS.contains(&name),
+            Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
     }
@@ -822,7 +831,7 @@ impl<'a> Names<'a> {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go => outside,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {

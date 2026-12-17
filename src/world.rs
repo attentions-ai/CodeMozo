@@ -2,7 +2,7 @@
 
 use crate::facts::{ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{csharp, golang, java, php, python, typescript};
+use crate::{csharp, golang, java, pbl, php, powerbuilder, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,8 @@ pub enum Lang {
     /// Salesforce Apex, which the Java reader reads
     Apex,
     Go,
+    /// PowerBuilder's PowerScript, in `.sr?` files and in `.pbl` libraries
+    PowerBuilder,
 }
 
 impl Lang {
@@ -52,13 +54,14 @@ impl Lang {
             "php" => Some(Lang::Php),
             "cls" | "trigger" => Some(Lang::Apex),
             "go" => Some(Lang::Go),
+            _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => None,
         }
     }
 
     /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
     pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go)
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder)
     }
 
     /// Java and Apex, which share a reader and most rules
@@ -208,14 +211,17 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
     let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| is_apex(p))).collect();
     let sources: Vec<String> = apex.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
     let spellings = java::apex_spellings(&sources);
-    for (name, root, paths) in listed {
+    // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
+    let mut powerbuilder: Vec<Vec<(String, String)>> = listed.par_iter().map(|(_, root, paths)| powerbuilder_sources(root, paths)).collect();
+    let pb_spellings = powerbuilder::spellings(powerbuilder.iter().flatten().map(|(_, s)| s.as_str()));
+    for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
         let files: Vec<File> = paths
             .par_iter()
             .filter_map(|p| {
                 let path = relative(&root, p);
-                let lang = Lang::of(&path)?;
+                let lang = Lang::of(&path).filter(|l| *l != Lang::PowerBuilder)?;
                 let built = match lang {
                     Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                     // What the C# compiler writes
@@ -225,6 +231,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Apex => !is_apex(p),
                     // Folders that the Go tool leaves out
                     Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
+                    Lang::PowerBuilder => true,
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -240,10 +247,19 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Java => java::read(source)?,
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
+                    Lang::PowerBuilder => unreachable!("read below"),
                 };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang })
             })
             .collect::<Result<_>>()?;
+        let files: Vec<File> = files
+            .into_iter()
+            .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
+                let kind = path.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
+                let module = powerbuilder::read(&source, &kind, &pb_spellings)?;
+                Ok(File { repo, is_test: is_test(&path), path, module, lang: Lang::PowerBuilder })
+            }).collect::<Result<Vec<_>>>()?)
+            .collect();
         for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml")) {
             let inside = relative(&root, path);
             if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
@@ -258,7 +274,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
         let go = (go_offers, go_needs, go_projects);
-        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go] {
+        let pb = powerbuilder_targets(&root, &paths, &files);
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go, pb] {
             build_offers.extend(offers);
             build_needs.extend(needs);
             build_projects.extend(projects);
@@ -283,6 +300,158 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         golang::name_imports(&mut file.module, &go_names);
     }
     Ok(world)
+}
+
+/// PowerBuilder: the source of each object of a repository, from `.sr?` files and from `.pbl`
+/// libraries. An object of a library is `library.pbl/w_main.srw`. It is left out when the repository
+/// also has it as a file, which is what source control keeps: in the library's own source folder, or
+/// in a folder that belongs to no library.
+fn powerbuilder_sources(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = paths
+        .iter()
+        .filter(|p| Lang::of(&p.to_string_lossy()) == Some(Lang::PowerBuilder))
+        .filter_map(|p| Some((relative(root, p), decode(&std::fs::read(p).ok()?))))
+        .collect();
+    let object = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let exported: BTreeSet<(Option<String>, String)> =
+        out.iter().map(|(path, _)| (pb_library(path).map(|(_, key)| key), object(path))).collect();
+    for library in paths.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pbl"))) {
+        let Ok(data) = std::fs::read(library) else { continue };
+        let inside = relative(root, library);
+        let key = inside.to_lowercase();
+        for entry in pbl::sources(&data) {
+            let kind = entry.name.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
+            let name = entry.name.to_lowercase();
+            let kept = [Some(key.clone()), None].into_iter().any(|at| exported.contains(&(at, name.clone())));
+            if powerbuilder::SCRIPT_KINDS.contains(&kind.as_str()) && !kept {
+                out.push((format!("{inside}/{}", entry.name), entry.source));
+            }
+        }
+    }
+    out
+}
+
+/// PowerBuilder: the library that holds an object, from its path: the folder, and the library's path
+/// in lower case. An object is inside `app.pbl/`, a library file or folder, or inside
+/// `ws_objects/app.pbl.src/`, where source control keeps the objects of `app.pbl`.
+pub fn pb_library(path: &str) -> Option<(String, String)> {
+    let lower = path.to_lowercase();
+    let end = lower.rfind(".pbl.src/").map(|at| at + ".pbl.src".len()).or_else(|| lower.rfind(".pbl/").map(|at| at + ".pbl".len()))?;
+    let dir = path[..end].to_string();
+    let key = lower[..end].trim_end_matches(".src");
+    let key = match key.rsplit_once("ws_objects/") {
+        Some((before, after)) if lower[..end].ends_with(".src") => format!("{before}{after}"),
+        _ => key.to_string(),
+    };
+    Some((dir, key))
+}
+
+/// PowerBuilder: each library is a project, which sees the libraries of the targets that list it.
+/// A target is a `.pbt` file, whose `LibList` names its libraries, or a `.pbproj` file. A library that
+/// a target lists from outside the repository is asked for by its file name, which the repository
+/// that has it offers.
+fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    // The libraries that hold code, by their path in lower case
+    let mut libraries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for file in files.iter().filter(|f| f.lang == Lang::PowerBuilder) {
+        if let Some((dir, key)) = pb_library(&file.path) {
+            libraries.entry(key).or_default().insert(dir);
+        }
+    }
+    let file_name = |key: &str| key.rsplit('/').next().unwrap_or(key).to_string();
+    let offers: BTreeSet<String> = libraries.keys().map(|k| file_name(k)).collect();
+    let mut needs = BTreeSet::new();
+    let mut targets: Vec<Vec<String>> = Vec::new();
+    for path in paths {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext != "pbt" && ext != "pbproj" {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let text = decode(&bytes);
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(d, _)| d);
+        let listed: Vec<String> = match ext.as_str() {
+            "pbt" => text
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("LibList").or_else(|| l.trim().strip_prefix("liblist")))
+                .map(|l| l.trim().trim_end_matches(';').trim().trim_matches('"').split(';').map(str::to_string).collect())
+                .unwrap_or_default(),
+            _ => text.split("<Library ").filter_map(|l| l.split("Path=\"").nth(1)?.split('"').next().map(str::to_string)).collect(),
+        };
+        let mut target = Vec::new();
+        for library in listed {
+            let library = library.replace("\\\\", "/").replace('\\', "/");
+            let library = library.trim();
+            if library.is_empty() {
+                continue;
+            }
+            let wanted = normal(&join(dir, library)).to_lowercase();
+            // A library outside the repository, as `C:/pfc/pfcmain.pbl`, by its name if only one has it
+            let key = match libraries.contains_key(&wanted) {
+                true => Some(wanted),
+                false => {
+                    let name = library.rsplit('/').next().unwrap_or(library).to_lowercase();
+                    let mut same = libraries.keys().filter(|k| k.rsplit('/').next() == Some(name.as_str()));
+                    match (same.next(), same.next()) {
+                        (Some(one), None) => Some(one.clone()),
+                        (None, _) => {
+                            needs.insert(name);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+            };
+            target.extend(key);
+        }
+        if !target.is_empty() {
+            targets.push(target);
+        }
+    }
+    let mut projects = Vec::new();
+    for (key, dirs) in &libraries {
+        let mut sees: BTreeSet<&String> = BTreeSet::new();
+        for target in targets.iter().filter(|t| t.contains(key)) {
+            sees.extend(target.iter().filter(|k| *k != key));
+        }
+        let refers_to: Vec<String> = sees.into_iter().flat_map(|k| libraries[k].iter().cloned()).collect();
+        for dir in dirs {
+            projects.push(Project { dir: dir.clone(), refers_to: refers_to.clone() });
+        }
+    }
+    (offers, needs, projects)
+}
+
+/// A path without `.` and `..`
+fn normal(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// The text of a PowerBuilder file: UTF-16 with a byte order mark, UTF-8, or else the Windows code
+/// page of an old export, read as Latin-1
+fn decode(bytes: &[u8]) -> String {
+    let text = match bytes {
+        [0xff, 0xfe, rest @ ..] => {
+            let (pairs, _) = rest.as_chunks::<2>();
+            String::from_utf16_lossy(&pairs.iter().map(|p| u16::from_le_bytes(*p)).collect::<Vec<_>>())
+        }
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_string(),
+            Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+        },
+    };
+    text.trim_start_matches('\u{feff}').to_string()
 }
 
 /// Go: the import path of the package of a file, from the nearest `go.mod` above it
