@@ -6,6 +6,7 @@
 |---|---|
 | Reader | Turns each source file into plain facts: definitions, imports, calls, text. The only part that knows a language's syntax. Uses tree-sitter. |
 | Linker | Turns facts into links: inside a repository, across repositories, then web calls. |
+| Questions | Lists addresses that are not in the code, with likely answers, and keeps what the user says. |
 | Store | Keeps the map in one SQLite file. |
 | Answer | Walks links backwards and prints text or JSON. |
 | Scorer | Compares the map with a list of right answers. Runs with the tests. |
@@ -25,7 +26,8 @@ depend on several places: an import, a name passed on by `__init__.py`, and the 
 Anything weaker is not a link. It is stored as an unresolved use with the reason, and answers show
 it separately. A matching name is never enough.
 
-The map stores no source code and no setting values, and `.env` files are never opened.
+The map stores no source code and no setting values, and `.env` files are never opened. It does store
+the method and path of a web call that stayed unclear, and the name of the setting it uses.
 
 ## Rules for finding links
 
@@ -39,8 +41,29 @@ The map stores no source code and no setting values, and `.env` files are never 
   learned. What a test passes to real code does not count, because it is often a fake.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
 - **Web calls.** The HTTP method and the full path must match one route, following routers and their
-  prefixes. A route that forwards anything to another service is never the final target.
+  prefixes. That is not enough, because another company can use the same path. Something must also
+  show whose address it is: the path starts with the service's name, the setting or client is named
+  after it, a gateway's list says so, or the user said so. Only FastAPI routes are read for now.
+- **Helpers.** A web call belongs to the line that gives the path and the address, however many
+  helpers it passes through.
+- **Gateways.** A route that forwards anything to another service is never the final target. The call
+  is followed through the gateway's YAML list to the real service.
+- **Tests and web calls.** A test that runs the app itself is linked to the route. Any other address
+  in a test is made up, so it is left out.
 - **Tests.** The same links, marked as coming from a test.
+
+## Questions
+
+Some addresses are only in the settings of a running system. CodeZen never guesses them. It lists
+each one as a question, with the calls that use it and the answers that fit. Answering is optional:
+without an answer the call stays unresolved and everything else still works. Answers are kept in one
+small file next to the map, and a person or another program can write it:
+
+```toml
+[cargo]                                        # the repository that uses the setting
+papers_url = "document-store/document-desk"    # a repository, and the path the address already has
+weather_url = "outside"                        # somebody else's service
+```
 
 ## What breaks
 

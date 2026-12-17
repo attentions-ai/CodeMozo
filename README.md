@@ -16,6 +16,7 @@ The first version reads Python. It is being built; see [the design](docs/design.
 cargo install --path .
 codezen index ~/code          # a folder of repositories; writes codezen.db
 codezen links --kind call     # every call as JSON, with how sure it is
+codezen ask                   # optional: say where addresses go that are not in the code
 ```
 
 ## Accuracy
@@ -25,4 +26,11 @@ has its right answer. A missing link and an extra link both fail. Two outside ch
 in [accuracy](accuracy): right answers for imports made with Python's own parser, and a comparison of
 calls with Jedi.
 
-Web calls and the "what breaks" command are not built yet.
+The "what breaks" command and the visual view are not built yet.
+
+## Addresses that are not in the code
+
+A service often finds another one through a setting, such as `papers_url`, and the code does not say
+where it goes. CodeZen does not guess. `codezen ask` shows each one with the answers that fit, and
+you can skip any of them. `codezen ask --json` gives the same list to other programs. Your answers go
+in `codezen.answers.toml`, and the next `codezen index` uses them.
