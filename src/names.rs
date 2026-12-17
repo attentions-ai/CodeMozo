@@ -338,7 +338,8 @@ impl<'a> Names<'a> {
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
-                    Binding::Symbol(s) if self.symbols[s].kind == Kind::Class => Some(s),
+                    // PHP: a namespace also holds functions
+                    Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
                     _ => None,
                 })
                 .collect();
@@ -382,9 +383,10 @@ impl<'a> Names<'a> {
     /// C#: the namespace `name` as this file sees it, inside its own namespaces first
     fn space_named(&self, file: FileId, name: &str) -> Option<Target> {
         let module = &self.world.files[file].module;
-        // A Java name is never inside the package of the file.
+        // A Java name is never inside the package of the file, and PHP's reader writes names in
+        // full.
         let mut around: Vec<&str> = match self.world.files[file].lang {
-            Lang::Java => Vec::new(),
+            Lang::Java | Lang::Php => Vec::new(),
             _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
         };
         around.push("");
@@ -756,6 +758,21 @@ impl<'a> Names<'a> {
             return Vec::new();
         }
         seen.push(key);
+        // PHP: `\A.B.Ship`, a name written in full from the root
+        if let Some(full) = name.strip_prefix('\\')
+            && self.world.files[file].lang == Lang::Php
+        {
+            let (space, last) = full.rsplit_once('.').unwrap_or(("", full));
+            let found = self.space_member(file, space, last);
+            if !found.is_empty() {
+                return found;
+            }
+            let target = match self.space_names.contains(full) {
+                true => Target::Space(full.to_string()),
+                false => Target::Outside(full.to_string()),
+            };
+            return vec![Found { target, likely: false, steps: Vec::new() }];
+        }
         let scope = &self.scopes[&self.modules[file]];
         let mut out: Vec<Found> = Vec::new();
         let module = &self.world.files[file].module;
