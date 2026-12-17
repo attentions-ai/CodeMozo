@@ -651,6 +651,13 @@ impl<'a> Linker<'a> {
 
     /// `if isinstance(x, Ship):` says what `x` is inside.
     fn narrowed(&mut self, test: &'a Expr, env: &mut Env<'a>) -> Option<(String, Val)> {
+        // C#, Java and PHP: `x instanceof Ship && ...` holds where both hold.
+        if let ExprKind::Binary(op, left, right) = &test.kind
+            && op == "and"
+            && self.checked(env.file)
+        {
+            return self.narrowed(left, env).or_else(|| self.narrowed(right, env));
+        }
         let ExprKind::Call(f, args) = &test.kind else { return None };
         let (ExprKind::Name(f), [x, class]) = (&f.kind, &args[..]) else { return None };
         let ExprKind::Name(x) = &x.value.kind else { return None };
@@ -1265,7 +1272,22 @@ impl<'a> Linker<'a> {
             Binary(op, left, right) => {
                 let (left_side, right_side) = (left, right);
                 let mut left = self.expr(left, Role::Use, env);
+                // C#, Java and PHP: in `x instanceof Ship && x.sail()`, `x` is a Ship on the right.
+                let known = if op == "and" && self.checked(env.file) { self.narrowed(left_side, env) } else { None };
+                let before = known.and_then(|(name, val)| {
+                    let layer = env.layers.last_mut()?;
+                    let old = layer.slots.insert(name.clone(), Slot::Value(val));
+                    Some((name, old))
+                });
                 let right = self.expr(right, Role::Use, env);
+                if let Some((name, old)) = before
+                    && let Some(layer) = env.layers.last_mut()
+                {
+                    match old {
+                        Some(old) => layer.slots.insert(name, old),
+                        None => layer.slots.remove(&name),
+                    };
+                }
                 match op.as_str() {
                     "+" if is_text(&left, &right) => {
                         join_texts(&self.texts(left_side, &left, env), &self.texts(right_side, &right, env))
