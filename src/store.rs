@@ -151,6 +151,8 @@ pub struct SavedLink {
     pub to: String,
     /// Empty for a whole module
     pub name: String,
+    /// The line where `name` is defined
+    pub to_line: u32,
     pub sureness: String,
 }
 
@@ -167,7 +169,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
     let mut query = db.prepare(
-        "SELECT fr.name || '/' || ff.path, l.line, fs.name, l.kind, tr.name || '/' || tf.path, ts.name, l.sureness
+        "SELECT fr.name || '/' || ff.path, l.line, fs.name, l.kind, tr.name || '/' || tf.path, ts.name, l.sureness, ts.line
          FROM link l
          JOIN symbol fs ON fs.id = l.from_symbol JOIN file ff ON ff.id = fs.file JOIN repository fr ON fr.id = ff.repository
          JOIN symbol ts ON ts.id = l.to_symbol JOIN file tf ON tf.id = ts.file JOIN repository tr ON tr.id = tf.repository
@@ -182,6 +184,7 @@ pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
             to: r.get(4)?,
             name: r.get(5)?,
             sureness: r.get(6)?,
+            to_line: r.get(7)?,
         })
     })?;
     let mut out = Vec::new();
