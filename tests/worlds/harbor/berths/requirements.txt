@@ -1,0 +1,2 @@
+fastapi
+harbor-kit<=2.0.0

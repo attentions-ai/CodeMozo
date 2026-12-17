@@ -1,0 +1,22 @@
+# Invented repositories
+
+Each folder here is a *world*: a set of small invented repositories that are read together.
+
+A line that uses something from the world ends with its right answer:
+
+```python
+from app.service.x import Thing   # => import app/service/x.py::Thing
+thing = Thing()                   # => call app/service/x.py::Thing; call app/service/x.py::Thing.__init__
+helper()                          # => call ::helper
+raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_found.py::NotFound
+thing.save()                      # ??
+```
+
+- `=>` lists every link that must be found on that line, separated by `;`.
+- A target is `path::Name` in the same repository, `repository:path::Name` in another one,
+  `::Name` in the same file, and a path alone for a whole module.
+- `??` means the use must be reported as unresolved.
+- A line with no comment must have no links. An extra link there is a wrong link.
+
+Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `inherits`,
+`overrides`, `web`.

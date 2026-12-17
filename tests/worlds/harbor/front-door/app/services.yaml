@@ -1,0 +1,8 @@
+services:
+  berth-desk:
+    url: "http://berths.internal:8080/berths"
+  cargo-desk:
+    url: "http://cargo.internal:8080/cargo-desk"
+    login: false
+  cranes:
+    url: "http://cranes.internal:8080"
