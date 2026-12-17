@@ -4,6 +4,7 @@ pub mod ask;
 pub mod breaks;
 pub mod csharp;
 pub mod facts;
+pub mod golang;
 pub mod java;
 pub mod link;
 pub mod lists;
