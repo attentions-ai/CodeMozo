@@ -427,7 +427,27 @@ impl<'s> Reader<'s> {
     }
 
     fn expression_statement(&self, node: Node, top: bool, out: &mut Vec<Stmt>) {
+        // `(function () { ... })()` around a whole file is the file itself.
+        if top
+            && node.kind() == "call_expression"
+            && node.child_by_field_name("arguments").is_some_and(|a| children(a).is_empty())
+            && let Some(f) = node.child_by_field_name("function")
+            && let Some(f) = std::iter::successors(Some(f), |n| {
+                (n.kind() == "parenthesized_expression").then(|| children(*n).into_iter().next()).flatten()
+            })
+            .last()
+            && matches!(f.kind(), "function_expression" | "arrow_function")
+            && let Some(body) = f.child_by_field_name("body").filter(|b| b.kind() == "statement_block")
+        {
+            out.extend(self.block(body, true));
+            return;
+        }
         match node.kind() {
+            "parenthesized_expression" => {
+                for child in children(node) {
+                    self.expression_statement(child, top, out);
+                }
+            }
             "assignment_expression" => self.assignment(node, top, out),
             "augmented_assignment_expression" => {
                 let left = node.child_by_field_name("left").map(|n| self.expr(n)).unwrap_or(self.plain(node));
@@ -465,12 +485,26 @@ impl<'s> Reader<'s> {
                 }
             }
             if !plain.is_empty() {
-                out.push(Stmt::Assign { targets: plain, hint: None, value: Some(self.expr(value)) });
+                out.push(Stmt::Assign { value: Some(self.set_on(&plain, self.expr(value))), targets: plain, hint: None });
             }
             return;
         }
-        let targets = targets.into_iter().map(|t| self.pattern(t)).collect();
-        out.push(Stmt::Assign { targets, hint: None, value: Some(self.expr(value)) });
+        let targets: Vec<Expr> = targets.into_iter().map(|t| self.pattern(t)).collect();
+        out.push(Stmt::Assign { value: Some(self.set_on(&targets, self.expr(value))), targets, hint: None });
+    }
+
+    /// A function set on an object, as in `app[verb] = function () { this.route() }`, sees the
+    /// object as `this`.
+    fn set_on(&self, targets: &[Expr], mut value: Expr) -> Expr {
+        if let ([target], ExprKind::Func(f)) = (targets, &mut value.kind)
+            && let ExprKind::Attr(object, _) | ExprKind::Index(object, _) = &target.kind
+            && f.params.first().is_none_or(|p| p.name != "this")
+        {
+            let mut this = this_param(target.line);
+            this.default = Some((**object).clone());
+            f.params.insert(0, this);
+        }
+        value
     }
 
     /// `module.exports = value` or `exports.name = value`
@@ -550,6 +584,25 @@ impl<'s> Reader<'s> {
             out.push(Stmt::Assign { targets: vec![self.pattern(name)], hint, value: None });
             return;
         };
+        // `var app = exports = module.exports = {}`
+        let mut value = value;
+        let mut more = Vec::new();
+        while value.kind() == "assignment_expression"
+            && let (Some(left), Some(right)) = (value.child_by_field_name("left"), value.child_by_field_name("right"))
+        {
+            more.push(left);
+            value = right;
+        }
+        for left in more {
+            match self.text(left).as_str() {
+                "module.exports" if top => self.set_export("default", value, out),
+                "exports" => {}
+                t if top && (t.starts_with("exports.") || t.starts_with("module.exports.")) => {
+                    self.set_export(t.rsplit('.').next().unwrap_or(t), value, out)
+                }
+                _ => out.push(Stmt::Assign { targets: vec![self.pattern(left)], hint: None, value: Some(self.expr(value)) }),
+            }
+        }
         let simple = name.kind() == "identifier";
         match value.kind() {
             _ if simple && is_function(value) => {
@@ -1248,59 +1301,63 @@ fn own(name: &str, known_as: &str, line: Line) -> Stmt {
 }
 
 /// `Ship.prototype.sail = function () {}` makes `sail` a method of `Ship`, and `Ship.make =
-/// function` a static one. A function that gets methods this way becomes a class.
+/// function` a static one. A function that gets methods this way becomes a class. So does an
+/// object written in the code, as in `const app = {}` or `const app = { route() {} }`: its
+/// functions become functions of a class that is never made into objects.
 fn prototypes(body: &mut Vec<Stmt>) {
+    let owner_of = |stmt: &Stmt| match stmt {
+        Stmt::Class(c) => Some(c.name.clone()),
+        Stmt::Function(f) => Some(f.name.clone()),
+        Stmt::Assign { targets, hint: None, value: Some(Expr { kind: ExprKind::Dict(_), .. }) } => match &targets[..] {
+            [Expr { kind: ExprKind::Name(n), .. }] => Some(n.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let owners: BTreeSet<String> = body.iter().filter_map(owner_of).collect();
+    // (owner, method, static)
     let mut methods: Vec<(String, Function, bool)> = Vec::new();
     body.retain_mut(|stmt| {
         let Stmt::Assign { targets, value: Some(value), .. } = stmt else { return true };
-        let ([target], ExprKind::Func(f)) = (&targets[..], &mut value.kind) else { return true };
-        let (owner, is_static) = match &target.kind {
-            ExprKind::Attr(base, name) => match &base.kind {
+        let ExprKind::Func(f) = &mut value.kind else { return true };
+        let mut found = Vec::new();
+        for target in targets.iter() {
+            let ExprKind::Attr(base, name) = &target.kind else { return true };
+            let (owner, is_static) = match &base.kind {
                 ExprKind::Attr(owner, proto) if proto == "prototype" => match &owner.kind {
-                    ExprKind::Name(owner) => ((owner.clone(), name.clone()), false),
+                    ExprKind::Name(owner) => (owner, false),
                     _ => return true,
                 },
-                ExprKind::Name(owner) => ((owner.clone(), name.clone()), true),
+                ExprKind::Name(owner) => (owner, true),
                 _ => return true,
-            },
-            _ => return true,
-        };
-        let mut f = std::mem::replace(
-            &mut **f,
-            Function {
-                name: String::new(),
-                line: 0,
-                end: 0,
-                params: Vec::new(),
-                returns: None,
-                decorators: Vec::new(),
-                body: Vec::new(),
-                doc: None,
-            },
-        );
-        f.name = owner.1;
-        f.line = target.line;
-        methods.push((owner.0, f, is_static));
+            };
+            if !owners.contains(owner) {
+                return true;
+            }
+            found.push((owner.clone(), name.clone(), is_static, target.line));
+        }
+        if f.params.first().is_some_and(|p| p.name == "this") {
+            f.params.remove(0);
+        }
+        for (owner, name, is_static, line) in found {
+            let mut method = (**f).clone();
+            method.name = name;
+            method.line = line;
+            methods.push((owner, method, is_static));
+        }
         false
     });
-    let mut left = Vec::new();
-    for (owner, mut f, is_static) in methods {
-        let target = body.iter_mut().find_map(|s| match s {
-            Stmt::Class(c) if c.name == owner => Some(s),
-            Stmt::Function(f) if f.name == owner => Some(s),
-            _ => None,
-        });
-        let Some(target) = target else {
-            left.push((owner, f, is_static));
-            continue;
-        };
-        if let Stmt::Function(made) = target {
-            // The function becomes the constructor of a class of the same name.
-            {
+    for stmt in body.iter_mut() {
+        let Some(owner) = owner_of(stmt) else { continue };
+        let mine: Vec<(Function, bool)> =
+            methods.iter().filter(|(o, _, _)| *o == owner).map(|(_, f, s)| (f.clone(), *s)).collect();
+        let class = match stmt {
+            Stmt::Function(made) if !mine.is_empty() => {
+                // The function becomes the constructor of a class of the same name.
                 let mut constructor = made.clone();
                 constructor.name = "constructor".into();
                 constructor.params.insert(0, this_param(made.line));
-                *target = Stmt::Class(Class {
+                Class {
                     name: made.name.clone(),
                     line: made.line,
                     end: made.end,
@@ -1308,30 +1365,61 @@ fn prototypes(body: &mut Vec<Stmt>) {
                     decorators: Vec::new(),
                     body: vec![Stmt::Function(constructor)],
                     doc: None,
-                });
+                }
             }
-        }
-        if let Stmt::Class(c) = target {
+            Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Dict(pairs), line, .. }), .. } => {
+                let has_functions = pairs.iter().any(|(_, v)| matches!(v.kind, ExprKind::Func(_)));
+                if mine.is_empty() && !has_functions {
+                    continue;
+                }
+                let mut members = Vec::new();
+                for (key, value) in std::mem::take(pairs) {
+                    match (key, value) {
+                        (Some(Expr { kind: ExprKind::Text(name), line }), Expr { kind: ExprKind::Func(mut f), .. }) => {
+                            f.name = name;
+                            f.line = line;
+                            f.params.insert(0, this_param(line));
+                            f.decorators.push(name_expr("classmethod", line));
+                            members.push(Stmt::Function(*f));
+                        }
+                        (Some(Expr { kind: ExprKind::Text(name), line }), value) => members.push(Stmt::Assign {
+                            targets: vec![name_expr(&name, line)],
+                            hint: None,
+                            value: Some(value),
+                        }),
+                        (_, value) => members.push(Stmt::Expr(value)),
+                    }
+                }
+                let end = members.iter().map(|m| match m {
+                    Stmt::Function(f) => f.end,
+                    _ => 0,
+                });
+                Class {
+                    name: owner.clone(),
+                    line: targets[0].line,
+                    end: end.max().unwrap_or(*line).max(*line),
+                    bases: Vec::new(),
+                    decorators: Vec::new(),
+                    body: members,
+                    doc: None,
+                }
+            }
+            Stmt::Class(c) => std::mem::replace(
+                c,
+                Class { name: String::new(), line: 0, end: 0, bases: Vec::new(), decorators: Vec::new(), body: Vec::new(), doc: None },
+            ),
+            _ => continue,
+        };
+        let mut class = class;
+        for (mut f, is_static) in mine {
             f.params.insert(0, this_param(f.line));
             if is_static {
                 f.decorators.push(name_expr("classmethod", f.line));
             }
-            c.end = c.end.max(f.end);
-            c.body.push(Stmt::Function(f));
+            class.end = class.end.max(f.end);
+            class.body.push(Stmt::Function(f));
         }
-    }
-    // What has no owner in the file stays a plain assignment.
-    for (owner, f, is_static) in left {
-        let line = f.line;
-        let base = name_expr(&owner, line);
-        let base =
-            if is_static { base } else { Expr { line, kind: ExprKind::Attr(Box::new(base), "prototype".into()) } };
-        let target = Expr { line, kind: ExprKind::Attr(Box::new(base), f.name.clone()) };
-        body.push(Stmt::Assign {
-            targets: vec![target],
-            hint: None,
-            value: Some(Expr { line, kind: ExprKind::Func(Box::new(f)) }),
-        });
+        *stmt = Stmt::Class(class);
     }
 }
 
@@ -1403,6 +1491,16 @@ mod tests {
         let Stmt::Expr(Expr { kind: ExprKind::Call(_, args), .. }) = &f.body[1] else { panic!("{:?}", f.body) };
         let ExprKind::Func(inner) = &args[0].value.kind else { panic!() };
         assert!(matches!(&inner.body[0], Stmt::Global(names) if names == &["app".to_string()]));
+    }
+
+    #[test]
+    fn objects_and_wrapped_files() {
+        let body = all("(function () {\n  var app = exports = module.exports = {};\n  app.route = function route() {};\n  const util = { format() {}, size: 1 };\n})();\n");
+        let names: Vec<&str> = body.iter().filter_map(|s| if let Stmt::Class(c) = s { Some(c.name.as_str()) } else { None }).collect();
+        assert_eq!(names, ["app", "util"], "{body:?}");
+        let source = "function A() {}\nA.prototype.type = A.prototype.types = function () {};\n";
+        let [Stmt::Class(c)] = &all(source)[..] else { panic!() };
+        assert_eq!(c.body.len(), 3);
     }
 
     #[test]
