@@ -1106,8 +1106,9 @@ impl<'a> Linker<'a> {
     }
 
     /// `use_member` for each method the code may mean
-    fn use_members(&mut self, first: SymId, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
-        let others = self.other_members(class, name, first);
+    fn use_members(&mut self, first: SymId, class: SymId, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let name = self.n.symbols[first].name().to_string();
+        let others = self.other_members(class, &name, first);
         if others.is_empty() {
             return self.use_member(first, class, alt, role, line, env);
         }
@@ -1926,7 +1927,7 @@ impl<'a> Linker<'a> {
                 Ty::Class(class) => {
                     let class = *class;
                     match self.find_member(class, name) {
-                        Some(m) => self.use_members(m, class, name, &alt, role, line, env),
+                        Some(m) => self.use_members(m, class, &alt, role, line, env),
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
@@ -1943,7 +1944,7 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) => {
                     let class = *class;
                     match self.find_member(class, name) {
-                        Some(m) => self.use_members(m, class, name, &alt, role, line, env),
+                        Some(m) => self.use_members(m, class, &alt, role, line, env),
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => self.object_attr(class, name, &alt, role, line, env),
                     }
