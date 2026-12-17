@@ -23,7 +23,7 @@ pub fn read(source: &str, path: &str) -> Result<Module> {
     parser.set_language(&language.into())?;
     let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
     let root = tree.root_node();
-    let reader = Reader { source, exports: RefCell::default() };
+    let reader = Reader { source, exports: RefCell::default(), declared: RefCell::default() };
     let mut body = reader.block(root, true);
     prototypes(&mut body);
     // A file that exports nothing that this reader knows may use a way it does not know.
@@ -35,6 +35,8 @@ struct Reader<'s> {
     source: &'s str,
     /// The names that the file exports
     exports: RefCell<BTreeSet<String>>,
+    /// Names declared with `let`, `const` or `var` in each function being read, the innermost last
+    declared: RefCell<Vec<BTreeSet<String>>>,
 }
 
 fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -191,6 +193,10 @@ impl<'s> Reader<'s> {
             }
             "for_in_statement" => {
                 let target = node.child_by_field_name("left").map(|n| self.pattern(n)).unwrap_or(self.plain(node));
+                // `for (const ship of ships)`
+                if node.child_by_field_name("kind").is_some() {
+                    self.declare(&target);
+                }
                 let right = node.child_by_field_name("right").map(|n| self.expr(n)).unwrap_or(self.plain(node));
                 // `for (const key in object)` goes over names, which are text.
                 let over = match has_word(node, "in") {
@@ -309,6 +315,13 @@ impl<'s> Reader<'s> {
         if node.kind() == "string" { self.unquoted(node) } else { self.text(node) }
     }
 
+    /// `let`, `const` and `var` make a name local to the function.
+    fn declare(&self, target: &Expr) {
+        if let Some(names) = self.declared.borrow_mut().last_mut() {
+            names.extend(crate::names::target_names(target).into_iter().map(|(n, _)| n.to_string()));
+        }
+    }
+
     fn exported(&self, name: &str) {
         self.exports.borrow_mut().insert(name.to_string());
     }
@@ -354,6 +367,13 @@ impl<'s> Reader<'s> {
             return;
         }
         if let Some(value) = node.child_by_field_name("value") {
+            self.set_export("default", value, out);
+            return;
+        }
+        // `export = Router`, as CommonJS in TypeScript
+        if has_word(node, "=")
+            && let Some(value) = children(node).into_iter().find(|n| n.kind() != "decorator")
+        {
             self.set_export("default", value, out);
             return;
         }
@@ -523,6 +543,7 @@ impl<'s> Reader<'s> {
 
     fn declarator(&self, node: Node, top: bool, out: &mut Vec<Stmt>) {
         let Some(name) = node.child_by_field_name("name") else { return };
+        self.declare(&self.pattern(name));
         let line = self.line(name);
         let hint = node.child_by_field_name("type").map(|t| self.hint(t));
         let Some(value) = node.child_by_field_name("value") else {
@@ -625,10 +646,10 @@ impl<'s> Reader<'s> {
             }
             "lexical_declaration" | "variable_declaration" => {
                 let d = children(node).into_iter().find(|n| n.kind() == "variable_declarator");
-                return d
-                    .and_then(|d| d.child_by_field_name("name"))
-                    .map(|n| self.pattern(n))
-                    .unwrap_or(self.plain(node));
+                let target = d.and_then(|d| d.child_by_field_name("name")).map(|n| self.pattern(n));
+                let target = target.unwrap_or(self.plain(node));
+                self.declare(&target);
+                return target;
             }
             _ => return self.expr(node),
         };
@@ -654,6 +675,7 @@ impl<'s> Reader<'s> {
         if has_word(node, "get") {
             decorators.push(name_expr("property", at));
         }
+        self.declared.borrow_mut().push(BTreeSet::new());
         if let Some(list) = node.child_by_field_name("parameters") {
             for p in children(list) {
                 self.param(p, &mut params, &mut first);
@@ -666,6 +688,14 @@ impl<'s> Reader<'s> {
             Some(b) if b.kind() == "statement_block" => body.extend(self.block(b, false)),
             Some(b) => body.push(Stmt::Return(Some(self.expr(b)), self.line(b))),
             None => {}
+        }
+        // A name that the function sets without declaring it belongs to the code around it.
+        let declared = self.declared.borrow_mut().pop().unwrap_or_default();
+        let mut outer = BTreeSet::new();
+        assigned(&body, &mut outer);
+        outer.retain(|n| !declared.contains(n) && !params.iter().any(|p| &p.name == n));
+        if !outer.is_empty() {
+            body.insert(0, Stmt::Global(outer.into_iter().collect()));
         }
         Function {
             name,
@@ -708,6 +738,7 @@ impl<'s> Reader<'s> {
                         // `{ a, b }: Options` is one parameter whose parts get names.
                         let name = format!("{{{line}}}");
                         let value = Expr { line, kind: ExprKind::Name(name.clone()) };
+                        self.declare(&self.pattern(pattern));
                         first.push(Stmt::Assign {
                             targets: vec![self.pattern(pattern)],
                             hint: None,
@@ -1178,6 +1209,33 @@ impl<'s> Reader<'s> {
     }
 }
 
+/// Every plain name that the statements set, outside the functions and classes inside them
+fn assigned(body: &[Stmt], out: &mut BTreeSet<String>) {
+    let mut add = |target: &Expr| out.extend(crate::names::target_names(target).into_iter().map(|(n, _)| n.to_string()));
+    let mut inner: Vec<&[Stmt]> = Vec::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Assign { targets, .. } => targets.iter().for_each(&mut add),
+            Stmt::Change(target, _) => add(target),
+            Stmt::For { target, body, other, .. } => {
+                add(target);
+                inner.extend([&body[..], &other[..]]);
+            }
+            Stmt::If { body, other, .. } | Stmt::While { body, other, .. } => inner.extend([&body[..], &other[..]]),
+            Stmt::Try { body, catches, other, last } => {
+                inner.extend([&body[..], &other[..], &last[..]]);
+                inner.extend(catches.iter().map(|c| &c.body[..]));
+            }
+            Stmt::Match { cases, .. } => inner.extend(cases.iter().map(|(_, b)| &b[..])),
+            Stmt::With { body, .. } => inner.push(body),
+            _ => {}
+        }
+    }
+    for block in inner {
+        assigned(block, out);
+    }
+}
+
 /// `name` in this file gets another name, as with `export { a as b }`
 fn own(name: &str, known_as: &str, line: Line) -> Stmt {
     Stmt::From {
@@ -1317,6 +1375,8 @@ mod tests {
         assert!(matches!(&body[1], Stmt::From { names, .. } if names[0].known_as == "default"));
         assert!(matches!(&body[2], Stmt::Function(f) if f.name == "sail"));
         assert!(matches!(&body[3], Stmt::From { names, .. } if names[0].name == "sail" && names[0].known_as == "go"));
+        let body = all("declare const Router: R;\nexport = Router\n");
+        assert!(matches!(&body[1], Stmt::From { names, .. } if names[0].name == "Router" && names[0].known_as == "default"));
     }
 
     #[test]
@@ -1334,6 +1394,15 @@ mod tests {
         );
         assert!(methods[1].decorators.iter().any(|d| d.kind == ExprKind::Name("classmethod".into())));
         assert!(methods[2].decorators.iter().any(|d| d.kind == ExprKind::Name("property".into())));
+    }
+
+    #[test]
+    fn a_name_set_in_a_callback_belongs_outside() {
+        let source = "function f() { let app; each(({ a }) => { app = 1; let x = 2; x = 3; a = 4; for (const s of x) {} }) }";
+        let Stmt::Function(f) = one(source) else { panic!() };
+        let Stmt::Expr(Expr { kind: ExprKind::Call(_, args), .. }) = &f.body[1] else { panic!("{:?}", f.body) };
+        let ExprKind::Func(inner) = &args[0].value.kind else { panic!() };
+        assert!(matches!(&inner.body[0], Stmt::Global(names) if names == &["app".to_string()]));
     }
 
     #[test]
