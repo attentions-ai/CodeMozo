@@ -95,7 +95,8 @@ fn read_entry(data: &[u8], at: usize, wide: bool) -> Option<(usize, Option<Entry
     }
     let Some(body) = chain(data, first, size) else { return Some((next, None)) };
     let skip = comment * if wide { 2 } else { 1 };
-    let source = text(body.get(skip..).unwrap_or_default(), wide);
+    // Some libraries end the source with a NUL.
+    let source = text(body.get(skip..).unwrap_or_default(), wide).trim_end_matches('\0').to_string();
     Some((next, Some(Entry { name, source })))
 }
 
