@@ -1093,6 +1093,18 @@ impl<'a> Linker<'a> {
         out
     }
 
+    /// PowerBuilder: a control inside a control, as a tab page of a tab, is a class of the same
+    /// object, and a descendant of the object may write it again: `tab_1.tabpage_1` is the one of
+    /// the object around.
+    fn inner_control(&mut self, class: SymId, name: &str) -> Option<SymId> {
+        let n = self.n;
+        if n.world.files[n.symbols[class].file].lang != Lang::PowerBuilder {
+            return None;
+        }
+        let object = n.symbols[class].parent.filter(|p| n.symbols[*p].kind == Kind::Class)?;
+        self.find_member(object, name).filter(|m| n.symbols[*m].kind == Kind::Class && *m != class)
+    }
+
     /// `use_member` for each method the code may mean
     fn use_members(&mut self, first: SymId, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
         let others = self.other_members(class, name, first);
@@ -1915,6 +1927,7 @@ impl<'a> Linker<'a> {
                     let class = *class;
                     match self.find_member(class, name) {
                         Some(m) => self.use_members(m, class, name, &alt, role, line, env),
+                        None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
                             let val = self.find_attr(class, name);
@@ -1931,6 +1944,7 @@ impl<'a> Linker<'a> {
                     let class = *class;
                     match self.find_member(class, name) {
                         Some(m) => self.use_members(m, class, name, &alt, role, line, env),
+                        None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => self.object_attr(class, name, &alt, role, line, env),
                     }
                 }

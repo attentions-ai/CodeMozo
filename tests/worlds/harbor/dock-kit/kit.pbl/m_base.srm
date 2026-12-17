@@ -13,6 +13,12 @@ m_file m_file
 end type
 global m_base m_base
 
+on m_base.create
+this.m_file=create m_file  // => call ::m_base.m_file
+// A menu item inside another is reached through it.
+this.m_file.m_close.event clicked()  // => call ::m_base.m_close.clicked
+end on
+
 type m_file from menu within m_base
 m_close m_close
 end type

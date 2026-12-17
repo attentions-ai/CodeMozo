@@ -340,16 +340,36 @@ impl<'s> Reader<'s> {
             .into_iter()
             .map(|value| Arg { name: None, spread: false, value })
             .collect();
+        let global = children(node).iter().any(|c| c.kind() == "global");
         let mut body = Vec::new();
         for m in named(node) {
             match m.kind() {
                 "event_declaration" => declared.push((at, self.function(m, None))),
                 // `cb_ok cb_ok`, a control of a window, is the class of the control, read below.
+                // A control inside a control, as a tab page of a tab, is put in the object with
+                // the others, so the control around it holds an object of its class.
                 "variable_declaration" => {
                     let ty = m.child_by_field_name("type").map(|t| self.text(t).to_lowercase()).unwrap_or_default();
                     let mut fields = Vec::new();
                     self.variables(m, &mut fields);
-                    body.extend(fields.into_iter().filter(|f| !matches!(f, Stmt::Assign { targets, .. } if matches!(targets.first(), Some(Expr { kind: ExprKind::Name(n), .. }) if n.to_lowercase() == ty))));
+                    for field in fields {
+                        let control = match &field {
+                            Stmt::Assign { targets, .. } => match targets.first() {
+                                Some(Expr { kind: ExprKind::Name(n), line }) if n.to_lowercase() == ty => Some((n.clone(), *line)),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        match control {
+                            None => body.push(field),
+                            Some(_) if global => {}
+                            Some((n, line)) => {
+                                let class = name_expr(&n, line);
+                                let object = Expr { line, kind: ExprKind::Cast(Box::new(Expr { line, kind: ExprKind::Other(Vec::new()) }), Box::new(class)) };
+                                body.push(Stmt::Assign { targets: vec![name_expr(&n, line)], hint: None, value: Some(object) });
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
