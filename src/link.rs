@@ -76,6 +76,9 @@ struct Layer {
     locals: Rc<HashSet<String>>,
 }
 
+/// Calls that say how two tables belong together. They name the other class, but do not run it.
+const RELATIONS: [&str; 3] = ["sqlmodel.Relationship", "sqlalchemy.orm.relationship", "sqlalchemy.orm.Relationship"];
+
 #[derive(Clone)]
 struct Env<'a> {
     file: FileId,
@@ -100,6 +103,8 @@ struct Env<'a> {
     ever: HashMap<String, Slot>,
     /// Set while looking for web calls. Working out a value must not start another search.
     follows_web: bool,
+    /// Set while reading a field that only says how two tables belong together
+    relation: bool,
     /// Web calls that only the callers of this function complete
     sends: Vec<Send>,
 }
@@ -228,6 +233,7 @@ impl<'a> Linker<'a> {
             waiting: Vec::new(),
             ever: HashMap::new(),
             follows_web: false,
+            relation: false,
             sends: Vec::new(),
         }
     }
@@ -238,6 +244,8 @@ impl<'a> Linker<'a> {
         if !env.emit || env.from == to {
             return;
         }
+        let is_relation = env.relation && kind == LinkKind::Ref && self.n.symbols[to].kind == Kind::Class;
+        let kind = if is_relation { LinkKind::Relation } else { kind };
         let mut proof = vec![Step { file: env.file, line, what: "used here" }];
         for step in why {
             if !proof.iter().any(|p| (p.file, p.line) == (step.file, step.line)) {
@@ -466,7 +474,10 @@ impl<'a> Linker<'a> {
         }
         let mut val = value.map(|v| self.expr(v, Role::Use, env)).unwrap_or_default();
         if let Some(hint) = hint {
+            let is_relation = |a: &Alt| matches!(&a.ty, Ty::Result(n) | Ty::Outside(n) if RELATIONS.contains(&n.as_str()));
+            env.relation = env.class_body.is_some() && val.iter().any(is_relation);
             self.expr(hint, Role::Use, env);
+            env.relation = false;
             let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
             val = better(hinted, val);
         }

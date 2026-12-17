@@ -27,8 +27,8 @@ A few rules:
 - An address that the code sets to an outside host is no use of ours, so it needs no mark.
 - A constructor does not override the one above it, because nobody calls it through the parent.
 
-Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `inherits`,
-`overrides`, `web`.
+Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
+that says how two database tables belong together), `inherits`, `overrides`, `web`.
 
 `harbor.answers.toml` holds what a user could answer about addresses that are not in the code. The tests
 score the links without it, and then check what changes with it.
