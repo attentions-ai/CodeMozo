@@ -61,7 +61,8 @@ fn every_link_has_proof_and_the_map_can_be_saved() {
         db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap() as usize
     };
     assert_eq!(count("link"), map.links.len());
-    assert_eq!(count("symbol"), map.symbols.len());
+    // Go: a part of a type that only holds methods is kept as the type itself.
+    assert_eq!(count("symbol"), map.symbols.iter().filter(|s| s.part_of.is_none()).count());
     assert_eq!(count("proof"), map.links.iter().map(|l| l.proof.len()).sum::<usize>());
     std::fs::remove_file(&path).unwrap();
 }

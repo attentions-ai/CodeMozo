@@ -200,14 +200,26 @@ impl<'a> Linker<'a> {
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
         let web = crate::web::follow(n, &self.traffic, answers);
+        // Go: a part of a type that only holds methods stands for the type.
+        let is_part = |s: SymId| n.symbols[s].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"))));
+        let part_of: HashMap<SymId, SymId> = (0..n.symbols.len())
+            .filter(|s| n.symbols[*s].kind == Kind::Class && is_part(*s))
+            .filter_map(|s| n.parts_of(s).iter().copied().find(|p| !is_part(*p)).map(|real| (s, real)))
+            .collect();
+        let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
+        for l in &mut links {
+            (l.from, l.to) = (real(l.from), real(l.to));
+        }
         links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
+        links.dedup_by_key(|l| (l.from, l.line, l.kind, l.to));
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
             .filter(|u| u.why.starts_with("import") || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
             .collect();
+        unresolved.iter_mut().for_each(|u| u.from = real(u.from));
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         Map {
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
@@ -221,13 +233,15 @@ impl<'a> Linker<'a> {
             symbols: n
                 .symbols
                 .iter()
-                .map(|s| MapSymbol {
+                .enumerate()
+                .map(|(id, s)| MapSymbol {
                     file: s.file,
                     qual: s.qual.clone(),
                     kind: s.kind,
                     line: s.line,
                     end: s.end,
-                    parent: s.parent,
+                    parent: s.parent.map(real),
+                    part_of: part_of.get(&id).copied(),
                 })
                 .collect(),
             links,

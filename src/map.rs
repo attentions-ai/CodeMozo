@@ -86,6 +86,9 @@ pub struct MapSymbol {
     pub line: Line,
     pub end: Line,
     pub parent: Option<SymId>,
+    /// Go: the methods of a type that another file declares belong to that type. Such a part is
+    /// not kept in the map.
+    pub part_of: Option<SymId>,
 }
 
 #[derive(Debug, Clone)]
