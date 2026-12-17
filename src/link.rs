@@ -523,13 +523,20 @@ impl<'a> Linker<'a> {
         {
             env.from = s;
         }
+        // C# and Java: `Consumer<Beacon> each = b -> ...` gives `b` its type.
+        if let (Some(hint), Some(Expr { kind: ExprKind::Func(_), .. })) = (hint, value)
+            && self.checked(env.file)
+        {
+            env.lambda = self.delegate_params(hint, env);
+        }
         let mut val = value.map(|v| self.expr(v, Role::Use, env)).unwrap_or_default();
+        env.lambda.clear();
         if let Some(hint) = hint {
             let is_relation = |a: &Alt| matches!(&a.ty, Ty::Result(n) | Ty::Outside(n) if RELATIONS.contains(&n.as_str()));
             env.relation = env.class_body.is_some() && val.iter().any(is_relation);
             self.type_use(hint, env);
             env.relation = false;
-            let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+            let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), !self.checked(env.file));
             if self.n.world.files[env.file].lang != Lang::Python
                 && let [Expr { kind: ExprKind::Name(name), .. }] = targets
                 && let Some(layer) = env.layers.iter_mut().rev().find(|l| l.locals.contains(name))
@@ -722,6 +729,12 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// Whether the compiler holds the code to its types, as in C# and Java: then a type that the
+    /// code writes is sure.
+    fn checked(&self, file: FileId) -> bool {
+        self.n.world.files[file].lang.has_spaces()
+    }
+
     fn bind_definition(&mut self, env: &mut Env<'a>, name: &str, id: SymId) {
         let found = vec![Found { target: Target::Symbol(id), likely: false, steps: Vec::new() }];
         if let Some(layer) = env.layers.last_mut() {
@@ -837,7 +850,7 @@ impl<'a> Linker<'a> {
         let mut val = Vec::new();
         if let Some(hint) = &p.hint {
             let step = self.step(env, hint.line, "type hint");
-            val = because(self.hint(hint, env), step, true);
+            val = because(self.hint(hint, env), step, !self.checked(env.file));
         }
         if (!informative(&val) || is_vague(&val))
             && let Some(default) = &p.default
@@ -1030,7 +1043,7 @@ impl<'a> Linker<'a> {
                 let mut val = value.as_ref().map(|v| self.quiet(v, Role::Use, &mut env)).unwrap_or_default();
                 if let Some(hint) = hint {
                     let step = self.step(&env, hint.line, "type hint");
-                    val = better(because(self.hint(hint, &mut env), step, true), val);
+                    val = better(because(self.hint(hint, &mut env), step, !self.checked(env.file)), val);
                 }
                 if is_enum {
                     val = one(Ty::Object(class));
@@ -1109,7 +1122,7 @@ impl<'a> Linker<'a> {
             let says_nothing = matches!(&f.returns, Some(Expr { kind: ExprKind::Nothing, .. }));
             if let Some(hint) = &f.returns {
                 let step = self.step(&env, hint.line, "return type");
-                val = because(self.hint(hint, &mut env), step, true);
+                val = because(self.hint(hint, &mut env), step, !self.checked(env.file));
             }
             if (!informative(&val) || is_vague(&val)) && !says_nothing {
                 self.function_body(f, &mut env);
@@ -1150,7 +1163,7 @@ impl<'a> Linker<'a> {
             let Def::Value { hint, value } = def else { continue };
             let given = value.map(|v| self.quiet(v, Role::Use, &mut env)).unwrap_or_default();
             let hinted = match hint {
-                Some(h) => because(self.hint(h, &mut env), self.step(&env, h.line, "type hint"), true),
+                Some(h) => because(self.hint(h, &mut env), self.step(&env, h.line, "type hint"), !self.checked(env.file)),
                 None => Vec::new(),
             };
             merge(&mut val, better(hinted, given));
@@ -1350,7 +1363,7 @@ impl<'a> Linker<'a> {
             Cast(value, hint) => {
                 let val = self.expr(value, Role::Use, env);
                 self.type_use(hint, env);
-                let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+                let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), !self.checked(env.file));
                 better(hinted, val)
             }
             Func(f) => {
@@ -1375,7 +1388,7 @@ impl<'a> Linker<'a> {
             let mut val = known.next().unwrap_or_default();
             if let Some(hint) = &p.hint {
                 self.type_use(hint, env);
-                val = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+                val = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), !self.checked(env.file));
             }
             if let Some(default) = &p.default {
                 let given = self.expr(default, Role::Use, env);
