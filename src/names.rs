@@ -569,16 +569,22 @@ impl<'a> Names<'a> {
                 None => Where::Missing("no such module in this repository"),
             };
         }
+        // `import redis` in a file named `redis.py` never means that file.
+        let own = format!("{}.py", join(from.dir(), dotted)) == from.path;
+        if own {
+            return self.find_module(from.repo, from.dir(), dotted, true);
+        }
         let key = (from.repo, from.dir().to_string(), dotted.to_string());
         if let Some(known) = self.places.borrow().get(&key) {
             return (**known).clone();
         }
-        let place = self.find_module(from.repo, from.dir(), dotted);
+        let place = self.find_module(from.repo, from.dir(), dotted, false);
         self.places.borrow_mut().insert(key, Rc::new(place.clone()));
         place
     }
 
-    fn find_module(&self, repo: RepoId, dir: &str, dotted: &str) -> Where {
+    /// `not_here` leaves out the folder of the file itself.
+    fn find_module(&self, repo: RepoId, dir: &str, dotted: &str, not_here: bool) -> Where {
         let outside = || {
             let target = Target::Outside(dotted.to_string());
             Where::Found(vec![Found { target, likely: false, steps: Vec::new() }])
@@ -590,28 +596,35 @@ impl<'a> Names<'a> {
         }
         let path = dotted.replace('.', "/");
         let tree = &self.trees[repo];
-        let empty = BTreeSet::new();
-        let starts = tree.starts.get(top).unwrap_or(&empty);
+        let starts: Vec<&String> =
+            tree.starts.get(top).into_iter().flatten().filter(|s| !(not_here && s.as_str() == dir)).collect();
         let is_package = |dir: &str| tree.files.contains_key(&join(dir, "__init__.py"));
         let above = |start: &str| start.is_empty() || dir == start || dir.starts_with(&format!("{start}/"));
         let hits: Vec<(&str, Target)> =
             starts.iter().filter_map(|s| Some((s.as_str(), self.at(repo, &join(s, &path))?))).collect();
 
-        // The nearest folder above this file. A folder that is itself a package is only a
-        // starting point for a script inside it, so it comes last.
-        for (files_only, packages_too) in [(true, false), (false, false), (true, true)] {
-            let nearest = hits
-                .iter()
-                .filter(|(s, t)| above(s) && (!files_only || matches!(t, Target::File(_))) && (packages_too || !is_package(s)))
-                .max_by_key(|(s, _)| s.len());
-            if let Some((_, target)) = nearest {
-                if matches!(target, Target::Dir(..)) && self.is_needed(repo, top) {
-                    return outside();
-                }
-                return found(target.clone(), packages_too);
+        // The nearest folder above this file
+        let nearest = |files_only: bool, in_package: bool| {
+            hits.iter()
+                .filter(|(s, t)| above(s) && (!files_only || matches!(t, Target::File(_))) && is_package(s) == in_package)
+                .max_by_key(|(s, _)| s.len())
+        };
+        if let Some((_, target)) = nearest(true, false).or_else(|| nearest(false, false)) {
+            if matches!(target, Target::Dir(..)) && self.is_needed(repo, top) {
+                return outside();
             }
+            return found(target.clone(), false);
         }
+        // A folder that is itself a package is only a starting point for a script inside it. So a
+        // package that the repository asks for comes first.
         let shared = self.shared(repo, top, &path);
+        let asked_for = matches!(&shared, Some(Where::Found(found)) if found.iter().all(|f| !f.likely));
+        if !asked_for
+            && !self.is_needed(repo, top)
+            && let Some((_, target)) = nearest(true, true)
+        {
+            return found(target.clone(), true);
+        }
         let elsewhere: Vec<&(&str, Target)> =
             hits.iter().filter(|(s, t)| matches!(t, Target::File(_)) && !is_package(s)).collect();
         if shared.is_none() && !self.is_needed(repo, top) {
