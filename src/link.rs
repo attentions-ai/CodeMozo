@@ -1467,8 +1467,10 @@ impl<'a> Linker<'a> {
                 None => {}
             }
         }
+        // In PHP a method is always called through `$this` or the class.
         if sharp
             && !env.typing
+            && self.n.world.files[env.file].lang != Lang::Php
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
