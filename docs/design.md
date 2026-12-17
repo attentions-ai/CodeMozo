@@ -34,6 +34,8 @@ the method and path of a web call that stayed unclear, and the name of the setti
 - **Imports.** A dotted name means a file under the nearest source folder above the importing file.
   Many repositories use the same top-level name, such as `app`, and one repository can hold several.
   Only when the repository has no such module can the name mean a shared package in another one.
+  A file inside a package can have the name of a package from elsewhere, such as `redis.py`. Then
+  `import redis` means the one from elsewhere, if the repository asks for it.
 - **A name set again.** After `lamp = lamp()` at the top of a file, `lamp` means the result, no longer
   the function. Inside an `if` or a `try` that may not happen, so the name keeps both meanings and the
   link is `likely`.

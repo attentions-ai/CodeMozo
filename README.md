@@ -117,7 +117,7 @@ private, so share them only with people who may see them.
 ## Accuracy
 
 `cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line has
-its right answer. A missing link and an extra link both fail. It finds all 328 links there, 52 of them
+its right answer. A missing link and an extra link both fail. It finds all 341 links there, 55 of them
 between repositories, and no wrong one.
 
 Those repositories were written together with CodeZen, so your code can still hold something it gets
