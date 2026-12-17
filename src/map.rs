@@ -1,0 +1,86 @@
+//! The finished map: every symbol, every link with its proof, and every use that stayed unclear.
+
+use crate::facts::Line;
+use crate::names::{Kind, Step, SymId};
+use crate::world::{FileId, RepoId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LinkKind {
+    Import,
+    Call,
+    Ref,
+    Inherits,
+    Overrides,
+    Web,
+}
+
+impl LinkKind {
+    pub const ALL: [LinkKind; 6] = [
+        LinkKind::Import,
+        LinkKind::Call,
+        LinkKind::Ref,
+        LinkKind::Inherits,
+        LinkKind::Overrides,
+        LinkKind::Web,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Import => "import",
+            LinkKind::Call => "call",
+            LinkKind::Ref => "ref",
+            LinkKind::Inherits => "inherits",
+            LinkKind::Overrides => "overrides",
+            LinkKind::Web => "web",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<LinkKind> {
+        LinkKind::ALL.into_iter().find(|k| k.as_str() == text)
+    }
+}
+
+pub struct Map {
+    pub repos: Vec<String>,
+    pub files: Vec<MapFile>,
+    pub symbols: Vec<MapSymbol>,
+    pub links: Vec<Link>,
+    pub unresolved: Vec<Unresolved>,
+}
+
+pub struct MapFile {
+    pub repo: RepoId,
+    pub path: String,
+    pub is_test: bool,
+    pub has_errors: bool,
+}
+
+pub struct MapSymbol {
+    pub file: FileId,
+    pub qual: String,
+    pub kind: Kind,
+    pub line: Line,
+    pub end: Line,
+    pub parent: Option<SymId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub from: SymId,
+    pub to: SymId,
+    pub kind: LinkKind,
+    pub line: Line,
+    /// One step depends on something the code states but does not guarantee.
+    pub likely: bool,
+    /// The first step is the use itself.
+    pub proof: Vec<Step>,
+}
+
+/// A use that may be one of our symbols, but there is no proof of which one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Unresolved {
+    pub from: SymId,
+    pub line: Line,
+    pub name: String,
+    pub why: String,
+}

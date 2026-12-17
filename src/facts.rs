@@ -21,8 +21,12 @@ pub enum ExprKind {
     Format(Vec<Part>),
     /// `None`
     Nothing,
-    /// A number, `True`, `False` or `...`
+    /// A whole number, as in `pair[0]`
+    Int(usize),
+    /// Any other number, `True`, `False` or `...`
     Plain,
+    /// `a:b` in `value[a:b]`
+    Slice(Vec<Expr>),
     Await(Box<Expr>),
     /// A list or a set
     List(Vec<Expr>),

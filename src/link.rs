@@ -1,0 +1,1845 @@
+//! Walks every file once, works out what each value is, and records a link for each use.
+
+use crate::facts::*;
+use crate::map::*;
+use crate::names::*;
+use crate::python::last_name;
+use crate::types::*;
+use crate::world::{FileId, World};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Code that calls code that calls code: following it needs a deep stack.
+const STACK: usize = 1 << 30;
+
+pub fn link(world: &World) -> anyhow::Result<Map> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
+            let names = Names::new(world);
+            Linker::new(&names).run()
+        })?;
+        thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
+    })
+}
+
+/// How an expression is used, which decides the kind of link.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// As a value
+    Use,
+    /// `this(...)`
+    Callee,
+    /// `this.name` or `this[key]`
+    Base,
+}
+
+#[derive(Clone)]
+enum Slot {
+    Value(Val),
+    /// A function, a class or an import inside a function
+    Bound(Vec<Found>),
+}
+
+#[derive(Clone, Default)]
+struct Layer {
+    slots: HashMap<String, Slot>,
+    locals: Rc<HashSet<String>>,
+}
+
+#[derive(Clone)]
+struct Env<'a> {
+    file: FileId,
+    /// The symbol that gets the links
+    from: SymId,
+    /// The class whose code this is
+    class: Option<SymId>,
+    /// The class of `self`, which can be a subclass of `class`
+    object: Option<SymId>,
+    /// Set while reading statements directly inside a class
+    class_body: Option<SymId>,
+    self_name: Option<&'a str>,
+    layers: Vec<Layer>,
+    emit: bool,
+    given: Val,
+    yielded: Val,
+    /// Values set on `self`
+    attrs: HashMap<String, Val>,
+    /// Functions inside this function, read after the rest of it
+    waiting: Vec<(SymId, &'a Function)>,
+}
+
+struct Order {
+    classes: Vec<SymId>,
+    /// Some parent class was not read, so a missing method may be there.
+    outside: bool,
+}
+
+struct Linker<'a> {
+    n: &'a Names<'a>,
+    links: HashMap<(SymId, SymId, LinkKind, Line), Link>,
+    unresolved: HashSet<Unresolved>,
+    returns: HashMap<(SymId, Option<SymId>), Option<Val>>,
+    values: HashMap<SymId, Option<Val>>,
+    attrs: HashMap<SymId, Rc<HashMap<String, Val>>>,
+    orders: HashMap<SymId, Rc<Order>>,
+    children: HashMap<SymId, Vec<SymId>>,
+    aliases: HashSet<SymId>,
+}
+
+/// Parent classes that add no methods of their own worth asking about
+const PLAIN_PARENTS: [&str; 8] = ["object", "ABC", "Protocol", "Generic", "Enum", "IntEnum", "StrEnum", "str"];
+
+impl<'a> Linker<'a> {
+    fn new(n: &'a Names<'a>) -> Self {
+        let mut linker = Linker {
+            n,
+            links: HashMap::new(),
+            unresolved: HashSet::new(),
+            returns: HashMap::new(),
+            values: HashMap::new(),
+            attrs: HashMap::new(),
+            orders: HashMap::new(),
+            children: HashMap::new(),
+            aliases: HashSet::new(),
+        };
+        for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
+            for parent in linker.order(class).classes.iter().skip(1) {
+                linker.children.entry(*parent).or_default().push(class);
+            }
+        }
+        linker
+    }
+
+    fn run(mut self) -> Map {
+        let n = self.n;
+        for (file, &module) in n.modules.iter().enumerate() {
+            let mut env = self.env(file, module);
+            env.emit = true;
+            self.block(&n.world.files[file].module.body, &mut env);
+        }
+        let methods: HashSet<&str> =
+            n.symbols.iter().filter(|s| s.kind == Kind::Method).map(|s| s.name()).collect();
+        let mut links: Vec<Link> = self.links.into_values().collect();
+        links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
+        let mut unresolved: Vec<Unresolved> = self
+            .unresolved
+            .into_iter()
+            .filter(|u| u.why.starts_with("import") || methods.contains(u.name.as_str()))
+            .collect();
+        unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
+        Map {
+            repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
+            files: n
+                .world
+                .files
+                .iter()
+                .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors })
+                .collect(),
+            symbols: n
+                .symbols
+                .iter()
+                .map(|s| MapSymbol {
+                    file: s.file,
+                    qual: s.qual.clone(),
+                    kind: s.kind,
+                    line: s.line,
+                    end: s.end,
+                    parent: s.parent,
+                })
+                .collect(),
+            links,
+            unresolved,
+        }
+    }
+
+    /// An empty place to read code in. It records nothing until `emit` is set.
+    fn env(&self, file: FileId, from: SymId) -> Env<'a> {
+        Env {
+            file,
+            from,
+            class: None,
+            object: None,
+            class_body: None,
+            self_name: None,
+            layers: Vec::new(),
+            emit: false,
+            given: Vec::new(),
+            yielded: Vec::new(),
+            attrs: HashMap::new(),
+            waiting: Vec::new(),
+        }
+    }
+
+    // ---------- recording ----------
+
+    fn emit(&mut self, env: &Env<'a>, to: SymId, kind: LinkKind, line: Line, likely: bool, why: &[Step]) {
+        if !env.emit || env.from == to {
+            return;
+        }
+        let mut proof = vec![Step { file: env.file, line, what: "used here" }];
+        for step in why {
+            if !proof.iter().any(|p| (p.file, p.line) == (step.file, step.line)) {
+                proof.push(step.clone());
+            }
+        }
+        let link = Link { from: env.from, to, kind, line, likely, proof };
+        let old = self.links.entry((env.from, to, kind, line)).or_insert_with(|| link.clone());
+        if old.likely && !likely {
+            *old = link;
+        }
+    }
+
+    fn unclear(&mut self, env: &Env<'a>, line: Line, name: &str, why: String) {
+        if env.emit && !name.starts_with("__") {
+            self.unresolved.insert(Unresolved { from: env.from, line, name: name.to_string(), why });
+        }
+    }
+
+    // ---------- statements ----------
+
+    /// Reads statements in order. True when the code after them is not reached.
+    fn block(&mut self, body: &'a [Stmt], env: &mut Env<'a>) -> bool {
+        for stmt in body {
+            if self.statement(stmt, env) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Reads each branch from the same starting point and joins what they leave behind.
+    fn branches(&mut self, bodies: Vec<(&'a [Stmt], Option<(String, Val)>)>, env: &mut Env<'a>) -> bool {
+        let Some(start) = env.layers.last().cloned() else {
+            for (body, _) in bodies {
+                self.block(body, env);
+            }
+            return false;
+        };
+        let mut left: Vec<Layer> = Vec::new();
+        for (body, known) in bodies {
+            let mut layer = start.clone();
+            if let Some((name, val)) = known {
+                layer.slots.insert(name, Slot::Value(val));
+            }
+            *env.layers.last_mut().expect("checked above") = layer;
+            if !self.block(body, env) {
+                left.push(env.layers.last().expect("checked above").clone());
+            }
+        }
+        let all_end = left.is_empty();
+        let mut left = left.into_iter();
+        let mut joined = left.next().unwrap_or(start);
+        for layer in left {
+            for (name, slot) in layer.slots {
+                match (joined.slots.get_mut(&name), slot) {
+                    (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
+                    (None, slot) => {
+                        joined.slots.insert(name, slot);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        *env.layers.last_mut().expect("checked above") = joined;
+        all_end
+    }
+
+    fn statement(&mut self, stmt: &'a Stmt, env: &mut Env<'a>) -> bool {
+        match stmt {
+            Stmt::Import { dotted, known_as, line } => {
+                let place = self.n.module(env.file, 0, dotted);
+                self.import(env, place.clone(), dotted, *line);
+                if !env.layers.is_empty() {
+                    let name = known_as.as_deref().unwrap_or(dotted.split('.').next().unwrap_or(dotted));
+                    let place = match known_as {
+                        Some(_) => place,
+                        None => self.n.module(env.file, 0, name),
+                    };
+                    self.bind_import(env, name, place, *line);
+                }
+            }
+            Stmt::From { dotted, up, names, all, line } => {
+                if *all {
+                    let place = self.n.module(env.file, *up, dotted);
+                    self.import(env, place, dotted, *line);
+                }
+                for one in names {
+                    let place = self.n.from_import(env.file, *up, dotted, &one.name);
+                    self.import(env, place.clone(), &one.name, one.line);
+                    if !env.layers.is_empty() {
+                        self.bind_import(env, &one.known_as, place, one.line);
+                    }
+                }
+            }
+            Stmt::Assign { targets, hint, value } => self.assign(targets, hint.as_ref(), value.as_ref(), env),
+            Stmt::Change(target, value) => {
+                self.expr(value, Role::Use, env);
+                self.expr(target, Role::Use, env);
+            }
+            Stmt::Expr(e) => {
+                self.expr(e, Role::Use, env);
+            }
+            Stmt::Return(value, _) => {
+                if let Some(e) = value {
+                    let val = self.expr(e, Role::Use, env);
+                    merge(&mut env.given, val);
+                }
+                return true;
+            }
+            Stmt::Raise(parts) => {
+                for e in parts {
+                    self.expr(e, Role::Use, env);
+                }
+                return true;
+            }
+            Stmt::Jump => return true,
+            Stmt::Global(_) => {}
+            Stmt::If { test, body, other } => {
+                self.expr(test, Role::Use, env);
+                let known = self.narrowed(test, env);
+                return self.branches(vec![(body, known), (other, None)], env);
+            }
+            Stmt::While { test, body, other } => {
+                self.expr(test, Role::Use, env);
+                self.branches(vec![(body, None), (&[], None)], env);
+                self.block(other, env);
+            }
+            Stmt::For { target, over, body, other } => {
+                let val = self.expr(over, Role::Use, env);
+                self.set(target, items(&val), env);
+                self.branches(vec![(body, None), (&[], None)], env);
+                self.block(other, env);
+            }
+            Stmt::With { items, body } => {
+                for (e, target) in items {
+                    let val = self.expr(e, Role::Use, env);
+                    let val = self.enter(val, e.line, env);
+                    if let Some(target) = target {
+                        self.set(target, val, env);
+                    }
+                }
+                return self.block(body, env);
+            }
+            Stmt::Try { body, catches, other, last } => {
+                let before = env.layers.last().cloned();
+                let ended = self.block(body, env) || self.block(other, env);
+                let after = env.layers.last().cloned();
+                let mut left: Vec<Layer> = if ended { Vec::new() } else { after.into_iter().collect() };
+                for catch in catches {
+                    if let (Some(layer), Some(before)) = (env.layers.last_mut(), &before) {
+                        *layer = before.clone();
+                    }
+                    if let Some(error) = &catch.error {
+                        let val = self.expr(error, Role::Use, env);
+                        let val = if matches!(error.kind, ExprKind::Tuple(_)) { items(&val) } else { val };
+                        if let (Some(name), Some(layer)) = (&catch.known_as, env.layers.last_mut()) {
+                            layer.slots.insert(name.clone(), Slot::Value(objects(val)));
+                        }
+                    }
+                    if !self.block(&catch.body, env) {
+                        left.extend(env.layers.last().cloned());
+                    }
+                }
+                let all_end = left.is_empty();
+                let mut left = left.into_iter();
+                if let Some(mut joined) = left.next() {
+                    for layer in left {
+                        for (name, slot) in layer.slots {
+                            match (joined.slots.get_mut(&name), slot) {
+                                (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
+                                (None, slot) => {
+                                    joined.slots.insert(name, slot);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(layer) = env.layers.last_mut() {
+                        *layer = joined;
+                    }
+                }
+                let ended = self.block(last, env);
+                // Outside a function nothing is followed, so the rest is always read.
+                return !env.layers.is_empty() && (all_end || ended);
+            }
+            Stmt::Match { subject, cases } => {
+                self.expr(subject, Role::Use, env);
+                for (patterns, _) in cases {
+                    for p in patterns {
+                        self.expr(p, Role::Use, env);
+                    }
+                }
+                let mut bodies: Vec<(&'a [Stmt], Option<(String, Val)>)> =
+                    cases.iter().map(|(_, body)| (&body[..], None)).collect();
+                bodies.push((&[], None));
+                self.branches(bodies, env);
+            }
+            Stmt::Function(f) => self.define_function(f, env),
+            Stmt::Class(c) => self.define_class(c, env),
+        }
+        false
+    }
+
+    fn import(&mut self, env: &Env<'a>, place: Where, name: &str, line: Line) {
+        match place {
+            Where::Found(found) => {
+                for f in found {
+                    let to = match f.target {
+                        Target::Symbol(s) => s,
+                        Target::File(file) => self.n.modules[file],
+                        _ => continue,
+                    };
+                    self.emit(env, to, LinkKind::Import, line, f.likely, &f.steps);
+                }
+            }
+            Where::Missing(why) => self.unclear(env, line, name, format!("import: {why}")),
+        }
+    }
+
+    fn bind_import(&mut self, env: &mut Env<'a>, name: &str, place: Where, line: Line) {
+        let Where::Found(mut found) = place else { return };
+        for f in &mut found {
+            f.steps.insert(0, Step { file: env.file, line, what: "imported here" });
+        }
+        if let Some(layer) = env.layers.last_mut() {
+            layer.slots.insert(name.to_string(), Slot::Bound(found));
+        }
+    }
+
+    fn assign(&mut self, targets: &'a [Expr], hint: Option<&'a Expr>, value: Option<&'a Expr>, env: &mut Env<'a>) {
+        let from = env.from;
+        // `name = value` at the top of a file: the links belong to that name.
+        if let ([one], true, None) = (targets, env.layers.is_empty(), env.class_body)
+            && let ExprKind::Name(name) = &one.kind
+            && let Some(Target::Symbol(s)) = self.n.lookup(env.file, name).first().map(|f| f.target.clone())
+            && self.n.symbols[s].file == env.file
+        {
+            env.from = s;
+        }
+        let mut val = value.map(|v| self.expr(v, Role::Use, env)).unwrap_or_default();
+        if let Some(hint) = hint {
+            self.expr(hint, Role::Use, env);
+            let hinted = because(self.hint(hint, env), self.step(env, hint.line, "type hint"), true);
+            val = better(hinted, val);
+        }
+        env.from = from;
+        for target in targets {
+            let val = because(val.clone(), self.step(env, target.line, "assigned here"), false);
+            self.set(target, val, env);
+        }
+    }
+
+    fn step(&self, env: &Env<'a>, line: Line, what: &'static str) -> Step {
+        Step { file: env.file, line, what }
+    }
+
+    /// Gives a value to the target of an assignment or a loop.
+    fn set(&mut self, target: &'a Expr, val: Val, env: &mut Env<'a>) {
+        match &target.kind {
+            ExprKind::Name(name) => {
+                let layer = env.layers.iter_mut().rev().find(|l| l.locals.contains(name));
+                if let Some(layer) = layer {
+                    layer.slots.insert(name.clone(), Slot::Value(val));
+                } else if !env.layers.is_empty() {
+                    // A global name
+                    self.expr(target, Role::Use, env);
+                }
+            }
+            ExprKind::Tuple(targets) | ExprKind::List(targets) => {
+                for (i, t) in targets.iter().enumerate() {
+                    self.set(t, at(&val, Some(i), false), env);
+                }
+            }
+            ExprKind::Attr(base, name) => {
+                self.expr(base, Role::Base, env);
+                if let ExprKind::Name(n) = &base.kind
+                    && Some(n.as_str()) == env.self_name
+                {
+                    merge(env.attrs.entry(name.clone()).or_default(), val);
+                }
+            }
+            ExprKind::Index(base, keys) => {
+                self.expr(base, Role::Base, env);
+                let mut key = Vec::new();
+                for k in keys {
+                    key = self.expr(k, Role::Use, env);
+                }
+                self.add_to(base, key, val, env);
+            }
+            _ => {
+                self.expr(target, Role::Use, env);
+            }
+        }
+    }
+
+    /// `list.append(item)` and `dict[key] = item` say what a local list or dict holds.
+    fn add_to(&mut self, container: &Expr, key: Val, item: Val, env: &mut Env<'a>) {
+        let ExprKind::Name(name) = &container.kind else { return };
+        let layer = env.layers.iter_mut().rev().find(|l| l.slots.contains_key(name));
+        if let Some(Slot::Value(val)) = layer.and_then(|l| l.slots.get_mut(name))
+            && depth(&item) < 4
+        {
+            for alt in val {
+                match &mut alt.ty {
+                    Ty::Each(inner) => merge(inner, item.clone()),
+                    Ty::Dict(k, v) => {
+                        merge(k, key.clone());
+                        merge(v, item.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// `if isinstance(x, Ship):` says what `x` is inside.
+    fn narrowed(&mut self, test: &'a Expr, env: &mut Env<'a>) -> Option<(String, Val)> {
+        let ExprKind::Call(f, args) = &test.kind else { return None };
+        let (ExprKind::Name(f), [x, class]) = (&f.kind, &args[..]) else { return None };
+        let ExprKind::Name(x) = &x.value.kind else { return None };
+        if f != "isinstance" {
+            return None;
+        }
+        let val = self.quiet(&class.value, Role::Base, env);
+        let val = if matches!(class.value.kind, ExprKind::Tuple(_)) { items(&val) } else { val };
+        let val = because(objects(val), self.step(env, test.line, "checked here"), false);
+        (!val.is_empty()).then(|| (x.clone(), val))
+    }
+
+    /// What `with value as x` gives to `x`.
+    fn enter(&mut self, val: Val, line: Line, env: &mut Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for alt in val {
+            match &alt.ty {
+                Ty::Object(class) => {
+                    let mut given = Vec::new();
+                    for name in ["__enter__", "__aenter__", "__exit__", "__aexit__"] {
+                        if let Some(m) = self.find_member(*class, name) {
+                            self.emit(env, m, LinkKind::Call, line, alt.likely, &alt.why);
+                            if name.ends_with("enter__") {
+                                merge(&mut given, self.returned(m, Some(*class)));
+                            }
+                        }
+                    }
+                    merge(&mut out, if given.is_empty() { vec![alt] } else { given });
+                }
+                Ty::Each(_) => merge(&mut out, items(&vec![alt])),
+                _ => merge(&mut out, vec![alt]),
+            }
+        }
+        out
+    }
+
+    // ---------- definitions ----------
+
+    fn define_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
+        let Some(id) = self.n.symbol_of(f) else { return };
+        let from = std::mem::replace(&mut env.from, id);
+        for e in &f.decorators {
+            self.expr(e, Role::Use, env);
+            self.named_fixtures(e, env);
+        }
+        for p in &f.params {
+            for e in p.hint.iter().chain(&p.default) {
+                self.expr(e, Role::Use, env);
+            }
+            if let Some(fixture) = self.fixture(f, p, env.file, env.class_body) {
+                self.emit(env, fixture, LinkKind::Ref, p.line, false, &[]);
+            }
+        }
+        if let Some(e) = &f.returns {
+            self.expr(e, Role::Use, env);
+        }
+        if let Some(class) = env.class_body {
+            self.overrides(class, id, f, env);
+        }
+        env.from = from;
+        if env.layers.is_empty() || env.class_body.is_some() {
+            let mut inner = self.env(env.file, id);
+            inner.emit = env.emit;
+            inner.class = env.class_body;
+            inner.object = env.class_body;
+            inner.layers = env.layers.clone();
+            self.function_body(f, &mut inner);
+        } else {
+            self.bind_definition(env, &f.name, id);
+            env.waiting.push((id, f));
+        }
+    }
+
+    fn bind_definition(&mut self, env: &mut Env<'a>, name: &str, id: SymId) {
+        let found = vec![Found { target: Target::Symbol(id), likely: false, steps: Vec::new() }];
+        if let Some(layer) = env.layers.last_mut() {
+            layer.slots.insert(name.to_string(), Slot::Bound(found));
+        }
+    }
+
+    fn overrides(&mut self, class: SymId, id: SymId, f: &Function, env: &Env<'a>) {
+        // A constructor is called on its own class, never through the parent.
+        if matches!(f.name.as_str(), "__init__" | "__new__" | "__post_init__" | "__init_subclass__") {
+            return;
+        }
+        let parents = self.order(class);
+        let above = parents.classes.iter().skip(1).find_map(|c| self.n.member(*c, &f.name));
+        if let Some(above) = above
+            && above != id
+            && self.n.symbols[above].kind == Kind::Method
+        {
+            self.emit(env, above, LinkKind::Overrides, f.line, false, &[]);
+        }
+    }
+
+    fn define_class(&mut self, c: &'a Class, env: &mut Env<'a>) {
+        let Some(id) = self.n.symbol_of(c) else { return };
+        let mut inner = env.clone();
+        inner.from = id;
+        inner.waiting.clear();
+        for e in &c.decorators {
+            self.expr(e, Role::Use, &mut inner);
+            self.named_fixtures(e, &mut inner);
+        }
+        for base in &c.bases {
+            if base.name.is_some() {
+                self.expr(&base.value, Role::Use, &mut inner);
+                continue;
+            }
+            let (parent, keys) = match &base.value.kind {
+                ExprKind::Index(parent, keys) => (&**parent, &keys[..]),
+                _ => (&base.value, &[][..]),
+            };
+            for alt in self.expr(parent, Role::Base, &mut inner) {
+                if let Ty::Class(p) = alt.ty {
+                    self.emit(&inner, p, LinkKind::Inherits, parent.line, alt.likely, &alt.why);
+                }
+            }
+            for k in keys {
+                self.expr(k, Role::Use, &mut inner);
+            }
+        }
+        if !env.layers.is_empty() {
+            self.bind_definition(env, &c.name, id);
+            self.bind_definition(&mut inner, &c.name, id);
+        }
+        inner.class = Some(id);
+        inner.object = Some(id);
+        inner.class_body = Some(id);
+        self.block(&c.body, &mut inner);
+    }
+
+    /// Reads the body of a function. `env` has its class and the layers around it.
+    fn function_body(&mut self, f: &'a Function, env: &mut Env<'a>) {
+        let mut layer = Layer { slots: HashMap::new(), locals: Rc::new(locals(f)) };
+        let is_static = has_decorator(f, "staticmethod");
+        for (i, p) in f.params.iter().enumerate() {
+            if i == 0
+                && !is_static
+                && !p.spread
+                && let (Some(_), Some(object)) = (env.class, env.object)
+                && self.n.symbols[env.from].kind == Kind::Method
+            {
+                env.self_name = Some(&p.name);
+                let of_class = has_decorator(f, "classmethod")
+                    || matches!(f.name.as_str(), "__new__" | "__init_subclass__" | "__class_getitem__");
+                let ty = if of_class { Ty::Class(object) } else { Ty::Object(object) };
+                layer.slots.insert(p.name.clone(), Slot::Value(one(ty)));
+                continue;
+            }
+            let val = self.param(f, p, env);
+            layer.slots.insert(p.name.clone(), Slot::Value(val));
+        }
+        env.class_body = None;
+        env.layers.push(layer);
+        self.block(&f.body, env);
+        for (id, inner) in std::mem::take(&mut env.waiting) {
+            let mut inside = env.clone();
+            inside.from = id;
+            self.function_body(inner, &mut inside);
+            for (name, val) in inside.attrs {
+                merge(env.attrs.entry(name).or_default(), val);
+            }
+        }
+        env.layers.pop();
+    }
+
+    fn param(&mut self, f: &'a Function, p: &'a Param, env: &mut Env<'a>) -> Val {
+        let mut val = Vec::new();
+        if let Some(hint) = &p.hint {
+            let step = self.step(env, hint.line, "type hint");
+            val = because(self.hint(hint, env), step, true);
+        }
+        if !informative(&val)
+            && let Some(default) = &p.default
+        {
+            let given = self.quiet(default, Role::Use, env);
+            val = better(val, because(given, self.step(env, default.line, "default value"), true));
+        }
+        if val.is_empty()
+            && let Some(fixture) = self.fixture(f, p, env.file, env.class)
+        {
+            let given = self.unwrapped(fixture);
+            val = because(given, self.step(env, p.line, "test fixture"), true);
+        }
+        match p.spread {
+            true => each(val),
+            false => val,
+        }
+    }
+
+    // ---------- test fixtures ----------
+
+    /// pytest gives a test the fixture that has the name of its parameter.
+    fn fixture(&self, f: &Function, p: &Param, file: FileId, class: Option<SymId>) -> Option<SymId> {
+        let takes = f.name.starts_with("test") || fixture_name(f).is_some();
+        if !takes || p.default.is_some() || p.spread || !self.n.world.files[file].is_test {
+            return None;
+        }
+        self.find_fixture(&p.name, file, class).filter(|s| self.n.symbol_of(f) != Some(*s))
+    }
+
+    fn find_fixture(&self, name: &str, file: FileId, class: Option<SymId>) -> Option<SymId> {
+        let is_fixture = |s: SymId| {
+            self.n.symbols[s].defs.iter().any(|d| matches!(d, Def::Function(f) if fixture_name(f) == Some(name)))
+        };
+        if let Some(s) = class.and_then(|c| self.n.member(c, name)).filter(|s| is_fixture(*s)) {
+            return Some(s);
+        }
+        let here = &self.n.world.files[file];
+        let mut places = vec![file];
+        let mut dir = Some(here.dir());
+        while let Some(d) = dir {
+            let path = crate::world::join(d, "conftest.py");
+            places.extend(self.n.file_at(here.repo, &path));
+            dir = if d.is_empty() { None } else { Some(d.rsplit_once('/').map_or("", |(up, _)| up)) };
+        }
+        places.into_iter().find_map(|place| {
+            let direct = self.n.lookup(place, name).into_iter().find_map(|f| match f.target {
+                Target::Symbol(s) if is_fixture(s) => Some(s),
+                _ => None,
+            });
+            direct.or_else(|| self.n.functions_in(place).filter(|s| is_fixture(*s)).min())
+        })
+    }
+
+    /// `@pytest.mark.usefixtures("name")`
+    fn named_fixtures(&mut self, decorator: &Expr, env: &mut Env<'a>) {
+        let ExprKind::Call(f, args) = &decorator.kind else { return };
+        if last_name(f) != Some("usefixtures") {
+            return;
+        }
+        for arg in args {
+            if let ExprKind::Text(name) = &arg.value.kind
+                && let Some(fixture) = self.find_fixture(name, env.file, env.class_body)
+            {
+                self.emit(env, fixture, LinkKind::Ref, arg.value.line, false, &[]);
+            }
+        }
+    }
+
+    // ---------- classes ----------
+
+    /// The class and its parents, in the order Python looks for a method.
+    fn order(&mut self, class: SymId) -> Rc<Order> {
+        if let Some(known) = self.orders.get(&class) {
+            return known.clone();
+        }
+        // While it is being worked out, a class that inherits from itself ends here.
+        self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true }));
+        let (mut parents, mut outside) = (Vec::new(), false);
+        let n = self.n;
+        for def in &n.symbols[class].defs {
+            let Def::Class(c) = def else { continue };
+            let env = self.env(n.symbols[class].file, class);
+            for base in c.bases.iter().filter(|b| b.name.is_none()) {
+                let parent = match &base.value.kind {
+                    ExprKind::Index(parent, _) => parent,
+                    _ => &base.value,
+                };
+                let found = self.place(parent, &env);
+                outside |= found.is_empty();
+                for f in found {
+                    match f.target {
+                        Target::Symbol(s) if n.symbols[s].kind == Kind::Class => {
+                            if s != class && !parents.contains(&s) {
+                                parents.push(s);
+                            }
+                        }
+                        Target::Outside(name) => {
+                            let last = name.rsplit('.').next().unwrap_or("");
+                            outside |= !PLAIN_PARENTS.contains(&last);
+                        }
+                        _ => outside = true,
+                    }
+                }
+            }
+        }
+        let mut lists: Vec<Vec<SymId>> = Vec::new();
+        for p in &parents {
+            let above = self.order(*p);
+            outside |= above.outside;
+            lists.push(above.classes.clone());
+        }
+        lists.push(parents);
+        let mut classes = vec![class];
+        loop {
+            lists.retain(|l| !l.is_empty());
+            let Some(first) = lists.first().map(|l| l[0]) else { break };
+            let next = lists
+                .iter()
+                .map(|l| l[0])
+                .find(|c| !lists.iter().any(|l| l[1..].contains(c)))
+                .unwrap_or(first);
+            if !classes.contains(&next) {
+                classes.push(next);
+            }
+            for l in &mut lists {
+                l.retain(|c| *c != next);
+            }
+        }
+        let order = Rc::new(Order { classes, outside });
+        self.orders.insert(class, order.clone());
+        order
+    }
+
+    fn find_member(&mut self, class: SymId, name: &str) -> Option<SymId> {
+        self.order(class).classes.iter().find_map(|c| self.n.member(*c, name))
+    }
+
+    fn find_attr(&mut self, class: SymId, name: &str) -> Val {
+        for c in &self.order(class).classes {
+            if let Some(val) = self.class_attrs(*c).get(name).filter(|v| !v.is_empty()) {
+                return val.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    fn has_attr(&mut self, class: SymId, name: &str) -> bool {
+        self.order(class).classes.iter().any(|c| self.class_attrs(*c).contains_key(name))
+    }
+
+    /// Values that the class itself sets, on the class or on `self`
+    fn class_attrs(&mut self, class: SymId) -> Rc<HashMap<String, Val>> {
+        if let Some(known) = self.attrs.get(&class) {
+            return known.clone();
+        }
+        self.attrs.insert(class, Rc::default());
+        let n = self.n;
+        let symbol = &n.symbols[class];
+        let is_enum = symbol.defs.iter().any(|d| {
+            matches!(d, Def::Class(c) if c.bases.iter().any(|b| last_name(&b.value).is_some_and(|n| n.ends_with("Enum"))))
+        });
+        let mut attrs: HashMap<String, Val> = HashMap::new();
+        let mut env = self.env(symbol.file, class);
+        env.class = Some(class);
+        env.object = Some(class);
+        for def in &symbol.defs {
+            let Def::Class(c) = def else { continue };
+            env.class_body = Some(class);
+            for stmt in &c.body {
+                let Stmt::Assign { targets, hint, value } = stmt else { continue };
+                let mut val = value.as_ref().map(|v| self.quiet(v, Role::Use, &mut env)).unwrap_or_default();
+                if let Some(hint) = hint {
+                    let step = self.step(&env, hint.line, "type hint");
+                    val = better(because(self.hint(hint, &mut env), step, true), val);
+                }
+                if is_enum {
+                    val = one(Ty::Object(class));
+                }
+                for target in targets {
+                    if let ExprKind::Name(name) = &target.kind {
+                        let step = self.step(&env, target.line, "set here");
+                        merge(attrs.entry(name.clone()).or_default(), because(val.clone(), step, false));
+                    }
+                }
+            }
+            self.attrs.insert(class, Rc::new(attrs.clone()));
+            let mut methods: Vec<&'a Function> = functions(&c.body);
+            methods.sort_by_key(|f| f.name != "__init__");
+            for f in methods {
+                let Some(id) = n.symbol_of(f) else { continue };
+                let mut inner = self.env(symbol.file, id);
+                inner.class = Some(class);
+                inner.object = Some(class);
+                self.function_body(f, &mut inner);
+                let added = !inner.attrs.is_empty();
+                for (name, val) in inner.attrs {
+                    let old = attrs.entry(name).or_default();
+                    // A type hint on the class says more than one value set later.
+                    if !old.iter().any(|a| matches!(a.ty, Ty::Object(_))) || f.name == "__init__" {
+                        merge(old, val);
+                    }
+                }
+                if added {
+                    self.attrs.insert(class, Rc::new(attrs.clone()));
+                }
+            }
+        }
+        let attrs = Rc::new(attrs);
+        self.attrs.insert(class, attrs.clone());
+        attrs
+    }
+
+    // ---------- functions and variables ----------
+
+    /// What calling a function gives back
+    fn returned(&mut self, function: SymId, object: Option<SymId>) -> Val {
+        let key = (function, object);
+        if let Some(known) = self.returns.get(&key) {
+            return known.clone().unwrap_or_default();
+        }
+        self.returns.insert(key, None);
+        let n = self.n;
+        let symbol = &n.symbols[function];
+        let defs: Vec<&'a Function> =
+            symbol.defs.iter().filter_map(|d| if let Def::Function(f) = d { Some(*f) } else { None }).collect();
+        let first_is_property = defs.first().is_some_and(|f| is_property(f));
+        let f = match first_is_property {
+            true => defs.first().copied(),
+            false => defs.last().copied(),
+        };
+        let mut val = Vec::new();
+        if let Some(f) = f {
+            let mut env = self.env(symbol.file, function);
+            env.class = symbol.parent.filter(|p| n.symbols[*p].kind == Kind::Class);
+            env.object = object.or(env.class);
+            let says_nothing = matches!(&f.returns, Some(Expr { kind: ExprKind::Nothing, .. }));
+            if let Some(hint) = &f.returns {
+                let step = self.step(&env, hint.line, "return type");
+                val = because(self.hint(hint, &mut env), step, true);
+            }
+            if !informative(&val) && !says_nothing {
+                self.function_body(f, &mut env);
+                let given = match env.yielded.is_empty() {
+                    true => env.given,
+                    false => each(env.yielded),
+                };
+                val = better(val, because(given, Step { file: symbol.file, line: f.line, what: "returned here" }, false));
+            }
+        }
+        self.returns.insert(key, Some(val.clone()));
+        val
+    }
+
+    /// What a function gives to FastAPI or pytest, which also run one that uses `yield`.
+    fn unwrapped(&mut self, function: SymId) -> Val {
+        let val = self.returned(function, None);
+        let is_generator = self.n.symbols[function]
+            .defs
+            .iter()
+            .any(|d| matches!(d, Def::Function(f) if has_yield(&f.body)));
+        match is_generator && val.iter().any(|a| matches!(a.ty, Ty::Each(_))) {
+            true => items(&val),
+            false => val,
+        }
+    }
+
+    fn variable(&mut self, symbol: SymId) -> Val {
+        if let Some(known) = self.values.get(&symbol) {
+            return known.clone().unwrap_or_default();
+        }
+        self.values.insert(symbol, None);
+        let n = self.n;
+        let s = &n.symbols[symbol];
+        let mut env = self.env(s.file, symbol);
+        let mut val = Vec::new();
+        for def in &s.defs {
+            let Def::Value { hint, value } = def else { continue };
+            let given = value.map(|v| self.quiet(v, Role::Use, &mut env)).unwrap_or_default();
+            let hinted = match hint {
+                Some(h) => because(self.hint(h, &mut env), self.step(&env, h.line, "type hint"), true),
+                None => Vec::new(),
+            };
+            merge(&mut val, better(hinted, given));
+        }
+        let val = because(val, Step { file: s.file, line: s.line, what: "assigned here" }, false);
+        self.values.insert(symbol, Some(val.clone()));
+        val
+    }
+
+    // ---------- expressions ----------
+
+    /// Works out a value without recording anything.
+    fn quiet(&mut self, e: &'a Expr, role: Role, env: &mut Env<'a>) -> Val {
+        let emit = std::mem::replace(&mut env.emit, false);
+        let val = self.expr(e, role, env);
+        env.emit = emit;
+        val
+    }
+
+    fn expr(&mut self, e: &'a Expr, role: Role, env: &mut Env<'a>) -> Val {
+        use ExprKind::*;
+        match &e.kind {
+            Name(name) => self.name(name, e.line, role, env),
+            Attr(base, name) => {
+                let val = self.expr(base, Role::Base, env);
+                self.attr(val, name, e.line, role, env)
+            }
+            Call(function, args) => self.call(e, function, args, env),
+            Index(base, keys) => {
+                let val = self.expr(base, Role::Base, env);
+                for k in keys {
+                    self.expr(k, Role::Use, env);
+                }
+                let mut out = Vec::new();
+                for alt in &val {
+                    match alt.ty {
+                        // `Repository[Ship]`
+                        Ty::Class(c) => {
+                            self.emit(env, c, LinkKind::Ref, base.line, alt.likely, &alt.why);
+                            out.push(alt.clone());
+                        }
+                        Ty::Object(c) => {
+                            if let Some(m) = self.find_member(c, "__getitem__") {
+                                self.emit(env, m, LinkKind::Call, base.line, alt.likely, &alt.why);
+                                merge(&mut out, self.returned(m, Some(c)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let key = match &keys[..] {
+                    [Expr { kind: Int(i), .. }] => Some(*i),
+                    _ => None,
+                };
+                let is_slice = matches!(&keys[..], [Expr { kind: Slice(_), .. }]);
+                merge(&mut out, at(&val, key, is_slice));
+                out
+            }
+            Text(_) => outside("builtins.str"),
+            Format(parts) => {
+                for part in parts {
+                    if let Part::Value(v) = part {
+                        self.expr(v, Role::Use, env);
+                    }
+                }
+                outside("builtins.str")
+            }
+            Nothing => Vec::new(),
+            Int(_) | Plain => outside("builtins.int"),
+            Await(inner) => self.expr(inner, Role::Use, env),
+            List(all) => {
+                let mut inner = Vec::new();
+                for item in all {
+                    merge(&mut inner, self.expr(item, Role::Use, env));
+                }
+                each(inner)
+            }
+            Tuple(all) => {
+                let inner: Vec<Val> = all.iter().map(|i| self.expr(i, Role::Use, env)).collect();
+                if inner.iter().any(|v| depth(v) > 4) { Vec::new() } else { one(Ty::Tuple(inner)) }
+            }
+            Dict(pairs) => {
+                let (mut keys, mut values) = (Vec::new(), Vec::new());
+                for (k, v) in pairs {
+                    let val = self.expr(v, Role::Use, env);
+                    match k {
+                        Some(k) => {
+                            merge(&mut keys, self.expr(k, Role::Use, env));
+                            merge(&mut values, val);
+                        }
+                        None => merge(&mut values, at(&val, None, false)),
+                    }
+                }
+                if depth(&values) > 4 { Vec::new() } else { one(Ty::Dict(keys, values)) }
+            }
+            Binary(op, left, right) => {
+                let mut left = self.expr(left, Role::Use, env);
+                let right = self.expr(right, Role::Use, env);
+                match op.as_str() {
+                    "or" | "|" => {
+                        merge(&mut left, right);
+                        left
+                    }
+                    "and" => right,
+                    "+" if left.is_empty() => right,
+                    _ => left.into_iter().filter(|a| matches!(a.ty, Ty::Each(_) | Ty::Outside(_) | Ty::Result(_))).collect(),
+                }
+            }
+            Choice { yes, test, no } => {
+                self.expr(test, Role::Use, env);
+                let mut val = self.expr(yes, Role::Use, env);
+                merge(&mut val, self.expr(no, Role::Use, env));
+                val
+            }
+            Lambda(params, body) => {
+                let mut layer = Layer::default();
+                layer.locals = Rc::new(params.iter().map(|p| p.name.clone()).collect());
+                for p in params {
+                    let val = p.default.as_ref().map(|d| self.expr(d, Role::Use, env)).unwrap_or_default();
+                    layer.slots.insert(p.name.clone(), Slot::Value(val));
+                }
+                env.layers.push(layer);
+                self.expr(body, Role::Use, env);
+                env.layers.pop();
+                Vec::new()
+            }
+            Comprehension { shape, items: parts_out, parts } => {
+                let mut layer = Layer::default();
+                layer.locals = Rc::new(
+                    parts
+                        .iter()
+                        .filter_map(|p| if let CompPart::For(t, _) = p { Some(target_names(t)) } else { None })
+                        .flatten()
+                        .map(|(n, _)| n.to_string())
+                        .collect(),
+                );
+                env.layers.push(layer);
+                for part in parts {
+                    match part {
+                        CompPart::For(target, over) => {
+                            let val = self.expr(over, Role::Use, env);
+                            self.set(target, items(&val), env);
+                        }
+                        CompPart::If(test) => {
+                            self.expr(test, Role::Use, env);
+                            if let Some((name, val)) = self.narrowed(test, env)
+                                && let Some(layer) = env.layers.last_mut()
+                            {
+                                layer.slots.insert(name, Slot::Value(val));
+                            }
+                        }
+                    }
+                }
+                let mut vals: Vec<Val> = parts_out.iter().map(|i| self.expr(i, Role::Use, env)).collect();
+                env.layers.pop();
+                let last = vals.pop().unwrap_or_default();
+                match shape {
+                    Shape::List => each(last),
+                    Shape::Dict if depth(&last) > 4 => Vec::new(),
+                    Shape::Dict => one(Ty::Dict(vals.pop().unwrap_or_default(), last)),
+                }
+            }
+            Named(name, value) => {
+                let val = self.expr(value, Role::Use, env);
+                let layer = env.layers.iter_mut().rev().find(|l| l.locals.contains(name));
+                if let Some(layer) = layer {
+                    layer.slots.insert(name.clone(), Slot::Value(val.clone()));
+                }
+                val
+            }
+            Yield(value) => {
+                if let Some(v) = value {
+                    let val = self.expr(v, Role::Use, env);
+                    merge(&mut env.yielded, val);
+                }
+                Vec::new()
+            }
+            Slice(parts) | Other(parts) => {
+                for p in parts {
+                    self.expr(p, Role::Use, env);
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn name(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
+        for layer in env.layers.iter().rev() {
+            match layer.slots.get(name) {
+                Some(Slot::Value(val)) => return val.clone(),
+                Some(Slot::Bound(found)) => {
+                    let found = found.clone();
+                    return self.found(found, role, line, env);
+                }
+                None if layer.locals.contains(name) => return Vec::new(),
+                None => {}
+            }
+        }
+        if let Some(class) = env.class_body {
+            if let Some(member) = self.n.member(class, name) {
+                let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
+                return self.found(found, role, line, env);
+            }
+            if let Some(val) = self.attrs.get(&class).and_then(|a| a.get(name)) {
+                return val.clone();
+            }
+        }
+        let found = self.n.lookup(env.file, name);
+        if found.is_empty() && self.n.is_builtin(name) {
+            return outside(&format!("builtins.{name}"));
+        }
+        self.found(found, role, line, env)
+    }
+
+    /// Records the use of a name and gives its value.
+    fn found(&mut self, found: Vec<Found>, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for f in found {
+            let alt = |ty| Alt { ty, likely: f.likely, why: f.steps.clone() };
+            match f.target {
+                Target::Symbol(s) => match self.n.symbols[s].kind {
+                    Kind::Class => {
+                        if role == Role::Use {
+                            self.emit(env, s, LinkKind::Ref, line, f.likely, &f.steps);
+                        }
+                        out.push(alt(Ty::Class(s)));
+                    }
+                    Kind::Function | Kind::Method => {
+                        if role != Role::Callee {
+                            self.emit(env, s, LinkKind::Ref, line, f.likely, &f.steps);
+                        }
+                        out.push(alt(Ty::Function(s, None)));
+                    }
+                    Kind::Variable => {
+                        self.emit(env, s, LinkKind::Ref, line, f.likely, &f.steps);
+                        let mut val = self.variable(s);
+                        for step in f.steps.iter().rev() {
+                            val.iter_mut().for_each(|a| a.why.insert(0, step.clone()));
+                        }
+                        merge(&mut out, val);
+                    }
+                    Kind::Module => {}
+                },
+                Target::File(file) => out.push(alt(Ty::Module(file))),
+                Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),
+                Target::Outside(ref name) => out.push(alt(Ty::Outside(name.clone()))),
+            }
+        }
+        out
+    }
+
+    /// Records the use of `value.name` and gives its value.
+    fn attr(&mut self, base: Val, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
+        if base.is_empty() && role == Role::Callee {
+            self.unclear(env, line, name, "the type of the object is not known".into());
+        }
+        let mut out = Vec::new();
+        for alt in base {
+            let got = match &alt.ty {
+                Ty::Module(file) => {
+                    let mut found = self.n.lookup(*file, name);
+                    if found.is_empty() {
+                        found = self.n.submodule(&Target::File(*file), name);
+                    }
+                    with_why(&mut found, &alt);
+                    self.found(found, role, line, env)
+                }
+                Ty::Dir(repo, dir) => {
+                    let mut found = self.n.submodule(&Target::Dir(*repo, dir.clone()), name);
+                    with_why(&mut found, &alt);
+                    self.found(found, role, line, env)
+                }
+                Ty::Class(class) => {
+                    let class = *class;
+                    match self.find_member(class, name) {
+                        Some(m) => self.use_member(m, class, &alt, role, line, env),
+                        None => {
+                            self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
+                            let val = self.find_attr(class, name);
+                            if val.is_empty() && self.order(class).outside {
+                                one(Ty::Result("a parent class".into()))
+                            } else {
+                                val
+                            }
+                        }
+                    }
+                }
+                Ty::Object(class) if name == "__class__" => one(Ty::Class(*class)),
+                Ty::Object(class) => {
+                    let class = *class;
+                    match self.find_member(class, name) {
+                        Some(m) => self.use_member(m, class, &alt, role, line, env),
+                        None => self.object_attr(class, name, &alt, role, line, env),
+                    }
+                }
+                Ty::Super(class, object) => {
+                    let order = self.order(*object);
+                    let after = order.classes.iter().skip_while(|c| *c != class).skip(1);
+                    let member = after.copied().find_map(|c| self.n.member(c, name));
+                    match member {
+                        Some(m) => self.use_member(m, *object, &alt, role, line, env),
+                        None => one(Ty::Outside("builtins.object".into())),
+                    }
+                }
+                Ty::Each(_) | Ty::Dict(..) | Ty::Tuple(_) => {
+                    one(Ty::Method(Box::new(alt.ty.clone()), name.to_string()))
+                }
+                Ty::Outside(from) if from.starts_with("builtins.") => outside("builtins.object"),
+                Ty::Outside(from) => outside(&format!("{from}.{name}")),
+                Ty::Result(from) => {
+                    if role == Role::Callee {
+                        self.unclear(env, line, name, format!("the object comes from {from}, which was not read"));
+                    }
+                    one(Ty::Result(from.clone()))
+                }
+                Ty::Function(..) | Ty::Method(..) => outside("builtins.object"),
+            };
+            merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+        }
+        out
+    }
+
+    fn use_member(&mut self, member: SymId, object: SymId, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let symbol = &self.n.symbols[member];
+        if symbol.kind == Kind::Class {
+            if role == Role::Use {
+                self.emit(env, member, LinkKind::Ref, line, alt.likely, &alt.why);
+            }
+            return one(Ty::Class(member));
+        }
+        let on_object = matches!(alt.ty, Ty::Object(_) | Ty::Super(..));
+        let property = symbol.defs.iter().any(|d| matches!(d, Def::Function(f) if is_property(f)));
+        if property && on_object {
+            self.emit(env, member, LinkKind::Ref, line, alt.likely, &alt.why);
+            return self.returned(member, Some(object));
+        }
+        if role != Role::Callee {
+            self.emit(env, member, LinkKind::Ref, line, alt.likely, &alt.why);
+        }
+        one(Ty::Function(member, Some(object)))
+    }
+
+    /// An attribute that is no method of the class itself
+    fn object_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let val = self.find_attr(class, name);
+        if !val.is_empty() {
+            return val;
+        }
+        if self.has_attr(class, name) {
+            if role == Role::Callee {
+                self.unclear(env, line, name, "the type of the object is not known".into());
+            }
+            return Vec::new();
+        }
+        // A class made to be mixed into others uses what those others have.
+        let mut out = Vec::new();
+        let mut members: Vec<SymId> = Vec::new();
+        for child in self.children.get(&class).cloned().unwrap_or_default() {
+            match self.find_member(child, name) {
+                Some(m) if members.contains(&m) => {}
+                Some(m) => {
+                    members.push(m);
+                    let place = &self.n.symbols[child];
+                    let mut mixed = alt.clone();
+                    mixed.likely = true;
+                    mixed.why.push(Step { file: place.file, line: place.line, what: "mixed in here" });
+                    merge(&mut out, self.use_member(m, child, &mixed, role, line, env));
+                }
+                None => merge(&mut out, self.find_attr(child, name)),
+            }
+        }
+        if out.is_empty() {
+            if self.order(class).outside {
+                return self.attr(one(Ty::Result("a parent class".into())), name, line, role, env);
+            }
+            if role == Role::Callee {
+                self.unclear(env, line, name, "the class has no such method".into());
+            }
+        }
+        out
+    }
+
+    // ---------- calls ----------
+
+    fn call(&mut self, e: &'a Expr, function: &'a Expr, args: &'a [Arg], env: &mut Env<'a>) -> Val {
+        if let (ExprKind::Name(name), Some(class)) = (&function.kind, env.class)
+            && name == "super"
+        {
+            return one(Ty::Super(class, env.object.unwrap_or(class)));
+        }
+        let callee = self.expr(function, Role::Callee, env);
+        let given: Vec<Val> = args.iter().map(|a| self.expr(&a.value, Role::Use, env)).collect();
+        if let ExprKind::Attr(container, method) = &function.kind
+            && matches!(method.as_str(), "append" | "add" | "appendleft")
+            && let Some(item) = given.first()
+        {
+            self.add_to(container, Vec::new(), item.clone(), env);
+        }
+        self.named_in_text(function, &callee, args, &given, env);
+
+        let known = callee.iter().filter(|a| matches!(a.ty, Ty::Function(..) | Ty::Class(_) | Ty::Object(_))).count();
+        let mut out = Vec::new();
+        for alt in &callee {
+            let likely = alt.likely || known > 1;
+            let got = match &alt.ty {
+                Ty::Function(f, object) => {
+                    self.emit(env, *f, LinkKind::Call, e.line, likely, &alt.why);
+                    let object = object.filter(|_| self.n.symbols[*f].kind == Kind::Method);
+                    self.returned(*f, object)
+                }
+                Ty::Class(c) => {
+                    self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
+                    if let Some(init) = self.find_member(*c, "__init__") {
+                        self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
+                    }
+                    let step = self.step(env, e.line, "created here");
+                    because(one(Ty::Object(*c)), step, false)
+                }
+                Ty::Object(c) => match self.find_member(*c, "__call__") {
+                    Some(m) => {
+                        self.emit(env, m, LinkKind::Call, e.line, likely, &alt.why);
+                        self.returned(m, Some(*c))
+                    }
+                    None => Vec::new(),
+                },
+                Ty::Method(container, name) => method(container, name, &given),
+                Ty::Outside(name) => self.outside_call(name, args, &given, env),
+                Ty::Result(name) => one(Ty::Result(name.clone())),
+                _ => Vec::new(),
+            };
+            merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
+        }
+        out
+    }
+
+    fn outside_call(&mut self, name: &str, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Val {
+        let first = given.first().cloned().unwrap_or_default();
+        let last = name.rsplit('.').next().unwrap_or(name);
+        if let Some(builtin) = name.strip_prefix("builtins.") {
+            return match builtin {
+                "list" | "set" | "frozenset" | "tuple" | "sorted" | "reversed" | "iter" | "filter" | "aiter" => {
+                    each(items(given.last().unwrap_or(&first)))
+                }
+                "enumerate" => each(one(Ty::Tuple(vec![outside("builtins.int"), items(&first)]))),
+                "zip" => each(one(Ty::Tuple(given.iter().map(items).collect()))),
+                "next" | "anext" => items(&first),
+                "max" | "min" if given.len() == 1 => items(&first),
+                "dict" if given.is_empty() => one(Ty::Dict(Vec::new(), Vec::new())),
+                "dict" => first,
+                "type" => first
+                    .into_iter()
+                    .filter_map(|a| match a.ty {
+                        Ty::Object(c) => Some(Alt { ty: Ty::Class(c), ..a }),
+                        _ => None,
+                    })
+                    .collect(),
+                "getattr" => match args.get(1).map(|a| &a.value.kind) {
+                    Some(ExprKind::Text(attr)) => self.attr(first, attr, args[1].value.line, Role::Use, env),
+                    _ => Vec::new(),
+                },
+                _ => outside("builtins.object"),
+            };
+        }
+        match last {
+            "Depends" | "Security" => {
+                let mut out = Vec::new();
+                for alt in first {
+                    let got = match alt.ty {
+                        Ty::Function(f, _) => self.unwrapped(f),
+                        Ty::Class(c) => one(Ty::Object(c)),
+                        Ty::Object(c) => match self.find_member(c, "__call__") {
+                            Some(m) => self.returned(m, Some(c)),
+                            None => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                }
+                out
+            }
+            "cast" if name == "typing.cast" => {
+                args.first().map(|a| self.hint(&a.value, env)).unwrap_or_default()
+            }
+            "gather" if name == "asyncio.gather" => one(Ty::Tuple(given.to_vec())),
+            "run" | "wait_for" | "shield" | "create_task" | "ensure_future" if name.starts_with("asyncio.") => first,
+            "copy" | "deepcopy" if name.starts_with("copy.") => first,
+            "replace" if name == "dataclasses.replace" => first,
+            "partial" if name == "functools.partial" => first,
+            "defaultdict" | "OrderedDict" => {
+                let made = first.iter().flat_map(|a| match &a.ty {
+                    Ty::Class(c) => one(Ty::Object(*c)),
+                    Ty::Outside(n) if n == "builtins.list" || n == "builtins.set" => one(Ty::Each(Vec::new())),
+                    Ty::Outside(n) if n == "builtins.dict" => one(Ty::Dict(Vec::new(), Vec::new())),
+                    _ => Vec::new(),
+                });
+                one(Ty::Dict(Vec::new(), made.collect()))
+            }
+            "deque" => each(items(&first)),
+            // A class by its name: the result is an object of it, so never one of ours.
+            _ if last.starts_with(|c: char| c.is_uppercase()) => outside(name),
+            _ => one(Ty::Result(name.to_string())),
+        }
+    }
+
+    /// `patch("app.ships.sail")` and `patch.object(ships, "sail")` name a symbol in text.
+    fn named_in_text(&mut self, function: &Expr, callee: &Val, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) {
+        if !matches!(last_name(function), Some("patch" | "setattr" | "object" | "spy" | "delattr"))
+            || callee.iter().any(|a| matches!(a.ty, Ty::Function(..) | Ty::Class(_)))
+        {
+            return;
+        }
+        let text = |i: usize| match args.get(i).map(|a| &a.value) {
+            Some(Expr { kind: ExprKind::Text(t), line }) => Some((t, *line)),
+            _ => None,
+        };
+        if let Some((dotted, line)) = text(0) {
+            for f in self.n.dotted(env.file, dotted) {
+                if let Target::Symbol(s) = f.target {
+                    self.emit(env, s, LinkKind::Ref, line, f.likely, &f.steps);
+                }
+            }
+        } else if let (Some((name, line)), Some(base)) = (text(1), given.first()) {
+            self.attr(base.clone(), name, line, Role::Use, env);
+        }
+    }
+
+    // ---------- type hints ----------
+
+    /// What a name or `a.b` in a type hint points to, without recording anything
+    fn place(&mut self, e: &Expr, env: &Env<'a>) -> Vec<Found> {
+        match &e.kind {
+            ExprKind::Name(name) => {
+                for layer in env.layers.iter().rev() {
+                    match layer.slots.get(name) {
+                        Some(Slot::Bound(found)) => return found.clone(),
+                        Some(Slot::Value(_)) => return Vec::new(),
+                        None => {}
+                    }
+                }
+                if let Some(member) = env.class_body.or(env.class).and_then(|c| self.n.member(c, name))
+                    && self.n.symbols[member].kind == Kind::Class
+                {
+                    return vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
+                }
+                let found = self.n.lookup(env.file, name);
+                if found.is_empty() && self.n.is_builtin(name) {
+                    let target = Target::Outside(format!("builtins.{name}"));
+                    return vec![Found { target, likely: false, steps: Vec::new() }];
+                }
+                found
+            }
+            ExprKind::Attr(base, name) => {
+                let mut out = Vec::new();
+                for base in self.place(base, env) {
+                    let mut found = match &base.target {
+                        Target::File(f) => {
+                            let found = self.n.lookup(*f, name);
+                            if found.is_empty() { self.n.submodule(&base.target, name) } else { found }
+                        }
+                        Target::Dir(..) => self.n.submodule(&base.target, name),
+                        Target::Symbol(s) => {
+                            let member = self.n.member(*s, name);
+                            member
+                                .map(|m| Found { target: Target::Symbol(m), likely: false, steps: Vec::new() })
+                                .into_iter()
+                                .collect()
+                        }
+                        Target::Outside(o) => {
+                            let target = Target::Outside(format!("{o}.{name}"));
+                            vec![Found { target, likely: false, steps: Vec::new() }]
+                        }
+                    };
+                    for f in &mut found {
+                        f.likely |= base.likely;
+                        f.steps.splice(0..0, base.steps.iter().cloned());
+                    }
+                    out.extend(found);
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The value that a type hint describes
+    fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
+        use ExprKind::*;
+        match &e.kind {
+            Name(_) | Attr(..) => {
+                let mut out = Vec::new();
+                for f in self.place(e, env) {
+                    let got = match &f.target {
+                        Target::Symbol(s) => match self.n.symbols[*s].kind {
+                            Kind::Class => one(Ty::Object(*s)),
+                            Kind::Variable => self.alias(*s),
+                            _ => Vec::new(),
+                        },
+                        Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
+                            "Self" => env.object.map(|c| one(Ty::Object(c))).unwrap_or_default(),
+                            "Any" | "object" | "Optional" | "Union" => Vec::new(),
+                            "list" | "List" | "set" | "Set" | "Sequence" | "Iterable" | "Iterator" | "tuple" => {
+                                one(Ty::Each(Vec::new()))
+                            }
+                            "dict" | "Dict" | "Mapping" => one(Ty::Dict(Vec::new(), Vec::new())),
+                            _ => outside(name),
+                        },
+                        _ => Vec::new(),
+                    };
+                    let from = Alt { ty: Ty::Outside(String::new()), likely: f.likely, why: f.steps.clone() };
+                    merge(&mut out, got.into_iter().map(|a| add_why(a, &from)).collect());
+                }
+                out
+            }
+            Binary(_, left, right) => {
+                let mut val = self.hint(left, env);
+                merge(&mut val, self.hint(right, env));
+                val
+            }
+            Index(base, keys) => self.generic(base, keys, env),
+            _ => Vec::new(),
+        }
+    }
+
+    fn generic(&mut self, base: &'a Expr, keys: &'a [Expr], env: &mut Env<'a>) -> Val {
+        let mut out = Vec::new();
+        for f in self.place(base, env) {
+            let got = match &f.target {
+                Target::Symbol(s) if self.n.symbols[*s].kind == Kind::Class => one(Ty::Object(*s)),
+                Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
+                    "Optional" | "ClassVar" | "Final" | "Required" | "NotRequired" | "Mapped" | "ReadOnly" => {
+                        keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
+                    }
+                    "Annotated" => {
+                        let mut val = keys.first().map(|k| self.hint(k, env)).unwrap_or_default();
+                        for extra in keys.iter().skip(1) {
+                            if !informative(&val) {
+                                val = better(val, self.quiet(extra, Role::Use, env));
+                            }
+                        }
+                        val
+                    }
+                    "Union" => {
+                        let mut val = Vec::new();
+                        for k in keys {
+                            merge(&mut val, self.hint(k, env));
+                        }
+                        val
+                    }
+                    "Awaitable" => keys.first().map(|k| self.hint(k, env)).unwrap_or_default(),
+                    "Coroutine" => keys.last().map(|k| self.hint(k, env)).unwrap_or_default(),
+                    "tuple" | "Tuple" if !matches!(keys.last(), Some(Expr { kind: Plain, .. })) => {
+                        one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect()))
+                    }
+                    "list" | "List" | "set" | "Set" | "frozenset" | "FrozenSet" | "Sequence" | "Iterable" | "Iterator"
+                    | "Collection" | "AsyncIterator" | "AsyncIterable" | "Generator" | "AsyncGenerator" | "deque"
+                    | "Deque" | "tuple" | "Tuple" | "MutableSequence" | "AbstractSet" => {
+                        each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
+                    }
+                    "dict" | "Dict" | "Mapping" | "MutableMapping" | "defaultdict" | "DefaultDict" | "OrderedDict" => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
+                    "type" | "Type" => {
+                        let val = keys.first().map(|k| self.hint(k, env)).unwrap_or_default();
+                        val.into_iter()
+                            .filter_map(|a| match a.ty {
+                                Ty::Object(c) => Some(Alt { ty: Ty::Class(c), ..a }),
+                                _ => None,
+                            })
+                            .collect()
+                    }
+                    "Literal" => outside("builtins.str"),
+                    _ => outside(name),
+                },
+                _ => Vec::new(),
+            };
+            let from = Alt { ty: Ty::Outside(String::new()), likely: f.likely, why: f.steps.clone() };
+            merge(&mut out, got.into_iter().map(|a| add_why(a, &from)).collect());
+        }
+        out
+    }
+
+    /// `Service = Annotated[ShipService, Depends(...)]` used as a type hint
+    fn alias(&mut self, variable: SymId) -> Val {
+        if !self.aliases.insert(variable) {
+            return Vec::new();
+        }
+        let n = self.n;
+        let symbol = &n.symbols[variable];
+        let mut env = self.env(symbol.file, variable);
+        let mut out = Vec::new();
+        for def in &symbol.defs {
+            let Def::Value { value: Some(value), .. } = def else { continue };
+            let val = match &value.kind {
+                ExprKind::Call(f, args) => match last_name(f) {
+                    Some("NewType") => args.get(1).map(|a| self.hint(&a.value, &mut env)).unwrap_or_default(),
+                    Some("TypeVar") => {
+                        let bound = args.iter().find(|a| a.name.as_deref() == Some("bound"));
+                        bound.map(|a| self.hint(&a.value, &mut env)).unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                },
+                _ => self.hint(value, &mut env),
+            };
+            let step = Step { file: symbol.file, line: symbol.line, what: "type name set here" };
+            merge(&mut out, because(val, step, false));
+        }
+        self.aliases.remove(&variable);
+        out
+    }
+}
+
+// ---------- helpers ----------
+
+fn with_why(found: &mut [Found], alt: &Alt) {
+    for f in found {
+        f.likely |= alt.likely;
+        f.steps.splice(0..0, alt.why.iter().cloned());
+    }
+}
+
+fn add_why(mut alt: Alt, from: &Alt) -> Alt {
+    alt.likely |= from.likely;
+    let mut why = from.why.clone();
+    why.extend(alt.why.into_iter().filter(|s| !from.why.contains(s)));
+    why.truncate(8);
+    alt.why = why;
+    alt
+}
+
+/// Objects of these classes
+fn objects(val: Val) -> Val {
+    val.into_iter()
+        .filter_map(|a| match a.ty {
+            Ty::Class(c) => Some(Alt { ty: Ty::Object(c), ..a }),
+            Ty::Outside(_) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The value says something about our own code, or that it is certainly not ours.
+fn informative(val: &Val) -> bool {
+    val.iter().any(|a| match &a.ty {
+        Ty::Each(v) | Ty::Dict(_, v) => informative(v),
+        Ty::Tuple(all) => all.iter().any(informative),
+        // `Callable` does not say which function it is.
+        Ty::Outside(name) => !name.starts_with("builtins.") && !name.ends_with(".Callable"),
+        Ty::Result(_) => false,
+        _ => true,
+    })
+}
+
+fn better(hinted: Val, given: Val) -> Val {
+    if informative(&hinted) || (!informative(&given) && !hinted.is_empty()) { hinted } else { given }
+}
+
+fn has_decorator(f: &Function, name: &str) -> bool {
+    f.decorators.iter().any(|d| last_name(d) == Some(name))
+}
+
+fn is_property(f: &Function) -> bool {
+    f.decorators
+        .iter()
+        .any(|d| matches!(last_name(d), Some("property" | "cached_property" | "hybrid_property" | "computed_field")))
+}
+
+/// The name that tests use for this fixture, if the function is one.
+fn fixture_name(f: &Function) -> Option<&str> {
+    f.decorators.iter().find_map(|d| match &d.kind {
+        ExprKind::Call(c, args) if last_name(c) == Some("fixture") => {
+            let named = args.iter().find_map(|a| match &a.value.kind {
+                ExprKind::Text(t) if a.name.as_deref() == Some("name") => Some(t.as_str()),
+                _ => None,
+            });
+            Some(named.unwrap_or(&f.name))
+        }
+        _ if last_name(d) == Some("fixture") => Some(f.name.as_str()),
+        _ => None,
+    })
+}
+
+/// The functions written directly in a class, also inside `if`
+fn functions(body: &[Stmt]) -> Vec<&Function> {
+    let mut out = Vec::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Function(f) => out.push(f),
+            Stmt::If { body, other, .. } => {
+                out.extend(functions(body));
+                out.extend(functions(other));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn inner_blocks(stmt: &Stmt) -> Vec<&[Stmt]> {
+    match stmt {
+        Stmt::If { body, other, .. } | Stmt::While { body, other, .. } | Stmt::For { body, other, .. } => {
+            vec![body, other]
+        }
+        Stmt::With { body, .. } => vec![body],
+        Stmt::Try { body, catches, other, last } => {
+            let mut out: Vec<&[Stmt]> = vec![body, other, last];
+            out.extend(catches.iter().map(|c| &c.body[..]));
+            out
+        }
+        Stmt::Match { cases, .. } => cases.iter().map(|(_, body)| &body[..]).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn has_yield(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| {
+        let direct = match stmt {
+            Stmt::Expr(e) => Some(e),
+            Stmt::Assign { value, .. } => value.as_ref(),
+            _ => None,
+        };
+        direct.is_some_and(|e| matches!(e.kind, ExprKind::Yield(_))) || inner_blocks(stmt).into_iter().any(has_yield)
+    })
+}
+
+/// Every name that belongs to the function itself
+fn locals(f: &Function) -> HashSet<String> {
+    let mut names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let mut globals = HashSet::new();
+    collect_locals(&f.body, &mut names, &mut globals);
+    names.retain(|n| !globals.contains(n));
+    names
+}
+
+fn collect_locals(body: &[Stmt], names: &mut HashSet<String>, globals: &mut HashSet<String>) {
+    let mut add = |target: &Expr| names.extend(target_names(target).into_iter().map(|(n, _)| n.to_string()));
+    for stmt in body {
+        match stmt {
+            Stmt::Assign { targets, .. } => targets.iter().for_each(&mut add),
+            Stmt::Change(target, _) => add(target),
+            Stmt::For { target, .. } => add(target),
+            Stmt::With { items, .. } => items.iter().filter_map(|(_, t)| t.as_ref()).for_each(&mut add),
+            _ => {}
+        }
+    }
+    for stmt in body {
+        match stmt {
+            Stmt::Global(all) => globals.extend(all.iter().cloned()),
+            Stmt::Import { dotted, known_as, .. } => {
+                let name = known_as.as_deref().unwrap_or(dotted.split('.').next().unwrap_or(dotted));
+                names.insert(name.to_string());
+            }
+            Stmt::From { names: all, .. } => names.extend(all.iter().map(|n| n.known_as.clone())),
+            Stmt::Function(f) => {
+                names.insert(f.name.clone());
+            }
+            Stmt::Class(c) => {
+                names.insert(c.name.clone());
+            }
+            Stmt::Try { catches, .. } => names.extend(catches.iter().filter_map(|c| c.known_as.clone())),
+            Stmt::If { test, .. } | Stmt::While { test, .. } => named(test, names),
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) => named(e, names),
+            _ => {}
+        }
+        for inner in inner_blocks(stmt) {
+            collect_locals(inner, names, globals);
+        }
+    }
+}
+
+/// Names set with `:=`
+fn named(e: &Expr, names: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Named(n, value) => {
+            names.insert(n.clone());
+            named(value, names);
+        }
+        ExprKind::Binary(_, a, b) => {
+            named(a, names);
+            named(b, names);
+        }
+        ExprKind::Other(all) | ExprKind::Tuple(all) | ExprKind::List(all) => all.iter().for_each(|e| named(e, names)),
+        ExprKind::Call(f, args) => {
+            named(f, names);
+            args.iter().for_each(|a| named(&a.value, names));
+        }
+        ExprKind::Comprehension { parts, .. } => {
+            for part in parts {
+                if let CompPart::If(test) = part {
+                    named(test, names);
+                }
+            }
+        }
+        _ => {}
+    }
+}

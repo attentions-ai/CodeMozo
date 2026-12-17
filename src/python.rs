@@ -400,7 +400,9 @@ impl<'s> Reader<'s> {
         let kind = match node.kind() {
             "identifier" => Name(self.text(node)),
             "none" => Nothing,
-            "integer" | "float" | "true" | "false" | "ellipsis" => Plain,
+            "integer" => self.text(node).parse().map(Int).unwrap_or(Plain),
+            "float" | "true" | "false" | "ellipsis" => Plain,
+            "slice" => Slice(self.exprs(node)),
             "attribute" => {
                 if let Some(n) = node.child_by_field_name("attribute") {
                     line = self.line(n);
