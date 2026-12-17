@@ -129,7 +129,9 @@ struct Linker<'a> {
     n: &'a Names<'a>,
     links: HashMap<(SymId, SymId, LinkKind, Line), Link>,
     unresolved: HashSet<Unresolved>,
-    returns: HashMap<(SymId, Option<SymId>), Option<Val>>,
+    /// What each function gives back, for an object of a class, and in C# and Java for a number
+    /// of arguments, which picks the overloads
+    returns: HashMap<(SymId, Option<SymId>, Option<usize>), Option<Val>>,
     values: HashMap<SymId, Option<Val>>,
     attrs: HashMap<SymId, Rc<HashMap<String, Val>>>,
     orders: HashMap<SymId, Rc<Order>>,
@@ -735,9 +737,16 @@ impl<'a> Linker<'a> {
         }
         let parents = self.order(class);
         let above = parents.classes.iter().skip(1).find_map(|c| self.n.member(*c, &f.name));
+        // C# and Java: a method that takes other parameters is an overload, and overrides nothing.
+        let count = f.params.iter().filter(|p| p.name != "this").count();
+        let same = |m: SymId| {
+            !self.n.world.files[env.file].lang.has_spaces()
+                || self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(g) if !takes(g, count)))
+        };
         if let Some(above) = above
             && above != id
             && self.n.symbols[above].kind == Kind::Method
+            && same(above)
         {
             self.emit(env, above, LinkKind::Overrides, f.line, false, &[]);
         }
@@ -1067,15 +1076,26 @@ impl<'a> Linker<'a> {
 
     /// What calling a function gives back
     fn returned(&mut self, function: SymId, object: Option<SymId>) -> Val {
-        let key = (function, object);
+        self.returned_for(function, object, None)
+    }
+
+    /// What a function gives back when it is called with `count` arguments: in C# and Java, the
+    /// overloads that take that many
+    fn returned_for(&mut self, function: SymId, object: Option<SymId>, count: Option<usize>) -> Val {
+        let key = (function, object, count);
         if let Some(known) = self.returns.get(&key) {
             return known.clone().unwrap_or_default();
         }
         self.returns.insert(key, None);
         let n = self.n;
         let symbol = &n.symbols[function];
-        let defs: Vec<&'a Function> =
+        let mut defs: Vec<&'a Function> =
             symbol.defs.iter().filter_map(|d| if let Def::Function(f) = d { Some(*f) } else { None }).collect();
+        if let Some(count) = count
+            && defs.iter().any(|f| takes(f, count))
+        {
+            defs.retain(|f| takes(f, count));
+        }
         let first_is_property = defs.first().is_some_and(|f| is_property(f));
         let f = match first_is_property {
             true => defs.first().copied(),
@@ -1519,6 +1539,36 @@ impl<'a> Linker<'a> {
         Some(out)
     }
 
+    /// C# and Java: the method that a call with `count` arguments runs, when `method` has no
+    /// overload that takes them: the same method of a parent class that does. None when that is
+    /// outside the code.
+    fn overload(&mut self, method: SymId, object: Option<SymId>, count: usize) -> Option<SymId> {
+        let n = self.n;
+        let fits = |m: SymId| n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(f) if !takes(f, count)));
+        if fits(method) || n.symbols[method].kind != Kind::Method {
+            return Some(method);
+        }
+        let Some(owner) = n.symbols[method].parent else { return Some(method) };
+        let start = object.filter(|o| n.symbols[*o].kind == Kind::Class).unwrap_or(owner);
+        let order = self.order(start);
+        let name = n.symbols[method].name().to_string();
+        let mut after = false;
+        for &c in &order.classes {
+            after |= c == owner;
+            if !after || c == owner {
+                continue;
+            }
+            if let Some(m) = n.member(c, &name)
+                && n.symbols[m].kind == Kind::Method
+                && fits(m)
+            {
+                return Some(m);
+            }
+        }
+        // A parent from outside the code, as `Writer.write(int)`, or code that is not complete
+        if order.outside { None } else { Some(method) }
+    }
+
     /// C#: what the parameters of a function written as an argument get, from the method it is
     /// given to: the things of a list for LINQ, or the parameter's type, as `Action<Options>`
     fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool) -> Vec<Val> {
@@ -1897,12 +1947,22 @@ impl<'a> Linker<'a> {
             let likely = alt.likely || known > 1;
             let got = match &alt.ty {
                 Ty::Function(f, object) => {
+                    let typed = self.n.world.files[env.file].lang.has_spaces();
+                    // C# and Java: no overload of the class takes that many arguments, so the
+                    // method is one of a parent's, maybe from outside the code.
+                    let f = &match typed {
+                        true => match self.overload(*f, *object, args.len()) {
+                            Some(m) => m,
+                            None => continue,
+                        },
+                        false => *f,
+                    };
                     self.emit(env, *f, LinkKind::Call, e.line, likely, &alt.why);
                     self.pass(*f, object.is_some(), args, &given, env);
                     let call = Passing { function: *f, object: *object, line: e.line, args, given: &given };
                     self.sent_inside(&call, alt, env);
                     let object = object.filter(|_| self.n.symbols[*f].kind == Kind::Method);
-                    let val = self.returned(*f, object);
+                    let val = self.returned_for(*f, object, typed.then_some(args.len()));
                     self.with_passed(val, &call, env)
                 }
                 Ty::Class(c) => {
@@ -2410,6 +2470,17 @@ fn better(hinted: Val, given: Val) -> Val {
         return out;
     }
     if informative(&hinted) || (!informative(&given) && !hinted.is_empty()) { hinted } else { given }
+}
+
+/// Whether a method takes `count` arguments, besides `this`
+fn takes(f: &Function, count: usize) -> bool {
+    let params = match f.params.first() {
+        Some(p) if p.name == "this" || p.name == "self" => &f.params[1..],
+        _ => &f.params[..],
+    };
+    let spread = params.iter().any(|p| p.spread);
+    let needed = params.iter().filter(|p| p.default.is_none() && !p.spread).count();
+    count >= needed && (spread || count <= params.len())
 }
 
 fn is_constructor(f: &Function) -> bool {
