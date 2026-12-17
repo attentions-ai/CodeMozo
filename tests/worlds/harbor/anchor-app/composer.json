@@ -1,0 +1,6 @@
+{
+    "name": "harbor/anchor-app",
+    "require": {
+        "harbor/anchor-kit": "^1.0"
+    }
+}

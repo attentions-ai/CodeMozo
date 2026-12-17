@@ -1,0 +1,8 @@
+{
+    "name": "harbor/anchor-kit",
+    "autoload": {
+        "psr-4": {
+            "Harbor\\Anchor\\": "src/"
+        }
+    }
+}

@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C# and Java files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C#, Java and PHP files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -34,6 +34,9 @@ A few rules:
 - In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
   constructor of the parent. A record's header is its constructor. A method that takes other
   parameters than the parent's overloads it and does not override it.
+- In PHP, the traits a class uses are its parents, and their methods come before those of the class
+  it extends. After `$x instanceof Ship &&`, and inside `if ($x instanceof Ship)`, `$x` is a Ship.
+  An anonymous class is named `Parent$line`, after the class it extends and its line.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 that says how two database tables belong together), `inherits`, `overrides`, `web`.
