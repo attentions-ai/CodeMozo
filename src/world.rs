@@ -251,7 +251,7 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
-        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths)] {
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths)] {
             build_offers.extend(offers);
             build_needs.extend(needs);
             build_projects.extend(projects);
@@ -396,6 +396,24 @@ fn java_builds(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<St
         needs.extend(asks.iter().cloned());
     }
     (offers, needs, projects)
+}
+
+/// Salesforce projects: the packages each `sfdx-project.json` makes, and the packages they ask for
+fn salesforce(paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "sfdx-project.json")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let json = loose_json(&text);
+        let package = |v: &serde_json::Value| v.as_str().map(|n| n.split('@').next().unwrap_or(n).to_string());
+        for dir in json.get("packageDirectories").and_then(|d| d.as_array()).into_iter().flatten() {
+            offers.extend(dir.get("package").and_then(package));
+            for dep in dir.get("dependencies").and_then(|d| d.as_array()).into_iter().flatten() {
+                needs.extend(dep.get("package").and_then(package));
+            }
+        }
+    }
+    (offers, needs, Vec::new())
 }
 
 /// PHP projects: the package each `composer.json` makes and the packages it asks for
