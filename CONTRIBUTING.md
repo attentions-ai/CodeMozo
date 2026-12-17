@@ -18,3 +18,6 @@ The word list has one case-insensitive regular expression per line. Keep it outs
 
 `cargo test` scores CodeZen against the invented repositories in `tests/worlds`. Each line that uses
 something carries its right answer as a comment, so a missing link and an extra link both fail.
+
+The page of `codezen view` works out its answers in JavaScript. One test compares them with
+`codezen breaks`. It needs Node.js, or the engine that comes with macOS, and says so when it finds neither.
