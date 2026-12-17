@@ -109,3 +109,58 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
     std::fs::rename(&new, path).with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
+
+/// One link as it is written in JSON
+#[derive(Debug, serde::Serialize)]
+pub struct SavedLink {
+    /// `repository/path/file.py`
+    pub from: String,
+    pub line: u32,
+    /// The symbol that the line is in. Empty for code at the top of the file.
+    pub from_name: String,
+    pub kind: String,
+    pub to: String,
+    /// Empty for a whole module
+    pub name: String,
+    pub sureness: String,
+}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("cannot open the map {}. Make it with `codezen index`", path.display()))?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != VERSION {
+        anyhow::bail!("{} was made by another version of CodeZen. Run `codezen index` again", path.display());
+    }
+    Ok(db)
+}
+
+pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
+    let mut query = db.prepare(
+        "SELECT fr.name || '/' || ff.path, l.line, fs.name, l.kind, tr.name || '/' || tf.path, ts.name, l.sureness
+         FROM link l
+         JOIN symbol fs ON fs.id = l.from_symbol JOIN file ff ON ff.id = fs.file JOIN repository fr ON fr.id = ff.repository
+         JOIN symbol ts ON ts.id = l.to_symbol JOIN file tf ON tf.id = ts.file JOIN repository tr ON tr.id = tf.repository
+         ORDER BY l.id",
+    )?;
+    let rows = query.query_map([], |r| {
+        Ok(SavedLink {
+            from: r.get(0)?,
+            line: r.get(1)?,
+            from_name: r.get(2)?,
+            kind: r.get(3)?,
+            to: r.get(4)?,
+            name: r.get(5)?,
+            sureness: r.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row?;
+        if kinds.is_empty() || kinds.contains(&row.kind) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}

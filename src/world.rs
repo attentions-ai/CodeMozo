@@ -58,7 +58,8 @@ impl File {
 }
 
 /// Each folder is one repository if it holds `.git`, else a folder of repositories.
-pub fn load(folders: &[PathBuf]) -> Result<World> {
+/// Repositories whose name does not start with `only` are left out.
+pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
         let found = if folder.join(".git").exists() {
@@ -77,6 +78,9 @@ pub fn load(folders: &[PathBuf]) -> Result<World> {
         for root in found {
             let name = root.file_name().context("a repository needs a folder name")?;
             let name = name.to_string_lossy().into_owned();
+            if !name.starts_with(only) {
+                continue;
+            }
             if let Some(old) = roots.insert(name.clone(), root.clone())
                 && old != root
             {
