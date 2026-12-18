@@ -87,10 +87,13 @@ pub fn read_view(source: &str, path: &str) -> Result<Module> {
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_razor::LANGUAGE.into())?;
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
+    // The grammar loses a whole `@code` block after HTML it cannot read, so the blocks are read
+    // apart, with the C# grammar.
+    let (markup, blocks) = code_blocks(source);
+    let tree = parser.parse(&markup, None).context("tree-sitter gave no tree")?;
     let root = tree.root_node();
     let reader = Reader {
-        source,
+        source: &markup,
         bases: RefCell::default(),
         spaces: RefCell::default(),
         uses: RefCell::default(),
@@ -104,6 +107,25 @@ pub fn read_view(source: &str, path: &str) -> Result<Module> {
     let mut view = View::default();
     let mut code = Vec::new();
     reader.view_part(root, &mut view, &mut code);
+    let mut has_errors = root.has_error();
+    for text in &blocks {
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
+        let tree = parser.parse(text, None).context("tree-sitter gave no tree")?;
+        has_errors |= tree.root_node().has_error();
+        let inner = Reader {
+            source: text,
+            bases: RefCell::default(),
+            spaces: RefCell::default(),
+            uses: RefCell::default(),
+            shared: RefCell::default(),
+            generics: RefCell::new(reader.generics.borrow().clone()),
+            components: false,
+        };
+        for node in children(tree.root_node()) {
+            view.members.extend(inner.type_declaration(node).into_iter().flat_map(|c| c.body));
+        }
+    }
     let lines = source.lines().count().max(1) as Line;
     let mut body = Vec::new();
     if let Some(model) = view.model {
@@ -134,12 +156,83 @@ pub fn read_view(source: &str, path: &str) -> Result<Module> {
         doc: None,
         body: module_body,
         lines,
-        has_errors: root.has_error(),
+        has_errors,
         exports: Some([name.clone()].into()),
         spaces: vec![(name, view.space, view.arity)],
         shared: Vec::new(),
         package: None,
     })
+}
+
+/// The `@code { }` and `@functions { }` blocks of a view, which are C#. It gives the view with
+/// spaces in their place, and each block as the text of a class, on the same lines.
+fn code_blocks(source: &str) -> (String, Vec<String>) {
+    let bytes = source.as_bytes();
+    let mut markup = bytes.to_vec();
+    let mut blocks = Vec::new();
+    let blank = |b: &u8| if *b == b'\n' { b'\n' } else { b' ' };
+    let mut start = 0;
+    while start < bytes.len() {
+        let at = start + bytes[start..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+        let rest = &source[at..];
+        let word = ["@code", "@functions"].into_iter().find(|w| rest.starts_with(w) && !rest[w.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if let Some(word) = word {
+            let open = at + word.len() + rest[word.len()..].bytes().take_while(u8::is_ascii_whitespace).count();
+            if bytes.get(open) == Some(&b'{')
+                && let Some(close) = closing_brace(bytes, open)
+            {
+                let mut text = b"class V".to_vec();
+                text.extend(bytes.iter().enumerate().map(|(i, b)| if (open..=close).contains(&i) { *b } else { blank(b) }));
+                blocks.push(String::from_utf8(text).unwrap_or_default());
+                for b in &mut markup[at..=close] {
+                    *b = blank(b);
+                }
+            }
+        }
+        start += bytes[start..].iter().position(|b| *b == b'\n').map_or(bytes.len() - start, |n| n + 1);
+    }
+    (String::from_utf8(markup).unwrap_or_else(|_| source.to_string()), blocks)
+}
+
+/// Where the `{` at `open` is closed, past strings, characters and comments
+fn closing_brace(s: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = open;
+    let find = |from: usize, end: &[u8]| s.get(from..)?.windows(end.len()).position(|w| w == end).map(|n| from + n + end.len());
+    while i < s.len() {
+        match s[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            b'/' if s.get(i + 1) == Some(&b'/') => i = find(i, b"\n")? - 1,
+            b'/' if s.get(i + 1) == Some(&b'*') => i = find(i + 2, b"*/")? - 1,
+            b'@' if s.get(i + 1) == Some(&b'*') => i = find(i + 2, b"*@")? - 1,
+            b'"' if s[i..].starts_with(b"\"\"\"") => i = find(i + 3, b"\"\"\"")? - 1,
+            // `@"a ""b"" c"`
+            b'"' if i > 0 && (s[i - 1] == b'@' || i > 1 && s[i - 1] == b'$' && s[i - 2] == b'@') => {
+                i += 1;
+                while i < s.len() && !(s[i] == b'"' && s.get(i + 1) != Some(&b'"')) {
+                    i += if s[i] == b'"' { 2 } else { 1 };
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < s.len() && s[i] != b'"' && s[i] != b'\n' {
+                    i += if s[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            // `'{'` and `'\''`
+            b'\'' if s.get(i + 2) == Some(&b'\'') => i += 2,
+            b'\'' if s.get(i + 1) == Some(&b'\\') => i = s[i + 3..].iter().position(|b| *b == b'\'').map_or(i, |n| i + 3 + n),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// What the directives of a view say
