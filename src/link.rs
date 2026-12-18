@@ -18,6 +18,8 @@ use sending::*;
 /// Code that calls code that calls code: following it needs a deep stack.
 const STACK: usize = 1 << 30;
 const MOST_ROUNDS: usize = 6;
+/// The method name of a Kotlin getter that Java calls, as `getName()` for `name`
+const GETTER: &str = "get!";
 
 /// Values that callers give to a parameter, by function and name
 type Passed = HashMap<(SymId, String), Val>;
@@ -78,6 +80,9 @@ struct Layer {
     declared: HashMap<String, Val>,
     /// C#, Java and Go: what the function set a field or an outer name to. A later read there gets it.
     narrowed: HashMap<String, Val>,
+    /// Kotlin: the layer's `this` is a receiver, whose members its code names without `this`: an
+    /// extension function's, or a lambda's as in `ship.apply { sail() }`
+    receiver: bool,
 }
 
 /// Calls that say how two tables belong together. They name the other class, but do not run it.
@@ -116,6 +121,9 @@ struct Env<'a> {
     /// C#: what the parameters of the next function written in an argument get, as `i` in
     /// `items.Where(i => i.Ok)`
     lambda: Vec<Val>,
+    /// Kotlin: what the next function written in an argument gets as `this`, as the ship in
+    /// `ship.apply { ... }`
+    receiver: Option<Val>,
     /// C#: reading a type, where a name is never a local or a member, as `Barge` in
     /// `record Tide(Barge Barge)`
     typing: bool,
@@ -283,6 +291,7 @@ impl<'a> Linker<'a> {
             relation: false,
             sends: Vec::new(),
             lambda: Vec::new(),
+            receiver: None,
             typing: false,
             calling: None,
         }
@@ -663,9 +672,11 @@ impl<'a> Linker<'a> {
                 }
             }
             ExprKind::Attr(base, name) => {
+                // Java and Kotlin keep fields apart from methods: `this.size = n` beside `size()`
+                let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin);
                 for alt in self.expr(base, Role::Base, env) {
                     if let Ty::Object(class) | Ty::Class(class) = alt.ty
-                        && self.find_member(class, name).is_none()
+                        && (self.find_member(class, name).is_none() || apart && self.field(class, name).is_some())
                     {
                         self.use_field(class, name, &alt, target.line, env);
                     }
@@ -889,6 +900,8 @@ impl<'a> Linker<'a> {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         // C#: the first parameter of an extension method, `this Ship ship`, is no object of the class.
         let is_static = has_decorator(f, "staticmethod") || has_decorator(f, "extension");
+        // Kotlin: an extension function's code names the members of its object without `this`.
+        layer.receiver = has_decorator(f, "extension") && self.n.world.files[env.file].lang == Lang::Kotlin;
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
                 && !is_static
@@ -1156,14 +1169,14 @@ impl<'a> Linker<'a> {
         match self.find_member(class, name) {
             None => true,
             Some(_) => {
-                role != Role::Callee && self.n.world.files[env.file].lang.is_java_like() && self.field(class, name).is_some()
+                role != Role::Callee && self.n.world.files[env.file].lang.is_jvm() && self.field(class, name).is_some()
             }
         }
     }
 
     /// Whether a function's names are the ones it declares, and not all that it sets
     fn declares(&self, file: FileId) -> bool {
-        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go)
+        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin)
     }
 
     /// The field of the class or of a parent with this name
@@ -1286,6 +1299,29 @@ impl<'a> Linker<'a> {
         let symbol = &n.symbols[function];
         let mut defs: Vec<&'a Function> =
             symbol.defs.iter().filter_map(|d| if let Def::Function(f) = d { Some(*f) } else { None }).collect();
+        // Extensions of one name on other types, as `Source.buffer()` and `Sink.buffer()`: the one
+        // whose receiver the object is.
+        if let Some(object) = object
+            && defs.iter().filter(|f| has_decorator(f, "extension")).count() > 1
+        {
+            let mut fitting = Vec::new();
+            for f in &defs {
+                let Some(hint) = f.params.first().and_then(|p| p.hint.as_ref()).filter(|_| has_decorator(f, "extension")) else { continue };
+                let mut env = self.env(symbol.file, function);
+                env.class = symbol.parent;
+                let want = self.hint(hint, &mut env);
+                if !want.is_empty() && self.fits(&Ty::Object(object), &want) {
+                    fitting.push(*f);
+                }
+            }
+            if !fitting.is_empty() {
+                defs = fitting;
+            }
+        }
+        // Kotlin: `body("x")` calls a method `body`, and not the getter of a property `body`.
+        if count.is_some() && n.world.files[symbol.file].lang == Lang::Kotlin && defs.iter().any(|f| !is_property(f)) {
+            defs.retain(|f| !is_property(f));
+        }
         if let Some(count) = count
             && defs.iter().any(|f| takes(f, count))
         {
@@ -1609,6 +1645,10 @@ impl<'a> Linker<'a> {
     fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         let mut known = std::mem::take(&mut env.lambda).into_iter();
+        if let Some(receiver) = env.receiver.take() {
+            layer.slots.insert("this".into(), Slot::Value(receiver));
+            layer.receiver = true;
+        }
         for p in &f.params {
             let mut val = known.next().unwrap_or_default();
             if let Some(hint) = &p.hint {
@@ -1673,6 +1713,7 @@ impl<'a> Linker<'a> {
         // Java keeps the names of methods apart from those of variables: `reader(s)` calls a
         // method even where a variable `reader` is declared.
         let java = self.n.world.files[env.file].lang.is_java_like();
+        let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
         let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
         let symbols = &self.n.symbols;
         let is_class = |slot: &Slot| match slot {
@@ -1688,13 +1729,37 @@ impl<'a> Linker<'a> {
                     let found = found.clone();
                     return self.found(found, role, line, env);
                 }
-                None if layer.locals.contains(name) && !(sharp && env.typing) => return Vec::new(),
+                // Kotlin: `val client = client.newBuilder()` reads the `client` around, as a local
+                // counts from where it is declared.
+                None if layer.locals.contains(name) && !(sharp && env.typing) && !kotlin => return Vec::new(),
                 None => {}
             }
         }
         // In PHP a method is always called through `$this` or the class, and in Go through its
         // receiver. In PowerBuilder a type can be a structure of the object.
         let lang = self.n.world.files[env.file].lang;
+        if lang == Lang::Kotlin
+            && !env.typing
+            && let Some(val) = self.receiver_member(name, line, role, env)
+        {
+            return val;
+        }
+        // Kotlin: a type may be a class inside this class or one around it, as `Builder` in
+        // `Ship.Builder`.
+        if lang == Lang::Kotlin && env.typing {
+            let mut around = env.class_body.or(env.class);
+            while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
+                if let Some(member) = self.n.member(c, name).filter(|m| self.n.symbols[*m].kind == Kind::Class) {
+                    let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
+                    return self.found(found, role, line, env);
+                }
+                if self.n.symbols[c].name() == name {
+                    let found = vec![Found { target: Target::Symbol(c), likely: false, steps: Vec::new() }];
+                    return self.found(found, role, line, env);
+                }
+                around = self.n.symbols[c].parent;
+            }
+        }
         if sharp
             && (!env.typing || lang == Lang::PowerBuilder)
             && !matches!(lang, Lang::Php | Lang::Go)
@@ -1720,7 +1785,19 @@ impl<'a> Linker<'a> {
                 return val.clone();
             }
         }
-        let found = self.lookup(env, name, line);
+        let mut found = self.lookup(env, name, line);
+        // Java and Kotlin: a type is never a function, as `fun String(...)`.
+        if env.typing && lang.is_jvm() {
+            let symbols = &self.n.symbols;
+            let is_function = |f: &Found| matches!(f.target, Target::Symbol(s) if matches!(symbols[s].kind, Kind::Function | Kind::Method));
+            let functions = found.iter().any(is_function);
+            found.retain(|f| !is_function(f));
+            // Kotlin: `import a.internal.Ship` of a function that makes ships leaves the type
+            // `Ship` of this package.
+            if found.is_empty() && functions {
+                found = self.n.lookup_class(env.file, name);
+            }
+        }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
         }
@@ -1737,6 +1814,7 @@ impl<'a> Linker<'a> {
         // PowerBuilder: a control is a class and a variable of the same name. The class of the
         // window around wins over what a script of a control sets on itself.
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
+        let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
         for members_first in [pb, false] {
             let mut around = Some(class);
             while let Some(c) = around.filter(|c| self.n.symbols[*c].kind == Kind::Class) {
@@ -1745,7 +1823,10 @@ impl<'a> Linker<'a> {
                 let fits = |m: SymId| count.is_none_or(|n| self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(f) if !takes(f, n))));
                 let order = self.order(c);
                 let fitting = order.classes.iter().filter_map(|k| self.n.member(*k, name)).any(fits);
-                if fitting || !members_first && self.has_attr(c, name) {
+                // Kotlin: a method that takes other arguments is not the one, and the call is of
+                // a function around, as an imported one.
+                let misfit = kotlin && count.is_some() && !fitting && order.classes.iter().any(|k| self.n.member(*k, name).is_some());
+                if fitting || !members_first && !misfit && self.has_attr(c, name) {
                     let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
                         Some(Slot::Value(v)) if c == class => Some(v.clone()),
                         _ => None,
@@ -1774,6 +1855,75 @@ impl<'a> Linker<'a> {
         None
     }
 
+    /// Kotlin: of the extension functions that a name without an object can mean, the ones whose
+    /// type fits what `this` is there, as `commonToString` in a method of `ByteString` when each of
+    /// `ByteString`, `Path` and `Buffer` has an extension of that name
+    fn by_receiver(&mut self, callee: Val, env: &Env<'a>) -> Val {
+        let n = self.n;
+        // Only extensions: a class may also have a method of the name, as `check(x)` beside
+        // `Ship.check()`.
+        let is_extension = |f: SymId| {
+            n.symbols[f].defs.iter().all(|d| matches!(d, Def::Function(f) if has_decorator(f, "extension")))
+        };
+        if !callee.iter().any(|a| matches!(a.ty, Ty::Function(f, _) if is_extension(f))) {
+            return callee;
+        }
+        let mut receivers: Val = Vec::new();
+        for layer in &env.layers {
+            if let Some(Slot::Value(v)) = layer.slots.get("this") {
+                merge(&mut receivers, v.clone());
+            }
+        }
+        if let Some(c) = env.class {
+            merge(&mut receivers, one(Ty::Object(c)));
+        }
+        // A receiver that is not known may be the one.
+        if receivers.iter().any(|r| !matches!(r.ty, Ty::Object(_) | Ty::Class(_)))
+            || env.layers.iter().any(|l| l.receiver && matches!(l.slots.get("this"), Some(Slot::Value(v)) if v.is_empty()))
+        {
+            return callee;
+        }
+        let mut kept = Vec::new();
+        for alt in &callee {
+            let fits = match alt.ty {
+                Ty::Function(f, _) if is_extension(f) => {
+                    let want = self.receiver(f);
+                    !want.is_empty() && receivers.iter().any(|r| self.fits(&r.ty, &want))
+                }
+                _ => true,
+            };
+            if fits {
+                kept.push(alt.clone());
+            }
+        }
+        kept
+    }
+
+    /// Kotlin: a member of the nearest receiver that has one of this name, as `sail` in
+    /// `ship.apply { sail() }`
+    fn receiver_member(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let receivers: Vec<Val> = env
+            .layers
+            .iter()
+            .rev()
+            .filter(|l| l.receiver)
+            .filter_map(|l| match l.slots.get("this") {
+                Some(Slot::Value(v)) => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        for val in receivers {
+            let has = val.iter().any(|a| match a.ty {
+                Ty::Object(c) | Ty::Class(c) => self.find_member(c, name).is_some() || self.has_attr(c, name),
+                _ => false,
+            });
+            if has {
+                return Some(self.attr(val, name, line, role, env));
+            }
+        }
+        None
+    }
+
     /// C#: `items.Where(...)` calls an extension method, a static method of another class that
     /// takes the object as its first parameter. It counts only when that parameter's type fits the
     /// object and the file sees its namespace.
@@ -1790,9 +1940,15 @@ impl<'a> Linker<'a> {
             _ => return None,
         };
         let mut found = Vec::new();
+        let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
         for method in candidates {
             let Some(static_class) = self.n.symbols[method].parent else { continue };
-            if !self.n.sees(env.file, static_class) {
+            // Kotlin: an extension of the file's package, of an `import *`, or imported by name
+            let seen = match kotlin {
+                true => self.n.sees(env.file, method) || self.n.lookup(env.file, name).iter().any(|f| f.target == Target::Symbol(method)),
+                false => self.n.sees(env.file, static_class),
+            };
+            if !seen {
                 continue;
             }
             let receiver = self.receiver(method);
@@ -1851,10 +2007,13 @@ impl<'a> Linker<'a> {
 
     /// C#: what the parameters of a function written as an argument get, from the method it is
     /// given to: the things of a list for LINQ, or the parameter's type, as `Action<Options>`
-    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool) -> Vec<Val> {
+    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool, kotlin: bool) -> Vec<Val> {
         for alt in callee {
             match &alt.ty {
                 Ty::Method(container, name) => {
+                    if let Some(items) = crate::kotlin::passes_items(container, name).filter(|_| kotlin) {
+                        return items;
+                    }
                     if let Some(items) = crate::java::passes_items(container, name) {
                         return items;
                     }
@@ -1863,6 +2022,12 @@ impl<'a> Linker<'a> {
                     {
                         return vec![items.clone()];
                     }
+                }
+                // Kotlin: an extension of a scope function's name, as `okio.use`, passes the object.
+                Ty::Function(f, Some(object))
+                    if kotlin && crate::kotlin::is_scope_function(self.n.symbols[*f].name()) && !crate::kotlin::gives_this(self.n.symbols[*f].name()) =>
+                {
+                    return vec![one(Ty::Object(*object))];
                 }
                 Ty::Function(f, _) => {
                     let n = self.n;
@@ -1890,6 +2055,43 @@ impl<'a> Linker<'a> {
         Vec::new()
     }
 
+    /// Kotlin: what a lambda given as an argument gets as `this`: the object of `apply` and `run`,
+    /// the first argument of `with`, or the receiver of the function type of the parameter, as
+    /// `Ship` in `fun build(block: Ship.() -> Unit)`
+    fn lambda_receiver(&mut self, function: &'a Expr, callee: &Val, at: usize, arg: &Arg, through: bool, given: &[Val]) -> Option<Val> {
+        if let ExprKind::Name(name) = &function.kind
+            && name == "with"
+            && at == 1
+        {
+            return given.first().cloned();
+        }
+        for alt in callee {
+            match &alt.ty {
+                Ty::Method(container, name) if crate::kotlin::gives_this(name) => return Some(one((**container).clone())),
+                Ty::Function(f, _) => {
+                    let n = self.n;
+                    for def in &n.symbols[*f].defs {
+                        let Def::Function(def) = def else { continue };
+                        let extension = def.decorators.iter().any(|d| matches!(&d.kind, ExprKind::Name(n) if n == "extension"));
+                        let skip = usize::from(def.params.first().is_some_and(|p| p.name == "this") || extension && through);
+                        let param = match &arg.name {
+                            Some(name) => def.params.iter().find(|p| &p.name == name),
+                            None => def.params.get(at + skip),
+                        };
+                        let Some(Expr { kind: ExprKind::Index(base, keys), .. }) = param.and_then(|p| p.hint.as_ref()) else { continue };
+                        let is_function_type = matches!(&base.kind, ExprKind::Name(n) if n == crate::kotlin::FUNCTION_TYPE);
+                        let Some(receiver) = keys.first().filter(|r| is_function_type && !matches!(r.kind, ExprKind::Nothing)) else { continue };
+                        let mut inner = self.env(n.symbols[*f].file, *f);
+                        inner.class = n.symbols[*f].parent;
+                        return Some(self.hint(receiver, &mut inner));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// `Action<A, B>`, `Func<A, B, Result>` and `Expression<Func<A, bool>>`: the types of the
     /// parameters
     fn delegate_params(&mut self, hint: &'a Expr, env: &mut Env<'a>) -> Vec<Val> {
@@ -1899,6 +2101,8 @@ impl<'a> Linker<'a> {
             "Expression" => keys.first().map(|k| self.delegate_params(k, env)).unwrap_or_default(),
             "Action" => keys.iter().map(|k| self.hint(k, env)).collect(),
             "Func" => keys[..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
+            // Kotlin: `A.(B, C) -> D` gives the lambda a `B` and a `C`.
+            crate::kotlin::FUNCTION_TYPE => keys[1.min(keys.len())..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
             // Java: `Consumer<A>`, `BiFunction<A, B, R>`, `Comparator<A>`
             n => match crate::java::delegate_params(n) {
                 Some(from) => from.iter().map(|i| keys.get(*i).map(|k| self.hint(k, env)).unwrap_or_default()).collect(),
@@ -1994,8 +2198,35 @@ impl<'a> Linker<'a> {
             self.unclear(env, line, name, "the type of the object is not known".into());
         }
         let mut out = Vec::new();
-        let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
+        let lang = self.n.world.files[env.file].lang;
+        let sharp = matches!(lang, Lang::CSharp | Lang::Kotlin);
         for alt in base {
+            // Kotlin: `Ship::class.java` is a Java `Class`, and `Class.kotlin` a `KClass`.
+            if lang == Lang::Kotlin
+                && let Ty::Outside(from) = &alt.ty
+                && let Some(to) = crate::kotlin::class_attr(from.rsplit('.').next().unwrap_or(from), name)
+            {
+                merge(&mut out, vec![add_why(Alt { ty: Ty::Outside(to.to_string()), likely: false, why: Vec::new() }, &alt)]);
+                continue;
+            }
+            // Kotlin: an extension the file imports, as `okio.use`, comes before the standard one.
+            if lang == Lang::Kotlin
+                && crate::kotlin::is_scope_function(name)
+                && let Some(got) = self.extension(&alt, name, line, role, env)
+            {
+                merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                continue;
+            }
+            // Kotlin: `x.let { ... }` runs the lambda on `x`, unless its class has a `let` of its own.
+            if lang == Lang::Kotlin
+                && crate::kotlin::is_scope_function(name)
+                && !matches!(alt.ty, Ty::Space(_) | Ty::Module(_) | Ty::Dir(..))
+                && !matches!(alt.ty, Ty::Object(c) | Ty::Class(c) if self.find_member(c, name).is_some())
+            {
+                let got = one(Ty::Method(Box::new(alt.ty.clone()), name.to_string()));
+                merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                continue;
+            }
             if sharp && let Some(got) = self.extension(&alt, name, line, role, env) {
                 merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
                 continue;
@@ -2049,8 +2280,25 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) if name == "__class__" => one(Ty::Class(*class)),
                 Ty::Object(class) => {
                     let class = *class;
-                    match self.find_member(class, name) {
+                    // Java and Kotlin: `ship.name` is the field, also when a method `name()` exists.
+                    let member = match role != Role::Callee && matches!(lang, Lang::Java | Lang::Kotlin) && self.field(class, name).is_some() {
+                        true => None,
+                        false => self.find_member(class, name),
+                    };
+                    // Java: `ship.getName()` reads the property `name` of a Kotlin class.
+                    let property = match (member, role, lang) {
+                        (None, Role::Callee, Lang::Java) if self.n.world.files[self.n.symbols[class].file].lang == Lang::Kotlin => {
+                            crate::kotlin::property_of(name).filter(|p| self.field(class, p).is_some())
+                        }
+                        _ => None,
+                    };
+                    match member {
                         Some(m) => self.use_members(m, class, &alt, role, line, env),
+                        None if let Some(property) = property => {
+                            let val = self.object_attr(class, &property, &alt, Role::Use, line, env);
+                            let val = if val.is_empty() { outside("builtins.object") } else { val };
+                            val.into_iter().map(|a| Alt { ty: Ty::Method(Box::new(a.ty), GETTER.into()), ..a }).collect()
+                        }
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => self.object_attr(class, name, &alt, role, line, env),
                     }
@@ -2216,19 +2464,29 @@ impl<'a> Linker<'a> {
         }
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
         let plain = matches!(function.kind, ExprKind::Name(_));
-        let calling = std::mem::replace(&mut env.calling, (pb && plain).then_some(args.len()));
+        let counted = pb || self.n.world.files[env.file].lang == Lang::Kotlin;
+        let calling = std::mem::replace(&mut env.calling, (counted && plain).then_some(args.len()));
         let callee = self.expr(function, Role::Callee, env);
         env.calling = calling;
         let callee = self.module_default(callee, function.line, env);
+        let callee = match (&function.kind, self.n.world.files[env.file].lang) {
+            (ExprKind::Name(_), Lang::Kotlin) => self.by_receiver(callee, env),
+            _ => callee,
+        };
         let sharp = self.n.world.files[env.file].lang.has_spaces();
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if sharp && matches!(a.value.kind, ExprKind::Func(_)) {
                 let through = matches!(function.kind, ExprKind::Attr(..));
-                env.lambda = self.lambda_params(&callee, i, a, through);
+                let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
+                env.lambda = self.lambda_params(&callee, i, a, through, kotlin);
+                if self.n.world.files[env.file].lang == Lang::Kotlin {
+                    env.receiver = self.lambda_receiver(function, &callee, i, a, through, &given);
+                }
             }
             given.push(self.expr(&a.value, Role::Use, env));
             env.lambda.clear();
+            env.receiver = None;
         }
         if let ExprKind::Attr(container, method) = &function.kind
             && matches!(method.as_str(), "append" | "add" | "appendleft")
@@ -2258,7 +2516,13 @@ impl<'a> Linker<'a> {
                     self.pass(*f, object.is_some(), args, &given, env);
                     let call = Passing { function: *f, object: *object, line: e.line, args, given: &given };
                     self.sent_inside(&call, alt, env);
-                    let object = object.filter(|_| self.n.symbols[*f].kind == Kind::Method);
+                    // The object of a method, and the receiver of a Kotlin extension
+                    let n = self.n;
+                    let extension = || {
+                        n.world.files[env.file].lang == Lang::Kotlin
+                            && n.symbols[*f].defs.iter().any(|d| matches!(d, Def::Function(d) if has_decorator(d, "extension")))
+                    };
+                    let object = object.filter(|_| n.symbols[*f].kind == Kind::Method || extension());
                     let val = self.returned_for(*f, object, typed.then_some(args.len()));
                     self.with_passed(val, &call, env)
                 }
@@ -2281,6 +2545,8 @@ impl<'a> Linker<'a> {
                     None => Vec::new(),
                 },
                 Ty::Method(container, name) => match &**container {
+                    // The getter of a Kotlin property gives its value.
+                    container if name == GETTER => one(container.clone()),
                     Ty::Text(text) => self.text_call(text, name, args, &given, env),
                     Ty::Client(class, base) => {
                         self.web_call(Some((class, base)), name, e.line, args, &given, env);
@@ -2293,6 +2559,9 @@ impl<'a> Linker<'a> {
                     container if self.n.world.files[env.file].lang.is_java_like() => {
                         crate::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
+                    container if self.n.world.files[env.file].lang == Lang::Kotlin => crate::kotlin::method(container, name)
+                        .or_else(|| crate::java::method(container, name))
+                        .unwrap_or_else(|| method(container, name, &given)),
                     _ => method(container, name, &given),
                 },
                 Ty::Outside(name) => match self.made_for_web(name, e.line, args, &given, env) {
@@ -2513,12 +2782,28 @@ impl<'a> Linker<'a> {
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let java = self.n.world.files[env.file].lang.is_java_like();
+        let java = self.n.world.files[env.file].lang.is_jvm();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
-                for f in self.place(e, env) {
+                let mut places = self.place(e, env);
+                // Java and Kotlin: a type is never a function, as `fun String(...)`. An import of
+                // a function that makes ships, as `import a.internal.Ship`, leaves the type `Ship`
+                // of this package.
+                let symbols = &self.n.symbols;
+                let is_function = |f: &Found| matches!(f.target, Target::Symbol(s) if matches!(symbols[s].kind, Kind::Function | Kind::Method));
+                if java && places.iter().any(is_function) {
+                    let name = last_name(e).unwrap_or_default();
+                    places.retain(|f| !is_function(f));
+                    if places.is_empty() && matches!(e.kind, Name(_)) {
+                        places = self.n.lookup_class(env.file, name);
+                    }
+                    if places.is_empty() {
+                        places.push(Found { target: Target::Outside(name.to_string()), likely: false, steps: Vec::new() });
+                    }
+                }
+                for f in places {
                     let got = match &f.target {
                         Target::Symbol(s) => match self.n.symbols[*s].kind {
                             Kind::Class => one(Ty::Object(*s)),
@@ -2528,7 +2813,7 @@ impl<'a> Linker<'a> {
                         Target::Outside(name) => match name.rsplit('.').next().unwrap_or("") {
                             // Java
                             "String" | "CharSequence" if java => outside("builtins.str"),
-                            "Object" if java => Vec::new(),
+                            "Object" | "Any" if java => Vec::new(),
                             n if java && crate::java::is_collection(n) => one(Ty::Each(Vec::new())),
                             n if java && crate::java::is_map(n) => one(Ty::Dict(Vec::new(), Vec::new())),
                             n if java => outside(n),
@@ -2573,7 +2858,7 @@ impl<'a> Linker<'a> {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let go = self.n.world.files[env.file].lang == Lang::Go;
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
-        let java = self.n.world.files[env.file].lang.is_java_like();
+        let java = self.n.world.files[env.file].lang.is_jvm();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let mut out = Vec::new();
         for f in self.place(base, env) {
@@ -2589,6 +2874,12 @@ impl<'a> Linker<'a> {
                     }
                     "tuple" if go => one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect())),
                     n if go => outside(n),
+                    // Kotlin: `mutableListOf<Ship>()` and `mapOf<String, Ship>()`
+                    n if java && crate::kotlin::makes(n) == Some(false) => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    n if java && crate::kotlin::makes(n) == Some(true) => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
                     // Java
                     n if java && crate::java::is_collection(n) => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
