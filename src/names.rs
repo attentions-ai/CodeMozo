@@ -178,6 +178,8 @@ pub struct Names<'a> {
     c_homes: HashMap<SymId, SymId>,
     /// C: the repositories whose headers each file includes, itself or through other headers
     c_reach: RefCell<HashMap<FileId, Rc<HashSet<RepoId>>>>,
+    /// C: the file that each `#include` of a folder means, found once
+    c_found: RefCell<HashMap<(RepoId, String, String), Where>>,
     /// Rust: how deep the search for a path goes, which a module that passes on its own names
     /// with `use` could make endless
     rust_depth: std::cell::Cell<usize>,
@@ -248,6 +250,7 @@ impl<'a> Names<'a> {
             c_defined: HashMap::new(),
             c_homes: HashMap::new(),
             c_reach: RefCell::default(),
+            c_found: RefCell::default(),
             rust_depth: std::cell::Cell::new(0),
             rust_busy: RefCell::new(HashSet::new()),
         };
@@ -452,6 +455,17 @@ impl<'a> Names<'a> {
     /// C: the header that `#include "ship.h"` names: beside the file, then the nearest of that
     /// name in the repository, then in another one. One that no code read has is the system's.
     pub fn c_include(&self, file: FileId, spec: &str) -> Where {
+        let from = &self.world.files[file];
+        let key = (from.repo, from.dir().to_string(), spec.to_string());
+        if let Some(known) = self.c_found.borrow().get(&key) {
+            return known.clone();
+        }
+        let found = self.c_include_new(file, spec);
+        self.c_found.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn c_include_new(&self, file: FileId, spec: &str) -> Where {
         let from = &self.world.files[file];
         let found = |target| Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]);
         if let Some(f) = self.file_at(from.repo, &clean(&join(from.dir(), spec))) {
@@ -1587,7 +1601,11 @@ impl<'a> Names<'a> {
                     .collect();
             }
         }
-        seen.pop();
+        // C: a header that this lookup has read once, through one `#include`, gives nothing more
+        // through another.
+        if !matches!(lang, Lang::C | Lang::Cpp) {
+            seen.pop();
+        }
         // `try: from a import f` and `except: from b import f`: it can be either.
         let known = out.iter().filter(|f| !matches!(f.target, Target::Outside(_))).count();
         if known > 1 {
