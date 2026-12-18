@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod names;
 pub mod responses;
 pub mod score;
+pub mod settings;
 pub mod store;
 pub mod tables;
 pub mod text;

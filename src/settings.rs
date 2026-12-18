@@ -1,0 +1,140 @@
+//! Links the code that reads a setting to each place that sets it.
+//!
+//! A setting is found by its name, but never by its name alone, because two programs can each read
+//! a `PORT`. The place must set it for the code that reads it:
+//!
+//! - a `.env` file in the same repository, in the folder of the code or a folder above it;
+//! - a service of Docker Compose, in any repository, that is built from the folder of the code or
+//!   a folder above it: what it gives in `environment`, and what its `env_file` files give.
+//!
+//! The map keeps the name and the line of each setting, never its value, which may be a password.
+
+use crate::facts::Line;
+use crate::format::{Format, Setting};
+use crate::map::{Link, LinkKind, MapFile, MapSymbol};
+use crate::names::{Kind, Names, Step, SymId};
+use crate::world::{FileId, RepoId};
+use std::collections::{BTreeSet, HashMap};
+
+/// Code that reads a setting by its name
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Read {
+    pub from: SymId,
+    pub file: FileId,
+    pub line: Line,
+    pub name: String,
+    /// The name may be written in any case, as with the settings classes of pydantic
+    pub any_case: bool,
+}
+
+#[derive(Default)]
+pub struct Followed {
+    /// The config files, which come after the files of the code
+    pub files: Vec<MapFile>,
+    /// Their services and settings, which come after the symbols of the code
+    pub symbols: Vec<MapSymbol>,
+    pub links: Vec<Link>,
+}
+
+/// A setting given to some code, and how that is known
+struct Given {
+    symbol: SymId,
+    /// The name as the config file writes it
+    name: String,
+    /// The steps after the read: where the setting is set, and why that counts for the code
+    why: Vec<Step>,
+}
+
+/// Where code is: the repository and its path there
+fn is_under(repo: RepoId, path: &str, folder: &(RepoId, String)) -> bool {
+    repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
+}
+
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// `files` and `symbols` say where the files and symbols of the config files start in the map.
+pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -> Followed {
+    let configs = &n.world.configs;
+    let mut out = Followed::default();
+    // The symbols: each service, and each setting, inside its service when it has one
+    let mut setting_of: Vec<Vec<SymId>> = Vec::new();
+    for (at, config) in configs.iter().enumerate() {
+        let file = files + at;
+        out.files.push(MapFile { repo: config.repo, path: config.path.clone(), is_test: false, has_errors: false, part: false });
+        let mut services = HashMap::new();
+        for service in &config.config.services {
+            services.insert(service.name.as_str(), symbols + out.symbols.len());
+            let (line, qual) = (service.line, service.name.clone());
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Service, line, end: line, parent: None, part_of: None });
+        }
+        let mut settings = Vec::new();
+        for s in &config.config.settings {
+            let parent = s.service.as_deref().and_then(|name| services.get(name).copied());
+            let qual = match &s.service {
+                Some(service) => format!("{service}.{}", s.name),
+                None => s.name.clone(),
+            };
+            settings.push(symbols + out.symbols.len());
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None });
+        }
+        setting_of.push(settings);
+    }
+    // The env files of each repository, by their path there, as Compose's `env_file` names them
+    let env_at: HashMap<(RepoId, &str), usize> =
+        configs.iter().enumerate().filter(|(_, c)| c.format == Format::Env).map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
+    // For each repository, the settings it may be given, by name
+    let mut given: HashMap<(RepoId, String), Vec<(Option<(RepoId, String)>, Given)>> = HashMap::new();
+    let mut give = |repo: RepoId, under: Option<(RepoId, String)>, s: &Setting, symbol: SymId, why: Vec<Step>| {
+        given.entry((repo, s.name.to_lowercase())).or_default().push((under, Given { symbol, name: s.name.clone(), why }));
+    };
+    for (at, config) in configs.iter().enumerate() {
+        let file = files + at;
+        let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
+        match config.format {
+            Format::Env => {
+                for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
+                    let folder = (config.repo, folder_of(&config.path).to_string());
+                    give(config.repo, Some(folder), s, symbol, vec![set(s)]);
+                }
+            }
+            Format::Compose => {
+                for service in &config.config.services {
+                    let Some(build) = service.build.as_ref() else { continue };
+                    let Some(home) = build.found.clone() else { continue };
+                    let built = Step { file, line: build.line, what: "the service is built from this code" };
+                    for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
+                        if s.service.as_deref() == Some(service.name.as_str()) {
+                            give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()]);
+                        }
+                    }
+                    for env_file in &service.env_files {
+                        let Some(&other) = env_file.found.as_ref().and_then(|(r, p)| env_at.get(&(*r, p.as_str()))) else { continue };
+                        let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
+                        for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]) {
+                            let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
+                            give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for read in reads {
+        let code = &n.world.files[read.file];
+        let Some(all) = given.get(&(code.repo, read.name.to_lowercase())) else { continue };
+        for (under, g) in all {
+            if !read.any_case && g.name != read.name {
+                continue;
+            }
+            if under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
+                continue;
+            }
+            let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
+            proof.extend(g.why.iter().cloned());
+            out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
+        }
+    }
+    out
+}
