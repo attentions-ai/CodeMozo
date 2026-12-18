@@ -320,12 +320,20 @@ fn how_used(parent: Node, reference: Node) -> Option<TableHow> {
         // SQL that the code finishes later, as `"INSERT INTO t VALUES " + rows`, which the grammar
         // cannot read: the words before the name still say what it is.
         "ERROR" => {
-            let before = reference.prev_sibling();
-            let words = (before.map(|b| b.kind()), before.and_then(|b| b.prev_sibling()).map(|b| b.kind()));
-            match words {
-                (Some("keyword_into"), Some("keyword_insert")) | (Some("keyword_from"), Some("keyword_delete")) | (Some("keyword_update"), _) => {
-                    Some(TableHow::Write)
-                }
+            // The two words before the name, past `ONLY` and `IF EXISTS`
+            let skip = ["keyword_only", "keyword_if", "keyword_not", "keyword_exists"];
+            let words: Vec<&str> = std::iter::successors(reference.prev_sibling(), |b| b.prev_sibling())
+                .map(|b| b.kind())
+                .filter(|k| !skip.contains(k))
+                .take(2)
+                .collect();
+            match (words.first().copied(), words.get(1).copied()) {
+                (Some("keyword_into"), Some("keyword_insert" | "keyword_merge"))
+                | (Some("keyword_from"), Some("keyword_delete"))
+                | (Some("keyword_update" | "keyword_truncate"), _)
+                | (Some("keyword_table"), Some("keyword_truncate")) => Some(TableHow::Write),
+                (Some("keyword_table"), Some("keyword_alter" | "keyword_drop")) => Some(TableHow::Change),
+                (Some("keyword_from" | "keyword_join" | "keyword_using"), _) => Some(TableHow::Read),
                 _ => None,
             }
         }
@@ -729,6 +737,13 @@ mod tests {
         let module = read("CREATE TABLE film (\n  id int unsigned NOT NULL AUTO_INCREMENT,\n  CONSTRAINT fk FOREIGN KEY (id) REFERENCES `language` (id) ON DELETE RESTRICT\n) ENGINE=InnoDB;\n").unwrap();
         let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
         assert_eq!(used, [("language", 3, TableHow::Refers)]);
+        // Statements the grammar cannot read, whose first words still say what they do
+        let module = read("ALTER TABLE ONLY public.berths ALTER COLLATE \"x\" ~~ weird;\n\
+                           DELETE FROM bookings b USING berths ~~ x WHERE b.id = 1;\n\
+                           SELECT * FROM (((bookings ~~ k LEFT JOIN cranes c ~~ ON 1)));\n").unwrap();
+        let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
+        assert!(used.contains(&("public.berths", 1, TableHow::Change)), "{used:?}");
+        assert!(used.contains(&("bookings", 2, TableHow::Write)), "{used:?}");
     }
 
     /// Prints the syntax tree of a file: `SQL_FILE=x.sql`
