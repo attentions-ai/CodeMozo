@@ -276,3 +276,49 @@ pub fn large(file: &Path) -> bool {
 pub fn ends(name: &str, exts: &[&str]) -> bool {
     exts.iter().any(|e| name.ends_with(e))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// Each language has a name of its own and is listed once.
+    #[test]
+    fn every_language_has_its_own_name() {
+        let mut names = HashSet::new();
+        for lang in Lang::ALL {
+            let name = lang.spec().name;
+            assert!(!name.is_empty(), "{lang:?} has no name in its Spec");
+            assert!(names.insert(name), "two languages are named {name}");
+        }
+    }
+
+    /// A language read at the shallow depth has a query, and a language of full depth a reader.
+    #[test]
+    fn every_language_can_read_its_files() {
+        for lang in Lang::ALL {
+            let spec = lang.spec();
+            let reads = spec.shallow.is_some() || !std::ptr::fn_addr_eq(spec.read, Spec::DEFAULT.read) || *lang == Lang::PowerBuilder;
+            assert!(reads, "{} has no reader: set `read` in its Spec", spec.name);
+        }
+    }
+
+    /// Two languages never claim the same kind of file: the first in `languages!` would take it
+    /// from the other without a word.
+    #[test]
+    fn no_two_languages_claim_one_ending() {
+        let endings = [
+            "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "cs", "cshtml", "razor", "java", "php", "cls", "trigger", "go",
+            "kt", "rs", "rb", "rake", "c", "h", "sql", "cpp", "cc", "hpp", "srw", "sru", "swift", "scala", "sc", "lua",
+            "ex", "exs", "hs", "ml", "mli", "sh", "bash", "r", "R", "ps1", "psm1", "dart", "zig", "erl", "hrl", "elm",
+            "groovy", "gradle", "jl", "m", "mm", "fs", "fsx", "vue", "svelte", "vb", "cob", "cbl", "f90", "pas", "pl",
+            "pm", "clj", "sol", "cr", "gleam", "nix", "v", "nim", "jsonnet", "proto", "graphql", "tf", "yaml", "yml",
+            "json", "toml", "xml", "md",
+        ];
+        for ending in endings {
+            let file = format!("ship.{ending}");
+            let claims: Vec<&str> = Lang::ALL.iter().filter(|l| (l.spec().claims)(&file)).map(|l| l.spec().name).collect();
+            assert!(claims.len() <= 1, "{file} is claimed by {}", claims.join(" and "));
+        }
+    }
+}
