@@ -59,6 +59,13 @@ pub struct Spec {
     pub selectors: bool,
 }
 
+unsafe extern "C" {
+    fn tree_sitter_groovy() -> *const ();
+}
+
+/// The grammar in `grammars/groovy`, which `build.rs` builds
+const GROOVY: tree_sitter_language::LanguageFn = unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_groovy) };
+
 macro_rules! grammar {
     ($krate:ident) => {
         || Language::new($krate::LANGUAGE)
@@ -332,7 +339,7 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "groovy",
         files: &[".groovy", ".gradle"],
-        language: grammar!(tree_sitter_groovy),
+        language: || Language::new(GROOVY),
         query: include_str!("shallow/groovy.scm"),
         ends: &[],
         dotted: false,
@@ -344,7 +351,7 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
-        scopes: &["closure"],
+        scopes: &["argument_list>closure", "declaration>closure", "assignment>closure"],
         shared: &[],
         arity: false,
         selectors: false,
