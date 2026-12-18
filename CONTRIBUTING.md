@@ -1,5 +1,19 @@
 # Contributing
 
+## How we work
+
+- Each task has its own branch, made from the latest `main`: `lang/<language>`, `format/<name>`,
+  `core/<topic>` or `docs/<topic>`. Nobody commits to `main` directly.
+- A task ends in a pull request. The checks must pass, and a maintainer reviews and merges it.
+- A language or a format does not change the shared core in the same pull request. When it needs a new rule in
+  the core, the pull request says so, and that change gets its own `core/` branch.
+- [`CLAUDE.md`](CLAUDE.md) holds the rules for everyone, and Claude Code reads it on its own. Read it once.
+
+## Adding a language
+
+[`docs/adding-a-language.md`](docs/adding-a-language.md) walks through it, from the grammar to the numbers on
+public code. In Claude Code, `/add-language <Language>` follows that guide step by step.
+
 ## A wrong or missing link
 
 This is the most useful thing to report. Write the smallest piece of code that shows it, and what the

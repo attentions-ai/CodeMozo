@@ -4,7 +4,7 @@ use crate::ask::Answers;
 use crate::facts::*;
 use crate::map::*;
 use crate::names::*;
-use crate::python::last_name;
+use crate::lang::python::last_name;
 use crate::text::{Piece, Text};
 use crate::types::*;
 use crate::web::{Send, Traffic};
@@ -230,7 +230,7 @@ impl<'a> Linker<'a> {
             env.follows_web = true;
             self.block(&n.world.files[file].module.body, &mut env);
         }
-        let (links, unclear) = crate::shallow::link(n);
+        let (links, unclear) = crate::lang::shallow::link(n);
         for l in links {
             self.links.entry((l.from, l.to, l.kind, l.line)).or_insert(l);
         }
@@ -305,7 +305,7 @@ impl<'a> Linker<'a> {
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
-            .filter(|u| u.why.starts_with("import") || crate::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
+            .filter(|u| u.why.starts_with("import") || crate::lang::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
             .chain(maybe_fields)
             .chain(tables.unresolved)
@@ -643,7 +643,7 @@ impl<'a> Linker<'a> {
 
     fn assign(&mut self, targets: &'a [Expr], hint: Option<&'a Expr>, value: Option<&'a Expr>, env: &mut Env<'a>) {
         // Go: `x := value` declares `x` anew, with the type of the value.
-        let declares = matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::golang::DECLARES);
+        let declares = matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::lang::golang::DECLARES);
         let hint = hint.filter(|_| !declares);
         if declares {
             targets.iter().for_each(|t| self.forget_declared(t, env));
@@ -757,7 +757,7 @@ impl<'a> Linker<'a> {
             }
             ExprKind::Attr(base, name) => {
                 // Java and Kotlin keep fields apart from methods: `this.size = n` beside `size()`
-                let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin | Lang::Rust);
+                let apart = self.n.world.files[env.file].lang.spec().fields_apart;
                 // C++: `PowerDrum() : Drum(1)` makes the part of the object that its parent class
                 // is, as a class's own name is in its scope. It sets no field.
                 let this = matches!(&base.kind, ExprKind::Name(n) if n == "this") && self.n.world.files[env.file].lang == Lang::Cpp;
@@ -924,7 +924,7 @@ impl<'a> Linker<'a> {
     /// Whether the compiler holds the code to its types, as in C# and Java: then a type that the
     /// code writes is sure.
     fn checked(&self, file: FileId) -> bool {
-        self.n.world.files[file].lang.has_spaces()
+        self.n.world.files[file].lang.spec().spaces
     }
 
     fn bind_definition(&mut self, env: &mut Env<'a>, name: &str, id: SymId) {
@@ -945,7 +945,7 @@ impl<'a> Linker<'a> {
             return;
         }
         // Ruby: a method of the class itself is one of a parent class, never of a module it includes.
-        if let Some(name) = f.name.strip_prefix(crate::ruby::OWN)
+        if let Some(name) = f.name.strip_prefix(crate::lang::ruby::OWN)
             && self.n.world.files[env.file].lang == Lang::Ruby
         {
             let above = self.superclass(class).and_then(|p| self.ruby_class_method(p, name));
@@ -967,7 +967,7 @@ impl<'a> Linker<'a> {
         // C# and Java: a method that takes other parameters is an overload, and overrides nothing.
         let count = f.params.iter().filter(|p| p.name != "this").count();
         let same = |m: SymId| {
-            !self.n.world.files[env.file].lang.has_spaces()
+            !self.n.world.files[env.file].lang.spec().spaces
                 || self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(g) if !takes(g, count)))
         };
         if let Some(above) = above
@@ -1165,7 +1165,7 @@ impl<'a> Linker<'a> {
             let Def::Class(c) = def else { continue };
             let mut env = self.env(n.symbols[part].file, part);
             // C# and Java: the parent of a class inside another may be a class of the one around.
-            if n.world.files[n.symbols[part].file].lang.has_spaces() {
+            if n.world.files[n.symbols[part].file].lang.spec().spaces {
                 env.class = n.symbols[part].parent.filter(|p| n.symbols[*p].kind == Kind::Class);
             }
             // Ruby: a parent is a constant of the classes around, as the code of the class sees it.
@@ -1317,10 +1317,10 @@ impl<'a> Linker<'a> {
             Some(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
             None => Vec::new(),
         };
-        if let Some(top) = name.strip_prefix(crate::ruby::ROOT) {
+        if let Some(top) = name.strip_prefix(crate::lang::ruby::ROOT) {
             return self.ruby_top(env, top);
         }
-        let is_path = |c: SymId| n.symbols[c].defs.iter().all(|d| matches!(d, Def::Class(k) if crate::ruby::has_decorator(k, crate::ruby::PATH)));
+        let is_path = |c: SymId| n.symbols[c].defs.iter().all(|d| matches!(d, Def::Class(k) if crate::lang::ruby::has_decorator(k, crate::lang::ruby::PATH)));
         let mut around = Vec::new();
         let mut at = env.class_body.or(env.class);
         while let Some(c) = at {
@@ -1375,7 +1375,7 @@ impl<'a> Linker<'a> {
 
     /// Ruby: a method written outside any class, which is a method of every object
     fn ruby_object_method(&mut self, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Option<Val> {
-        if crate::ruby::is_constant(name) {
+        if crate::lang::ruby::is_constant(name) {
             return None;
         }
         let mut found = self.ruby_top(env, name);
@@ -1394,7 +1394,7 @@ impl<'a> Linker<'a> {
     /// the class itself or of a module it extends; and `Ship.new`, which makes a ship
     fn ruby_class_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
         let n = self.n;
-        if crate::ruby::is_constant(name) && role != Role::Callee {
+        if crate::lang::ruby::is_constant(name) && role != Role::Callee {
             let member = self.order(class).classes.clone().into_iter().find_map(|c| self.ruby_own_constant(c, name));
             return match member.and_then(|m| n.ruby_seen(m, env.file)) {
                 Some(m) => {
@@ -1430,7 +1430,7 @@ impl<'a> Linker<'a> {
     /// that one of them extends, with the class or module that has it. A module that a class
     /// includes gives it no such method.
     fn ruby_class_method(&mut self, class: SymId, name: &str) -> Option<(SymId, SymId)> {
-        let own = format!("{}{name}", crate::ruby::OWN);
+        let own = format!("{}{name}", crate::lang::ruby::OWN);
         let mut seen = Vec::new();
         let mut at = Some(class);
         while let Some(c) = at.filter(|c| !seen.contains(c)) {
@@ -1458,13 +1458,13 @@ impl<'a> Linker<'a> {
         let is_module = |s: SymId| {
             std::iter::once(s)
                 .chain(n.parts_of(s).iter().copied())
-                .any(|p| n.symbols[p].defs.iter().any(|d| matches!(d, Def::Class(c) if crate::ruby::has_decorator(c, "module"))))
+                .any(|p| n.symbols[p].defs.iter().any(|d| matches!(d, Def::Class(c) if crate::lang::ruby::has_decorator(c, "module"))))
         };
         let mut found = None;
         'parts: for part in std::iter::once(class).chain(n.parts_of(class).iter().copied()) {
             for def in &n.symbols[part].defs {
                 let Def::Class(c) = def else { continue };
-                if crate::ruby::has_decorator(c, "module") {
+                if crate::lang::ruby::has_decorator(c, "module") {
                     break 'parts;
                 }
                 let mut env = self.env(n.symbols[part].file, part);
@@ -1513,7 +1513,7 @@ impl<'a> Linker<'a> {
                 let mut env = env;
                 env.class = Some(part);
                 // The module extended last is looked at first.
-                for base in c.bases.iter().rev().filter(|b| b.name.as_deref() == Some(crate::ruby::EXTEND)) {
+                for base in c.bases.iter().rev().filter(|b| b.name.as_deref() == Some(crate::lang::ruby::EXTEND)) {
                     for f in self.ruby_place(&base.value, &env, part) {
                         if let Target::Symbol(s) = f.target
                             && n.symbols[s].kind == Kind::Class
@@ -1541,14 +1541,14 @@ impl<'a> Linker<'a> {
             None => true,
             Some(_) => {
                 let lang = self.n.world.files[env.file].lang;
-                role != Role::Callee && (lang.is_jvm() || lang == Lang::Rust) && self.field(class, name).is_some()
+                role != Role::Callee && (lang.spec().java_types || lang.spec().fields_apart) && self.field(class, name).is_some()
             }
         }
     }
 
     /// Whether a function's names are the ones it declares, and not all that it sets
     fn declares(&self, file: FileId) -> bool {
-        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin | Lang::Rust | Lang::C | Lang::Cpp)
+        self.n.world.files[file].lang.spec().declares
     }
 
     /// The field of the class or of a parent with this name
@@ -1701,7 +1701,7 @@ impl<'a> Linker<'a> {
         }
         let first_is_property = defs.first().is_some_and(|f| is_property(f));
         // Overloads of typed code: one that writes what it gives back says the most.
-        let typed = n.world.files[symbol.file].lang.has_spaces();
+        let typed = n.world.files[symbol.file].lang.spec().spaces;
         let f = match first_is_property {
             true => defs.first().copied(),
             false if typed => defs.iter().rev().find(|f| f.returns.is_some()).or(defs.last()).copied(),
@@ -1786,7 +1786,7 @@ impl<'a> Linker<'a> {
         use ExprKind::*;
         match &e.kind {
             // Rust: a type parameter has the type of its trait, and is no use of it.
-            Index(..) if !std::ptr::eq(crate::rust::unbound(e), e) => self.quiet(crate::rust::unbound(e), role, env),
+            Index(..) if !std::ptr::eq(crate::lang::rust::unbound(e), e) => self.quiet(crate::lang::rust::unbound(e), role, env),
             Name(name) => self.name(name, e.line, role, env),
             Attr(base, name) => {
                 let val = self.expr(base, Role::Base, env);
@@ -2013,7 +2013,7 @@ impl<'a> Linker<'a> {
                 match self.n.world.files[env.file].lang {
                     Lang::Rust => gives
                         .into_iter()
-                        .map(|a| Alt { ty: Ty::Method(Box::new(a.ty), crate::rust::CALLED.into()), ..a })
+                        .map(|a| Alt { ty: Ty::Method(Box::new(a.ty), crate::lang::rust::CALLED.into()), ..a })
                         .collect(),
                     _ => Vec::new(),
                 }
@@ -2096,16 +2096,16 @@ impl<'a> Linker<'a> {
 
     /// Records the uses in a type hint
     fn type_use(&mut self, hint: &'a Expr, env: &mut Env<'a>) {
-        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang.has_spaces());
+        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang.spec().spaces);
         self.expr(hint, Role::Use, env);
         env.typing = typing;
     }
 
     fn name(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
-        let sharp = self.n.world.files[env.file].lang.has_spaces();
+        let sharp = self.n.world.files[env.file].lang.spec().spaces;
         // Java keeps the names of methods apart from those of variables: `reader(s)` calls a
         // method even where a variable `reader` is declared.
-        let java = self.n.world.files[env.file].lang.is_java_like();
+        let java = self.n.world.files[env.file].lang.spec().methods_apart;
         let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
@@ -2135,10 +2135,10 @@ impl<'a> Linker<'a> {
         let lang = self.n.world.files[env.file].lang;
         // Ruby: `self` in the code of a class is the class, and a constant is looked up the way
         // Ruby does.
-        if lang == Lang::Ruby && name == crate::ruby::SELF {
+        if lang == Lang::Ruby && name == crate::lang::ruby::SELF {
             return env.class_body.or(env.ruby_block).map(|c| one(Ty::Class(c))).unwrap_or_default();
         }
-        if lang == Lang::Ruby && crate::ruby::is_constant(name) {
+        if lang == Lang::Ruby && crate::lang::ruby::is_constant(name) {
             let found = self.ruby_const(env, name);
             return self.found(found, role, line, env);
         }
@@ -2172,9 +2172,8 @@ impl<'a> Linker<'a> {
                 around = self.n.symbols[c].parent;
             }
         }
-        if sharp
+        if lang.spec().members_bare
             && (!env.typing || lang == Lang::PowerBuilder)
-            && !matches!(lang, Lang::Php | Lang::Go)
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
@@ -2199,7 +2198,7 @@ impl<'a> Linker<'a> {
         }
         let mut found = self.lookup(env, name, line);
         // Java and Kotlin: a type is never a function, as `fun String(...)`.
-        if env.typing && lang.is_jvm() {
+        if env.typing && lang.spec().java_types {
             let symbols = &self.n.symbols;
             let is_function = |f: &Found| matches!(f.target, Target::Symbol(s) if matches!(symbols[s].kind, Kind::Function | Kind::Method));
             let functions = found.iter().any(is_function);
@@ -2215,7 +2214,7 @@ impl<'a> Linker<'a> {
             found = self.ruby_top(env, name);
         }
         // C: a function that no header the file includes declares is still the program's one.
-        if found.is_empty() && matches!(lang, Lang::C | Lang::Cpp) && !self.n.is_builtin(env.file, name) {
+        if found.is_empty() && lang.spec().includes && !self.n.is_builtin(env.file, name) {
             found = self.n.c_global(env.file, name);
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
@@ -2278,13 +2277,13 @@ impl<'a> Linker<'a> {
     /// Rust: a method that the type of an object does not have, but that it has as an iterator,
     /// with a method `next`, or as what an `Option` or a `RefCell` holds
     fn rust_method(&mut self, class: SymId, name: &str) -> Option<Val> {
-        if crate::rust::is_adapter(name)
+        if crate::lang::rust::is_adapter(name)
             && let Some(next) = self.find_member(class, "next")
         {
             let item = self.returned(next, Some(class));
             return Some(one(Ty::Method(Box::new(Ty::Each(item)), name.to_string())));
         }
-        let held = crate::rust::passes_through(name) || crate::rust::maps(name) || crate::rust::is_adapter(name);
+        let held = crate::lang::rust::passes_through(name) || crate::lang::rust::maps(name) || crate::lang::rust::is_adapter(name);
         held.then(|| one(Ty::Method(Box::new(Ty::Object(class)), name.to_string())))
     }
 
@@ -2442,7 +2441,7 @@ impl<'a> Linker<'a> {
     /// `bytes.find_byte(b'a')` with `use bstr::ByteSlice`. The trait must be one that such a type
     /// has, and the method none that the standard library gives the value itself.
     fn trait_method(&mut self, alt: &Alt, name: &str, env: &Env<'a>) -> Option<Val> {
-        use crate::rust::NAMELESS;
+        use crate::lang::rust::NAMELESS;
         // The types that the value may be, as the `impl` blocks name them. An empty name stands
         // for a block for every type.
         let (object, types): (Option<SymId>, Vec<&str>) = match &alt.ty {
@@ -2454,7 +2453,7 @@ impl<'a> Linker<'a> {
             Ty::Tuple(_) => (None, vec![NAMELESS]),
             _ => return None,
         };
-        if crate::rust::is_std_method(name) {
+        if crate::lang::rust::is_std_method(name) {
             return None;
         }
         let n = self.n;
@@ -2523,24 +2522,24 @@ impl<'a> Linker<'a> {
         for alt in callee {
             match &alt.ty {
                 Ty::Method(container, name) => {
-                    if let Some(items) = crate::kotlin::passes_items(container, name).filter(|_| kotlin) {
+                    if let Some(items) = crate::lang::kotlin::passes_items(container, name).filter(|_| kotlin) {
                         return items;
                     }
-                    if let Some(items) = crate::java::passes_items(container, name) {
+                    if let Some(items) = crate::lang::java::passes_items(container, name) {
                         return items;
                     }
-                    if let Some(items) = crate::rust::passes_items(container, name) {
+                    if let Some(items) = crate::lang::rust::passes_items(container, name) {
                         return items;
                     }
                     if let Ty::Each(items) = &**container
-                        && crate::csharp::passes_items(name)
+                        && crate::lang::csharp::passes_items(name)
                     {
                         return vec![items.clone()];
                     }
                 }
                 // Kotlin: an extension of a scope function's name, as `okio.use`, passes the object.
                 Ty::Function(f, Some(object))
-                    if kotlin && crate::kotlin::is_scope_function(self.n.symbols[*f].name()) && !crate::kotlin::gives_this(self.n.symbols[*f].name()) =>
+                    if kotlin && crate::lang::kotlin::is_scope_function(self.n.symbols[*f].name()) && !crate::lang::kotlin::gives_this(self.n.symbols[*f].name()) =>
                 {
                     return vec![one(Ty::Object(*object))];
                 }
@@ -2582,7 +2581,7 @@ impl<'a> Linker<'a> {
         }
         for alt in callee {
             match &alt.ty {
-                Ty::Method(container, name) if crate::kotlin::gives_this(name) => return Some(one((**container).clone())),
+                Ty::Method(container, name) if crate::lang::kotlin::gives_this(name) => return Some(one((**container).clone())),
                 Ty::Function(f, _) => {
                     let n = self.n;
                     for def in &n.symbols[*f].defs {
@@ -2593,8 +2592,8 @@ impl<'a> Linker<'a> {
                             Some(name) => def.params.iter().find(|p| &p.name == name),
                             None => def.params.get(at + skip),
                         };
-                        let Some(Expr { kind: ExprKind::Index(base, keys), .. }) = param.and_then(|p| p.hint.as_ref()).map(crate::rust::unbound) else { continue };
-                        let is_function_type = matches!(&base.kind, ExprKind::Name(n) if n == crate::kotlin::FUNCTION_TYPE);
+                        let Some(Expr { kind: ExprKind::Index(base, keys), .. }) = param.and_then(|p| p.hint.as_ref()).map(crate::lang::rust::unbound) else { continue };
+                        let is_function_type = matches!(&base.kind, ExprKind::Name(n) if n == crate::lang::kotlin::FUNCTION_TYPE);
                         let Some(receiver) = keys.first().filter(|r| is_function_type && !matches!(r.kind, ExprKind::Nothing)) else { continue };
                         let mut inner = self.env(n.symbols[*f].file, *f);
                         inner.class = n.symbols[*f].parent;
@@ -2617,9 +2616,9 @@ impl<'a> Linker<'a> {
             "Action" => keys.iter().map(|k| self.hint(k, env)).collect(),
             "Func" => keys[..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
             // Kotlin: `A.(B, C) -> D` gives the lambda a `B` and a `C`.
-            crate::kotlin::FUNCTION_TYPE => keys[1.min(keys.len())..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
+            crate::lang::kotlin::FUNCTION_TYPE => keys[1.min(keys.len())..keys.len().saturating_sub(1)].iter().map(|k| self.hint(k, env)).collect(),
             // Java: `Consumer<A>`, `BiFunction<A, B, R>`, `Comparator<A>`
-            n => match crate::java::delegate_params(n) {
+            n => match crate::lang::java::delegate_params(n) {
                 Some(from) => from.iter().map(|i| keys.get(*i).map(|k| self.hint(k, env)).unwrap_or_default()).collect(),
                 None => Vec::new(),
             },
@@ -2718,19 +2717,19 @@ impl<'a> Linker<'a> {
         }
         let mut out = Vec::new();
         let lang = self.n.world.files[env.file].lang;
-        let sharp = matches!(lang, Lang::CSharp | Lang::Kotlin);
+        let sharp = lang.spec().extensions;
         for alt in base {
             // Kotlin: `Ship::class.java` is a Java `Class`, and `Class.kotlin` a `KClass`.
             if lang == Lang::Kotlin
                 && let Ty::Outside(from) = &alt.ty
-                && let Some(to) = crate::kotlin::class_attr(from.rsplit('.').next().unwrap_or(from), name)
+                && let Some(to) = crate::lang::kotlin::class_attr(from.rsplit('.').next().unwrap_or(from), name)
             {
                 merge(&mut out, vec![add_why(Alt { ty: Ty::Outside(to.to_string()), likely: false, why: Vec::new() }, &alt)]);
                 continue;
             }
             // Kotlin: an extension the file imports, as `okio.use`, comes before the standard one.
             if lang == Lang::Kotlin
-                && crate::kotlin::is_scope_function(name)
+                && crate::lang::kotlin::is_scope_function(name)
                 && let Some(got) = self.extension(&alt, name, line, role, env)
             {
                 merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
@@ -2738,7 +2737,7 @@ impl<'a> Linker<'a> {
             }
             // Kotlin: `x.let { ... }` runs the lambda on `x`, unless its class has a `let` of its own.
             if lang == Lang::Kotlin
-                && crate::kotlin::is_scope_function(name)
+                && crate::lang::kotlin::is_scope_function(name)
                 && !matches!(alt.ty, Ty::Space(_) | Ty::Module(_) | Ty::Dir(..))
                 && !matches!(alt.ty, Ty::Object(c) | Ty::Class(c) if self.find_member(c, name).is_some())
             {
@@ -2784,7 +2783,7 @@ impl<'a> Linker<'a> {
             // Ruby: a method that every object has, as `is_a?` or `raise`
             if lang == Lang::Ruby
                 && let Ty::Object(class) = alt.ty
-                && crate::ruby::is_object_method(name)
+                && crate::lang::ruby::is_object_method(name)
                 && self.find_member(class, name).is_none()
             {
                 merge(&mut out, outside(&format!("builtins.Object.{name}")));
@@ -2827,7 +2826,7 @@ impl<'a> Linker<'a> {
                         // Rust: `#[derive(Default)]` gives `Ship::default()`.
                         None if lang == Lang::Rust && name == "default" => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
-                            one(Ty::Method(Box::new(Ty::Object(class)), crate::rust::CALLED.into()))
+                            one(Ty::Method(Box::new(Ty::Object(class)), crate::lang::rust::CALLED.into()))
                         }
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
@@ -2845,14 +2844,14 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) => {
                     let class = *class;
                     // Java and Kotlin: `ship.name` is the field, also when a method `name()` exists.
-                    let member = match role != Role::Callee && matches!(lang, Lang::Java | Lang::Kotlin | Lang::Rust) && self.field(class, name).is_some() {
+                    let member = match role != Role::Callee && lang.spec().fields_apart && self.field(class, name).is_some() {
                         true => None,
                         false => self.find_member(class, name),
                     };
                     // Java: `ship.getName()` reads the property `name` of a Kotlin class.
                     let property = match (member, role, lang) {
                         (None, Role::Callee, Lang::Java) if self.n.world.files[self.n.symbols[class].file].lang == Lang::Kotlin => {
-                            crate::kotlin::property_of(name).filter(|p| self.field(class, p).is_some())
+                            crate::lang::kotlin::property_of(name).filter(|p| self.field(class, p).is_some())
                         }
                         _ => None,
                     };
@@ -2881,7 +2880,7 @@ impl<'a> Linker<'a> {
                         Some(m) => self.use_member(m, *object, &alt, role, line, env),
                         // C# and Java: a parent with no constructor in the code has one that the
                         // compiler wrote, and calling it is a use of the class.
-                        None if name == "constructor" && self.n.world.files[env.file].lang.has_spaces() => {
+                        None if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
                             let parent = order.classes.iter().skip_while(|c| *c != class).nth(1).copied();
                             match parent {
                                 Some(p) => one(Ty::Class(p)),
@@ -2998,7 +2997,7 @@ impl<'a> Linker<'a> {
         // `toString` of `Object`.
         let mut out = Vec::new();
         let mut members: Vec<SymId> = Vec::new();
-        let typed = self.n.world.files[env.file].lang.has_spaces();
+        let typed = self.n.world.files[env.file].lang.spec().spaces;
         for child in self.children.get(&class).cloned().unwrap_or_default().into_iter().filter(|_| !typed) {
             match self.find_member(child, name) {
                 Some(m) if members.contains(&m) => {}
@@ -3032,9 +3031,8 @@ impl<'a> Linker<'a> {
         {
             return one(Ty::Super(class, env.object.unwrap_or(class)));
         }
-        let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
         let plain = matches!(function.kind, ExprKind::Name(_));
-        let counted = pb || self.n.world.files[env.file].lang == Lang::Kotlin;
+        let counted = self.n.world.files[env.file].lang.spec().counted_calls;
         let calling = std::mem::replace(&mut env.calling, (counted && plain).then_some(args.len()));
         let callee = self.expr(function, Role::Callee, env);
         env.calling = calling;
@@ -3043,7 +3041,7 @@ impl<'a> Linker<'a> {
             (ExprKind::Name(_), Lang::Kotlin) => self.by_receiver(callee, env),
             _ => callee,
         };
-        let sharp = self.n.world.files[env.file].lang.has_spaces();
+        let sharp = self.n.world.files[env.file].lang.spec().spaces;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -3101,7 +3099,7 @@ impl<'a> Linker<'a> {
             let likely = alt.likely || known > 1;
             let got = match &alt.ty {
                 Ty::Function(f, object) => {
-                    let typed = self.n.world.files[env.file].lang.has_spaces();
+                    let typed = self.n.world.files[env.file].lang.spec().spaces;
                     // C# and Java: no overload of the class takes that many arguments, so the
                     // method is one of a parent's, maybe from outside the code.
                     let f = &match typed {
@@ -3163,20 +3161,14 @@ impl<'a> Linker<'a> {
                         self.router_call(*site, name, e.line, args, &given, env);
                         one(Ty::Result(format!("fastapi.{name}")))
                     }
-                    container if self.n.world.files[env.file].lang.is_java_like() => {
-                        crate::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
-                    }
                     // Rust: `.map(|m| m.start())` gives what the closure gives back.
-                    container if rust && crate::rust::maps(name) && let Some(back) = closure_gives(&given) => match container {
+                    container if rust && crate::lang::rust::maps(name) && let Some(back) = closure_gives(&given) => match container {
                         Ty::Each(_) if !matches!(name.as_ref(), "map_or" | "map_or_else" | "unwrap_or_else" | "or_else") => each(back),
                         _ => back,
                     },
-                    container if self.n.world.files[env.file].lang == Lang::Rust => {
-                        crate::rust::method(container, name).unwrap_or_else(|| method(container, name, &given))
+                    container if let Some(own) = self.n.world.files[env.file].lang.spec().methods => {
+                        own(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
-                    container if self.n.world.files[env.file].lang == Lang::Kotlin => crate::kotlin::method(container, name)
-                        .or_else(|| crate::java::method(container, name))
-                        .unwrap_or_else(|| method(container, name, &given)),
                     _ => method(container, name, &given),
                 },
                 Ty::Outside(name) => match self.made_for_web(name, e.line, args, &given, env) {
@@ -3194,7 +3186,7 @@ impl<'a> Linker<'a> {
     /// Rust: what a function gives back that its caller gives it, as the result of the closure
     /// that `timed(|| parse(text))` passes
     fn given_back(&self, returns: &Expr, given: &[Val]) -> Val {
-        let at = |name: &str| name.strip_prefix(crate::rust::GIVEN).and_then(|i| i.parse::<usize>().ok()).and_then(|i| given.get(i));
+        let at = |name: &str| name.strip_prefix(crate::lang::rust::GIVEN).and_then(|i| i.parse::<usize>().ok()).and_then(|i| given.get(i));
         match &returns.kind {
             ExprKind::Name(n) => at(n).cloned().unwrap_or_default(),
             ExprKind::Call(f, args) if args.is_empty() => match &f.kind {
@@ -3202,7 +3194,7 @@ impl<'a> Linker<'a> {
                     .map(|v| {
                         v.iter()
                             .filter_map(|a| match &a.ty {
-                                Ty::Method(inner, name) if name == crate::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
+                                Ty::Method(inner, name) if name == crate::lang::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
                                 _ => None,
                             })
                             .collect()
@@ -3354,11 +3346,11 @@ impl<'a> Linker<'a> {
     /// What a name or `a.b` in a type hint points to, without recording anything
     fn place(&mut self, e: &Expr, env: &Env<'a>) -> Vec<Found> {
         match &e.kind {
-            ExprKind::Name(name) if self.n.world.files[env.file].lang == Lang::Ruby && crate::ruby::is_constant(name) => {
+            ExprKind::Name(name) if self.n.world.files[env.file].lang == Lang::Ruby && crate::lang::ruby::is_constant(name) => {
                 self.ruby_const(env, name)
             }
             ExprKind::Name(name) => {
-                let sharp = self.n.world.files[env.file].lang.has_spaces();
+                let sharp = self.n.world.files[env.file].lang.spec().spaces;
                 let symbols = &self.n.symbols;
                 for layer in env.layers.iter().rev() {
                     match layer.slots.get(name) {
@@ -3430,12 +3422,12 @@ impl<'a> Linker<'a> {
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let java = self.n.world.files[env.file].lang.is_jvm();
+        let java = self.n.world.files[env.file].lang.spec().java_types;
         let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
             // Rust: what the caller gives, which a call works out
-            Name(n) if n.starts_with(crate::rust::GIVEN) => Vec::new(),
-            Index(..) if !std::ptr::eq(crate::rust::unbound(e), e) => self.hint(crate::rust::unbound(e), env),
+            Name(n) if n.starts_with(crate::lang::rust::GIVEN) => Vec::new(),
+            Index(..) if !std::ptr::eq(crate::lang::rust::unbound(e), e) => self.hint(crate::lang::rust::unbound(e), env),
             Call(..) if mentions_given(e) => Vec::new(),
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
@@ -3466,8 +3458,8 @@ impl<'a> Linker<'a> {
                             // Java
                             "String" | "CharSequence" if java => outside("builtins.str"),
                             "Object" | "Any" if java => Vec::new(),
-                            n if java && crate::java::is_collection(n) => one(Ty::Each(Vec::new())),
-                            n if java && crate::java::is_map(n) => one(Ty::Dict(Vec::new(), Vec::new())),
+                            n if java && crate::lang::java::is_collection(n) => one(Ty::Each(Vec::new())),
+                            n if java && crate::lang::java::is_map(n) => one(Ty::Dict(Vec::new(), Vec::new())),
                             n if java => outside(n),
                             // PHP
                             "string" if php => outside("builtins.str"),
@@ -3486,7 +3478,7 @@ impl<'a> Linker<'a> {
                             // C#
                             "String" if sharp => outside("builtins.str"),
                             "dynamic" if sharp => Vec::new(),
-                            n if sharp && crate::csharp::is_collection(n) => one(Ty::Each(Vec::new())),
+                            n if sharp && crate::lang::csharp::is_collection(n) => one(Ty::Each(Vec::new())),
                             _ => outside(name),
                         },
                         _ => Vec::new(),
@@ -3510,7 +3502,7 @@ impl<'a> Linker<'a> {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let go = self.n.world.files[env.file].lang == Lang::Go;
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
-        let java = self.n.world.files[env.file].lang.is_jvm();
+        let java = self.n.world.files[env.file].lang.spec().java_types;
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut out = Vec::new();
@@ -3528,16 +3520,16 @@ impl<'a> Linker<'a> {
                     "tuple" if go => one(Ty::Tuple(keys.iter().map(|k| self.hint(k, env)).collect())),
                     n if go => outside(n),
                     // Kotlin: `mutableListOf<Ship>()` and `mapOf<String, Ship>()`
-                    n if java && crate::kotlin::makes(n) == Some(false) => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
-                    n if java && crate::kotlin::makes(n) == Some(true) => {
+                    n if java && crate::lang::kotlin::makes(n) == Some(false) => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    n if java && crate::lang::kotlin::makes(n) == Some(true) => {
                         let mut vals = keys.iter().map(|k| self.hint(k, env));
                         one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
                     }
                     // Java
-                    n if java && crate::java::is_collection(n) => {
+                    n if java && crate::lang::java::is_collection(n) => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
                     }
-                    n if java && crate::java::is_map(n) => {
+                    n if java && crate::lang::java::is_map(n) => {
                         let mut vals = keys.iter().map(|k| self.hint(k, env));
                         one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
                     }
@@ -3588,7 +3580,7 @@ impl<'a> Linker<'a> {
                     "Task" | "ValueTask" | "Nullable" | "Lazy" | "ActionResult" | "Ok" | "IAsyncResult" if sharp => {
                         keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
                     }
-                    n if sharp && crate::csharp::is_collection(n) => {
+                    n if sharp && crate::lang::csharp::is_collection(n) => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
                     }
                     "Dictionary" | "IDictionary" | "IReadOnlyDictionary" | "ConcurrentDictionary" | "SortedDictionary"
@@ -3603,7 +3595,7 @@ impl<'a> Linker<'a> {
                     }
                     "list" | "List" | "set" | "Set" | "frozenset" | "FrozenSet" | "Sequence" | "Iterable" | "Iterator"
                     | "Collection" | "AsyncIterator" | "AsyncIterable" | "Generator" | "AsyncGenerator" | "deque"
-                    | "Deque" | "tuple" | "Tuple" | "MutableSequence" | "AbstractSet" | crate::c::ARRAY => {
+                    | "Deque" | "tuple" | "Tuple" | "MutableSequence" | "AbstractSet" | crate::lang::c::ARRAY => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
                     }
                     "dict" | "Dict" | "Mapping" | "MutableMapping" | "defaultdict" | "DefaultDict" | "OrderedDict" => {
@@ -3745,10 +3737,10 @@ fn closure_gives(given: &[Val]) -> Option<Val> {
     let back: Val = given
         .iter()
         .rev()
-        .find(|v| v.iter().any(|a| matches!(&a.ty, Ty::Method(_, n) if n == crate::rust::CALLED)))?
+        .find(|v| v.iter().any(|a| matches!(&a.ty, Ty::Method(_, n) if n == crate::lang::rust::CALLED)))?
         .iter()
         .filter_map(|a| match &a.ty {
-            Ty::Method(inner, n) if n == crate::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
+            Ty::Method(inner, n) if n == crate::lang::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
             _ => None,
         })
         .collect();
@@ -3758,7 +3750,7 @@ fn closure_gives(given: &[Val]) -> Option<Val> {
 /// Rust: whether a type that a function gives back names what its caller gives it
 fn mentions_given(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Name(n) => n.starts_with(crate::rust::GIVEN),
+        ExprKind::Name(n) => n.starts_with(crate::lang::rust::GIVEN),
         ExprKind::Call(f, _) => mentions_given(f),
         ExprKind::Tuple(items) | ExprKind::List(items) => items.iter().any(mentions_given),
         ExprKind::Index(base, items) => mentions_given(base) || items.iter().any(mentions_given),

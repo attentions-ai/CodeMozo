@@ -1,6 +1,7 @@
 //! Says what a name means: which file an import points to, and where a name is really defined.
 
 use crate::facts::*;
+use crate::lang::Modules;
 use crate::world::{FileId, Lang, RepoId, World, clean, join, script_at};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -148,8 +149,6 @@ pub struct Names<'a> {
     /// The TypeScript and JavaScript files of each repository
     scripts: Vec<BTreeSet<&'a str>>,
     stdlib: HashSet<&'static str>,
-    builtins: HashSet<&'static str>,
-    js_builtins: HashSet<&'static str>,
     node_modules: HashSet<&'static str>,
     places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
     /// C#: the files that declare each name of each namespace
@@ -215,7 +214,7 @@ fn c_mark<'s>(s: &Symbol<'s>) -> Option<&'static str> {
         .iter()
         .filter_map(|d| match d {
             Def::Function(f) => Some(
-                [crate::c::DECLARATION, crate::c::MACRO]
+                [crate::lang::c::DECLARATION, crate::lang::c::MACRO]
                     .into_iter()
                     .find(|m| f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == m))),
             ),
@@ -230,7 +229,7 @@ fn c_mark<'s>(s: &Symbol<'s>) -> Option<&'static str> {
 
 /// C: a function that only its own file sees
 fn c_is_static(s: &Symbol) -> bool {
-    s.defs.iter().any(|d| matches!(d, Def::Function(f) if f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == crate::c::STATIC))))
+    s.defs.iter().any(|d| matches!(d, Def::Function(f) if f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == crate::lang::c::STATIC))))
 }
 
 pub fn address<T>(item: &T) -> usize {
@@ -247,10 +246,8 @@ impl<'a> Names<'a> {
             scopes: HashMap::new(),
             bound: 0,
             trees: Vec::new(),
-            stdlib: include_str!("python_stdlib.txt").lines().collect(),
-            builtins: include_str!("python_builtins.txt").lines().collect(),
-            js_builtins: include_str!("js_builtins.txt").lines().collect(),
-            node_modules: include_str!("node_modules.txt").lines().collect(),
+            stdlib: include_str!("lang/python/stdlib.txt").lines().collect(),
+            node_modules: include_str!("lang/typescript/node_modules.txt").lines().collect(),
             scripts: vec![BTreeSet::new(); world.repos.len()],
             places: RefCell::default(),
             spaces: HashMap::new(),
@@ -330,10 +327,10 @@ impl<'a> Names<'a> {
     /// `class A::B` does with `A`.
     fn ruby_classes(&mut self) {
         let world = self.world;
-        let gem = |s: SymId| crate::ruby::is_gem(&world.files[self.symbols[s].file].path);
+        let gem = |s: SymId| crate::lang::ruby::is_gem(&world.files[self.symbols[s].file].path);
         let repo = |s: SymId| world.files[self.symbols[s].file].repo;
         let is_path = |s: SymId| {
-            self.symbols[s].defs.iter().all(|d| matches!(d, Def::Class(c) if crate::ruby::has_decorator(c, crate::ruby::PATH)))
+            self.symbols[s].defs.iter().all(|d| matches!(d, Def::Class(c) if crate::lang::ruby::has_decorator(c, crate::lang::ruby::PATH)))
         };
         let place = |s: SymId| {
             let file = &world.files[self.symbols[s].file];
@@ -390,7 +387,7 @@ impl<'a> Names<'a> {
         let repo = self.world.files[file].repo;
         if symbol.kind != Kind::Class || self.world.files[symbol.file].lang != Lang::Ruby {
             let there = &self.world.files[symbol.file];
-            return (there.repo == repo || crate::ruby::is_gem(&there.path)).then_some(s);
+            return (there.repo == repo || crate::lang::ruby::is_gem(&there.path)).then_some(s);
         }
         let key = |r| (symbol.qual.clone(), r);
         self.ruby_seen.get(&key(Some(repo))).or_else(|| self.ruby_seen.get(&key(None))).copied()
@@ -413,7 +410,7 @@ impl<'a> Names<'a> {
 
     /// C: the files by name, before any `#include` is followed
     fn c_file_names(&mut self) {
-        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
+        let c_like = |f: &crate::world::File| f.lang.spec().includes;
         for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| c_like(f)) {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
             self.c_files.entry(name).or_default().push(id);
@@ -424,13 +421,13 @@ impl<'a> Names<'a> {
     /// each declaration declares: the only one of the repository, or the only one in the folder of
     /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
     fn c_functions(&mut self) {
-        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
+        let c_like = |f: &crate::world::File| f.lang.spec().includes;
         let mut declared = Vec::new();
         let mut homes = Vec::new();
         for (id, s) in self.symbols.iter().enumerate() {
             // C++: a member function declared in its class stands for the one written outside it,
             // in a part of the class.
-            if s.kind == Kind::Method && self.world.files[s.file].lang == Lang::Cpp && c_mark(s) == Some(crate::c::DECLARATION) {
+            if s.kind == Kind::Method && self.world.files[s.file].lang == Lang::Cpp && c_mark(s) == Some(crate::lang::c::DECLARATION) {
                 let parts = s.parent.map(|c| self.parts_of(c)).unwrap_or_default();
                 let defined: Vec<SymId> = parts.iter().filter_map(|p| self.member(*p, s.name())).filter(|m| c_mark(&self.symbols[*m]).is_none()).collect();
                 if let [one] = defined[..] {
@@ -441,8 +438,8 @@ impl<'a> Names<'a> {
                 continue;
             }
             match c_mark(s) {
-                Some(crate::c::DECLARATION) => declared.push(id),
-                Some(crate::c::MACRO) => {}
+                Some(crate::lang::c::DECLARATION) => declared.push(id),
+                Some(crate::lang::c::MACRO) => {}
                 _ => self.c_defined.entry(s.qual.clone()).or_default().push(id),
             }
         }
@@ -580,7 +577,7 @@ impl<'a> Names<'a> {
     /// includes this one is in none of this file's namespaces. Without a line, every namespace
     /// of the file counts.
     fn cpp_stars(&self, file: FileId, stars: &[(usize, &'a str, Line)], line: Option<Line>, outside: bool) -> Vec<(usize, &'a str, Line)> {
-        let own = |s: &&(usize, &str, Line)| s.0 == crate::c::OWN;
+        let own = |s: &&(usize, &str, Line)| s.0 == crate::lang::c::OWN;
         if outside {
             return stars.iter().filter(|s| !own(s)).copied().collect();
         }
@@ -661,13 +658,13 @@ impl<'a> Names<'a> {
         for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::Rust) {
             for stmt in &file.module.body {
                 let Stmt::Import { dotted, known_as: Some(name), line } = stmt else { continue };
-                if *line == 0 && !dotted.starts_with(crate::rust::INLINE) {
+                if *line == 0 && !dotted.starts_with(crate::lang::rust::INLINE) {
                     continue;
                 }
-                let child = match (dotted.strip_prefix("self."), dotted.strip_prefix(crate::rust::PATH)) {
+                let child = match (dotted.strip_prefix("self."), dotted.strip_prefix(crate::lang::rust::PATH)) {
                     (Some(_), _) => self.child_by_custom(id, name),
                     (None, Some(path)) => self.file_at(file.repo, &clean(&join(file.dir(), path))),
-                    _ if dotted.starts_with(crate::rust::INLINE) => {
+                    _ if dotted.starts_with(crate::lang::rust::INLINE) => {
                         let within = match file.within.is_empty() {
                             true => name.clone(),
                             false => format!("{}::{name}", file.within),
@@ -693,13 +690,13 @@ impl<'a> Names<'a> {
         let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::new();
         for (id, s) in self.symbols.iter().enumerate() {
             let lang = world.files[s.file].lang;
-            if s.kind != Kind::Class || !matches!(lang, Lang::Rust | Lang::Cpp) || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
+            if s.kind != Kind::Class || !lang.spec().classes_in_parts || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
                 continue;
             }
             // `impl Knot for crate::Hull` is for the type at that path.
             let at = s.defs.iter().find_map(|d| match d {
                 Def::Class(c) => c.decorators.iter().find_map(|e| match &e.kind {
-                    ExprKind::Name(n) => n.strip_prefix(crate::rust::FOR),
+                    ExprKind::Name(n) => n.strip_prefix(crate::lang::rust::FOR),
                     _ => None,
                 }),
                 _ => None,
@@ -778,13 +775,13 @@ impl<'a> Names<'a> {
         let f = &self.world.files[file];
         // `mod hull;` declares the module, also where `pub use hull::hull` names a function so.
         let declared = dotted.strip_prefix("self.").filter(|n| !n.contains('.') && self.rust_children.contains_key(&(file, n.to_string())));
-        if let Some(name) = dotted.strip_prefix(crate::rust::INLINE).or(declared) {
+        if let Some(name) = dotted.strip_prefix(crate::lang::rust::INLINE).or(declared) {
             return match self.rust_children.get(&(file, name.to_string())) {
                 Some(c) => Where::Found(one(Target::File(*c))),
                 None => Where::Missing("no module of that name in the file"),
             };
         }
-        if let Some(path) = dotted.strip_prefix(crate::rust::PATH) {
+        if let Some(path) = dotted.strip_prefix(crate::lang::rust::PATH) {
             return match self.file_at(f.repo, &clean(&join(f.dir(), path))) {
                 Some(c) => Where::Found(one(Target::File(c))),
                 None => Where::Missing("no file at the path of the module"),
@@ -856,7 +853,7 @@ impl<'a> Names<'a> {
                 Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Function | Kind::Method) => {}
                 Binding::Symbol(s) => out.push(Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }),
                 Binding::Import { dotted, .. }
-                    if dotted == "self" || dotted.starts_with("self.") || dotted.starts_with(crate::rust::PATH) || dotted.starts_with(crate::rust::INLINE) =>
+                    if dotted == "self" || dotted.starts_with("self.") || dotted.starts_with(crate::lang::rust::PATH) || dotted.starts_with(crate::lang::rust::INLINE) =>
                 {
                     if let Where::Found(found) = self.rust_module(file, dotted) {
                         out.extend(found);
@@ -913,7 +910,7 @@ impl<'a> Names<'a> {
     fn namespaces(&mut self) {
         let world = self.world;
         let sharp = |f: &&crate::world::File| f.lang == Lang::CSharp;
-        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang.has_spaces()) {
+        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang.spec().spaces) {
             // The deepest folder with a `.csproj` above the file
             let projects = &world.repos[file.repo].build_projects;
             let inside = |p: &(usize, &crate::world::Project)| p.1.dir.is_empty() || file.path.starts_with(&format!("{}/", p.1.dir));
@@ -968,7 +965,7 @@ impl<'a> Names<'a> {
         let partial = |d: &Def| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "partial")));
         for (id, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Class) {
             let file = &world.files[s.file];
-            if !matches!(file.lang, Lang::CSharp | Lang::Go) || !s.defs.iter().any(partial) {
+            if !file.lang.spec().partial_classes || !s.defs.iter().any(partial) {
                 continue;
             }
             // Go: the parts of a type are the files of its package that declare its methods.
@@ -1031,7 +1028,7 @@ impl<'a> Names<'a> {
             let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
             // PHP: a namespace also holds functions, and a Go package or PowerBuilder its variables too.
-            let go = matches!(self.world.files[f].lang, Lang::Go | Lang::PowerBuilder | Lang::Cpp);
+            let go = self.world.files[f].lang.spec().space_variables;
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
                     Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
@@ -1122,10 +1119,13 @@ impl<'a> Names<'a> {
         let module = &self.world.files[file].module;
         // A Java name is never inside the package of the file, Apex has no packages, PHP's reader
         // writes names in full, and Go names a package only by importing it.
-        let mut around: Vec<&str> = match self.world.files[file].lang {
-            Lang::Java | Lang::Php | Lang::Apex | Lang::Kotlin => Vec::new(),
-            Lang::Go | Lang::PowerBuilder => return None,
-            _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
+        let spec = self.world.files[file].lang.spec();
+        if !spec.names_spaces {
+            return None;
+        }
+        let mut around: Vec<&str> = match spec.spaces_around {
+            true => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
+            false => Vec::new(),
         };
         around.push("");
         for space in around {
@@ -1147,7 +1147,7 @@ impl<'a> Names<'a> {
     /// C#: `space.name`, a type or a namespace inside a namespace
     pub fn space_attr(&self, file: FileId, space: &str, name: &str) -> Vec<Found> {
         // C++: level 0 is an `#include`.
-        let up = if self.world.files[file].lang == Lang::Cpp { crate::c::SPACE } else { 0 };
+        let up = if self.world.files[file].lang == Lang::Cpp { crate::lang::c::SPACE } else { 0 };
         match self.from_import_in(file, up, space, name, &mut Vec::new()) {
             Where::Found(found) => found,
             Where::Missing(_) => Vec::new(),
@@ -1167,7 +1167,7 @@ impl<'a> Names<'a> {
     /// the trait, by name, as `_`, or with `*`, or declares it.
     pub fn rust_sees(&self, file: FileId, tr: SymId) -> bool {
         let name = self.symbols[tr].name();
-        let hidden = format!("{}{name}", crate::rust::UNNAMED);
+        let hidden = format!("{}{name}", crate::lang::rust::UNNAMED);
         [name, hidden.as_str()].iter().any(|n| self.lookup(file, n).iter().any(|f| f.target == Target::Symbol(tr)))
     }
 
@@ -1192,14 +1192,14 @@ impl<'a> Names<'a> {
                     // Rust: the methods of a trait, which a type that has the trait has too
                     let of_trait = self.world.files[file].lang == Lang::Rust
                         && self.symbols[inside].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "trait"))));
-                    if matches!(self.world.files[file].lang, Lang::CSharp | Lang::Kotlin) && f.decorators.iter().any(extension) || of_trait {
+                    if self.world.files[file].lang.spec().extensions && f.decorators.iter().any(extension) || of_trait {
                         let known = self.extensions.entry(f.name.clone()).or_default();
                         if !known.contains(&id) {
                             known.push(id);
                         }
                     }
                     // Python, JavaScript and PHP may set a field that the class does not declare.
-                    let loose = matches!(self.world.files[file].lang, Lang::Python | Lang::TypeScript | Lang::Php);
+                    let loose = self.world.files[file].lang.spec().loose_fields;
                     if kind == Kind::Method
                         && loose
                         && let Some(this) = object_param(f)
@@ -1229,7 +1229,7 @@ impl<'a> Names<'a> {
                         None => (first, first),
                     };
                     // Rust: a module and a function or type of one name are both there.
-                    if !(self.world.files[file].lang == Lang::Rust && crate::rust::declares_module(dotted)) {
+                    if !(self.world.files[file].lang == Lang::Rust && crate::lang::rust::declares_module(dotted)) {
                         self.replace(inside, name, start, *line, None);
                     }
                     self.bind(inside, name, Binding::Import { dotted, line: *line }, *line);
@@ -1450,7 +1450,7 @@ impl<'a> Names<'a> {
         let Some(old) = self.scopes.get_mut(&inside).and_then(|s| s.names.get_mut(name)) else { return };
         for b in old.iter_mut().filter(|b| b.order >= start && b.until == LAST) {
             let keep = match &b.binding {
-                Binding::Import { dotted, .. } => rust && crate::rust::declares_module(dotted),
+                Binding::Import { dotted, .. } => rust && crate::lang::rust::declares_module(dotted),
                 _ => false,
             };
             if !keep && !matches!(b.binding, Binding::Symbol(s) if Some(symbols[s].kind) == kind) {
@@ -1593,18 +1593,7 @@ impl<'a> Names<'a> {
 
     /// A name that the language itself gives, such as `len` in Python or `Promise` in TypeScript
     pub fn is_builtin(&self, file: FileId, name: &str) -> bool {
-        match self.world.files[file].lang {
-            Lang::Python => self.builtins.contains(name),
-            Lang::TypeScript => self.js_builtins.contains(name),
-            Lang::Go => crate::golang::BUILTINS.contains(&name),
-            Lang::Kotlin => crate::kotlin::BUILTINS.contains(&name),
-            Lang::Rust => crate::rust::BUILTINS.contains(&name),
-            Lang::Ruby => crate::ruby::BUILTINS.contains(&name.trim_start_matches(crate::ruby::ROOT)),
-            Lang::C => crate::c::BUILTINS.contains(&name) || name.starts_with("__builtin_"),
-            Lang::Cpp => crate::c::BUILTINS.contains(&name) || crate::c::CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
-            Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Shallow(_) | Lang::Sql => false,
-        }
+        (self.world.files[file].lang.spec().builtin)(name)
     }
 
     // ---------- names ----------
@@ -1716,18 +1705,8 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        // `export * from` passes on every name in TypeScript, but never `default`.
         let lang = self.world.files[file].lang;
-        let quiet = match lang {
-            Lang::Python => name.starts_with('_'),
-            Lang::TypeScript => name == "default",
-            // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
-            // A header passes on what the headers it includes declare.
-            Lang::Rust | Lang::Ruby | Lang::C | Lang::Cpp => false,
-            // The shallow tier follows no import here, and SQL has none.
-            Lang::Shallow(_) | Lang::Sql => true,
-        };
+        let quiet = (lang.spec().hides)(name, outside);
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             let stars = match cpp {
                 true => self.cpp_stars(file, &scope.stars, cpp_line, outside),
@@ -1748,7 +1727,7 @@ impl<'a> Names<'a> {
         {
             out = roots;
         }
-        if out.is_empty() && lang.has_spaces() && !outside {
+        if out.is_empty() && lang.spec().spaces && !outside {
             out = self.space_member(file, "", name);
             if out.is_empty()
                 && let Some(space) = self.space_named(file, name)
@@ -1765,7 +1744,7 @@ impl<'a> Names<'a> {
         }
         // C: a header that this lookup has read once, through one `#include`, gives nothing more
         // through another.
-        if !matches!(lang, Lang::C | Lang::Cpp) {
+        if !lang.spec().includes {
             seen.pop();
         }
         // `try: from a import f` and `except: from b import f`: it can be either.
@@ -1883,17 +1862,14 @@ impl<'a> Names<'a> {
     /// The module that `dotted` means in this file. `up` is the number of leading dots.
     pub fn module(&self, file: FileId, up: usize, dotted: &str) -> Where {
         let from = &self.world.files[file];
-        if from.lang == Lang::TypeScript {
-            return self.script_module(file, dotted);
-        }
-        if from.lang == Lang::Rust {
-            return self.rust_module(file, dotted);
-        }
-        if from.lang == Lang::C || from.lang == Lang::Cpp && up != crate::c::SPACE && up != crate::c::OWN {
-            return self.c_include(file, dotted);
-        }
-        if from.lang.has_spaces() {
-            return self.space_module(file, dotted);
+        let spec = from.lang.spec();
+        match spec.modules {
+            Modules::Script => return self.script_module(file, dotted),
+            Modules::Crate => return self.rust_module(file, dotted),
+            // C++ names its namespaces as imports too.
+            Modules::Include if !spec.spaces || up != crate::lang::c::SPACE && up != crate::lang::c::OWN => return self.c_include(file, dotted),
+            _ if spec.spaces => return self.space_module(file, dotted),
+            _ => {}
         }
         if up > 0 {
             let mut dir: Vec<&str> = from.dir().split('/').filter(|d| !d.is_empty()).collect();

@@ -1,0 +1,8 @@
+# What the build of the tools image does not need from this repository
+.git
+target
+accuracy
+tests
+docs
+local
+*.db

@@ -230,4 +230,4 @@ Each link opens the version that was read, where it was recorded.
   fastapi/full-stack-fastapi-template, devrimgunduz/pagila, jOOQ/sakila, typeorm/typeorm and django/djangoproject.com,
   as they were on 18 December 2026, with eShopOnWeb, Spring PetClinic and the NestJS RealWorld example as listed above.
 
-The scripts that ran the judges and the scorer are not in this repository yet.
+The scripts that ran the judges and the scorers are in [`accuracy/`](../accuracy/README.md), with the list of repositories. The hand checks of the 17 lighter languages are not.

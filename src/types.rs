@@ -166,8 +166,8 @@ pub fn method(container: &Ty, name: &str, args: &[Val]) -> Val {
         (Ty::Each(v), "pop" | "popleft") => v.clone(),
         (_, "copy" | "union" | "intersection" | "difference") => itself,
         // C#: LINQ and the methods of lists and dictionaries
-        (Ty::Each(_), n) if crate::csharp::keeps_items(n) => itself,
-        (Ty::Each(v), n) if crate::csharp::gives_item(n) => v.clone(),
+        (Ty::Each(_), n) if crate::lang::csharp::keeps_items(n) => itself,
+        (Ty::Each(v), n) if crate::lang::csharp::gives_item(n) => v.clone(),
         (Ty::Dict(k, _), "Keys") => each(k.clone()),
         (Ty::Dict(_, v), "Values") => each(v.clone()),
         (Ty::Dict(_, v), "GetValueOrDefault") => v.clone(),

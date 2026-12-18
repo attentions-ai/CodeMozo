@@ -1,0 +1,53 @@
+# Runs on every pull request to main, and on main itself. Both jobs must pass before a merge.
+name: checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+
+  private-words:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The list of private words is the repository secret PRIVATE_WORDS, one regular expression per
+      # line, as in CONTRIBUTING.md. It never goes into the repository, and this job never prints it,
+      # nor a line that matches it, because the log of a public repository is public.
+      - name: Look for private words in what this change adds
+        env:
+          WORDS: ${{ secrets.PRIVATE_WORDS }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$WORDS" ]; then
+            echo "::error::The secret PRIVATE_WORDS is not set, so the change cannot be checked."
+            exit 1
+          fi
+          list="$RUNNER_TEMP/words"
+          printf '%s\n' "$WORDS" | grep -vE '^[[:space:]]*(#|$)' > "$list"
+          text="$RUNNER_TEMP/text"
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..HEAD"; else range="HEAD~1..HEAD"; fi
+          {
+            git diff --name-only --diff-filter=ACMR "$range"
+            git diff --unified=0 --no-color --text "$range" | grep -E '^\+' || true
+            git log --format='%B' "$range"
+          } > "$text"
+          if grep -qEi -f "$list" "$text"; then
+            echo "::error::This change adds a private word, in a file, a file name or a commit message. Run .githooks/check-private-names on your machine to see where."
+            exit 1
+          fi
+          echo "No private word found."
