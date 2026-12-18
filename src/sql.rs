@@ -1,9 +1,11 @@
 //! Reads SQL: the tables that `.sql` files define, and the tables that SQL names, in `.sql` files
 //! and in the strings of code.
 
-use crate::facts::{Arg, Expr, ExprKind, Function, Line, Module, Part, Stmt, TableDef, TableHow, TableUse};
+use crate::facts::{Arg, ColumnDef, ColumnUse, Expr, ExprKind, Function, Line, Module, Part, Stmt, TableDef, TableHow, TableUse};
 use anyhow::{Result, anyhow};
 use tree_sitter::{Language, Node, Parser};
+
+mod columns;
 
 fn language() -> Language {
     Language::new(tree_sitter_sequel::LANGUAGE)
@@ -20,6 +22,8 @@ pub fn read(source: &str) -> Result<Module> {
     let mut module = Module { lines: source.lines().count() as Line, has_errors, ..Module::default() };
     module.table_defs = found.defs;
     module.tables = found.uses;
+    module.column_defs = found.column_defs;
+    module.columns = found.columns;
     module.body = found.functions.into_iter().map(Stmt::Function).collect();
     Ok(module)
 }
@@ -28,6 +32,8 @@ pub fn read(source: &str) -> Result<Module> {
 struct Found {
     defs: Vec<TableDef>,
     uses: Vec<TableUse>,
+    column_defs: Vec<ColumnDef>,
+    columns: Vec<ColumnUse>,
     functions: Vec<Function>,
 }
 
@@ -301,6 +307,10 @@ fn walk<'s>(node: Node, source: &'s str, first: Line, found: &mut Found, ctes: &
     let line = |n: Node| first + n.start_position().row as Line;
     let end = |n: Node| first + n.end_position().row as Line;
     let kept = ctes.len();
+    let outermost = |n: Node| std::iter::successors(n.parent(), |p| p.parent()).all(|p| p.kind() != "statement");
+    if node.kind() == "statement" && outermost(node) {
+        columns::read(node, source, first, found);
+    }
     if node.kind() == "statement" {
         let mut cursor = node.walk();
         for cte in node.named_children(&mut cursor).filter(|c| c.kind() == "cte") {
@@ -544,6 +554,8 @@ pub fn find(module: &mut Module) {
     in_body(&module.body, &mut found);
     module.table_defs.extend(found.defs);
     module.tables.extend(found.uses);
+    module.column_defs.extend(found.column_defs);
+    module.columns.extend(found.columns);
 }
 
 /// A body of statements, without its docstring, which is never SQL that runs
@@ -642,10 +654,31 @@ fn core_table(callee: &Expr, args: &[Arg], call: &Expr, found: &mut Found) {
         _ => name.clone(),
     };
     let reads = args.iter().any(|a| matches!(a.name.as_deref(), Some("autoload_with" | "autoload")));
+    if !reads {
+        sa_columns(&name, args, found);
+    }
     match reads {
         true => found.uses.push(TableUse { name, line: call.line, how: TableHow::Read }),
         false => found.defs.push(TableDef { name, line: call.line, end: call.last_line() }),
     }
+}
+
+/// The columns that SQLAlchemy's `Column("berth_id", ...)` define, among the arguments of a call
+fn sa_columns(table: &str, args: &[Arg], found: &mut Found) {
+    for a in args.iter().filter(|a| a.name.is_none()) {
+        let ExprKind::Call(callee, inner) = &a.value.kind else { continue };
+        if !matches!(&callee.kind, ExprKind::Name(n) | ExprKind::Attr(_, n) if n == "Column") {
+            continue;
+        }
+        if let Some(Arg { value: Expr { kind: ExprKind::Text(name), line, .. }, .. }) = inner.iter().find(|a| a.name.is_none()) {
+            found.column_defs.push(ColumnDef { table: table.to_string(), name: name.clone(), line: *line });
+        }
+    }
+}
+
+/// A column of a table that a migration names, as `op.drop_column("berths", "depth")`
+fn column_use(table: &str, name: &str, line: Line, how: TableHow) -> ColumnUse {
+    ColumnUse { name: name.to_string(), tables: vec![vec![table.to_string()]], unknown: vec![false], every: false, line, how }
 }
 
 /// SQLAlchemy's `ForeignKey("berths.berth_id")` and SQLModel's `Field(foreign_key="berths.berth_id")`
@@ -660,8 +693,9 @@ fn foreign_key(callee: &Expr, args: &[Arg], line: Line, found: &mut Found) {
         false => a.name.as_deref() == Some("foreign_key"),
     });
     let Some(ExprKind::Text(column)) = column.map(|a| &a.value.kind) else { return };
-    if let Some((table, _)) = column.rsplit_once('.') {
+    if let Some((table, name)) = column.rsplit_once('.') {
         found.uses.push(TableUse { name: table.to_string(), line, how: TableHow::Refers });
+        found.columns.push(column_use(table, name, line, TableHow::Refers));
     }
 }
 
@@ -716,16 +750,34 @@ fn migration(callee: &Expr, args: &[Arg], call: &Expr, found: &mut Found) {
     match method.as_str() {
         "create_table" => {
             if let Some(name) = at(0).or_else(|| named("table_name")) {
+                sa_columns(&name, args, found);
                 found.defs.push(TableDef { name, line, end: call.last_line() });
             }
         }
         "add_column" | "drop_column" | "alter_column" | "drop_table" | "rename_table" | "create_check_constraint" => {
             if let Some(name) = at(0).or_else(|| named("table_name")) {
+                match method.as_str() {
+                    "add_column" => sa_columns(&name, args, found),
+                    "drop_column" | "alter_column" => {
+                        if let Some(column) = at(1).or_else(|| named("column_name")) {
+                            found.columns.push(column_use(&name, &column, line, TableHow::Change));
+                        }
+                    }
+                    _ => {}
+                }
                 found.uses.push(TableUse { name, line, how: TableHow::Change });
             }
         }
         "create_index" | "create_unique_constraint" | "create_primary_key" => {
             if let Some(name) = at(1).or_else(|| named("table_name")) {
+                let list = args.iter().filter(|a| a.name.is_none()).nth(2).or_else(|| args.iter().find(|a| matches!(a.name.as_deref(), Some("columns"))));
+                if let Some(ExprKind::List(items)) = list.map(|a| &a.value.kind) {
+                    for item in items {
+                        if let ExprKind::Text(column) = &item.kind {
+                            found.columns.push(column_use(&name, column, item.line, TableHow::Change));
+                        }
+                    }
+                }
                 found.uses.push(TableUse { name, line, how: TableHow::Change });
             }
         }
@@ -875,6 +927,78 @@ public partial class Initial : Migration {
         let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
         assert!(used.contains(&("public.berths", 1, TableHow::Change)), "{used:?}");
         assert!(used.contains(&("bookings", 2, TableHow::Write)), "{used:?}");
+    }
+
+    /// Each column that SQL names, as `name in t|u, then v`, with how it is used
+    fn columns(text: &str) -> Vec<String> {
+        let mut found = Found::default();
+        read_text(text, 1, &mut found);
+        let show = |c: &ColumnUse| {
+            let levels: Vec<String> = c.tables.iter().zip(&c.unknown).map(|(t, u)| format!("{}{}", t.join("|"), if *u { "+?" } else { "" })).collect();
+            format!("{} in {}{} {:?}", c.name, levels.join(", then "), if c.every { " each" } else { "" }, c.how)
+        };
+        found.columns.iter().map(show).collect()
+    }
+
+    #[test]
+    fn a_column_is_in_a_table_of_its_query_or_of_one_around_it() {
+        assert_eq!(
+            columns("SELECT b.name, size FROM berths b JOIN docks d ON d.id = b.dock_id"),
+            ["name in berths Read", "size in berths|docks Read", "id in docks Read", "dock_id in berths Read"]
+        );
+        // The innermost query first. The alias of a subquery hides what it gives.
+        assert_eq!(
+            columns("SELECT x.id FROM (SELECT id FROM berths WHERE free AND berths.dock = d.id) x, docks d"),
+            ["id in berths, then docks+? Read", "free in berths, then docks+? Read", "dock in berths Read", "id in docks Read"]
+        );
+        // `WITH` gives names that are no tables, and its query sees no table of the query after it.
+        assert_eq!(
+            columns("WITH r AS (SELECT id FROM berths) SELECT id, depth FROM r JOIN docks USING (depth)"),
+            ["id in berths Read", "id in docks+? Read", "depth in docks+? each Read", "depth in docks+? each Read"]
+        );
+    }
+
+    #[test]
+    fn writes_and_changes_of_columns_name_their_table() {
+        assert_eq!(columns("INSERT INTO berths (id, name) SELECT id, label FROM docks"), [
+            "id in berths Write",
+            "name in berths Write",
+            "id in docks Read",
+            "label in docks Read"
+        ]);
+        assert_eq!(columns("UPDATE berths SET name = d.name FROM docks d WHERE berths.id = d.id"), [
+            "name in berths Write",
+            "name in docks Read",
+            "id in berths Read",
+            "id in docks Read"
+        ]);
+        assert_eq!(columns("ALTER TABLE berths DROP COLUMN name"), ["name in berths Change"]);
+        // A schema that the code fills in leaves the table.
+        assert_eq!(columns("UPDATE \"${db}\".berths SET name = 'x'"), ["name in berths Write"]);
+        assert_eq!(columns("SELECT count(*) AS n FROM berths ORDER BY n"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_table_defines_its_columns_and_a_key_names_the_column_of_another() {
+        let module = read("CREATE TABLE berths (id int, dock int REFERENCES docks (id));\nALTER TABLE berths ADD COLUMN depth real;").unwrap();
+        let defs: Vec<(String, String, Line)> = module.column_defs.into_iter().map(|d| (d.table, d.name, d.line)).collect();
+        let want = [("berths", "id", 1), ("berths", "dock", 1), ("berths", "depth", 2)];
+        assert_eq!(defs, want.map(|(t, n, l)| (t.to_string(), n.to_string(), l)));
+        let uses: Vec<(String, Vec<Vec<String>>, TableHow)> = module.columns.into_iter().map(|c| (c.name, c.tables, c.how)).collect();
+        assert_eq!(uses, [("id".to_string(), vec![vec!["docks".to_string()]], TableHow::Refers)]);
+    }
+
+    /// Prints the columns that a file defines and names: `SQL_FILE=x.sql`
+    #[test]
+    #[ignore]
+    fn print_columns() {
+        let module = read(&std::fs::read_to_string(std::env::var("SQL_FILE").unwrap()).unwrap()).unwrap();
+        for d in &module.column_defs {
+            println!("def {}.{} @{}", d.table, d.name, d.line);
+        }
+        for c in &module.columns {
+            println!("use {} in {:?} unknown {:?} every {} {:?} @{}", c.name, c.tables, c.unknown, c.every, c.how, c.line);
+        }
     }
 
     /// Prints the syntax tree of a file: `SQL_FILE=x.sql`

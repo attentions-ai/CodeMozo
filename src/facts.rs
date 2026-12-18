@@ -347,6 +347,10 @@ pub struct Module {
     pub table_defs: Vec<TableDef>,
     /// Database tables that SQL in the file names
     pub tables: Vec<TableUse>,
+    /// Columns that the file defines: in `CREATE TABLE`, or added to a table, as `ADD COLUMN`
+    pub column_defs: Vec<ColumnDef>,
+    /// Columns that SQL in the file names
+    pub columns: Vec<ColumnUse>,
 }
 
 /// A database table or view that a file defines
@@ -363,6 +367,31 @@ pub struct TableDef {
 pub struct TableUse {
     /// As written, with its schema if it has one
     pub name: String,
+    pub line: Line,
+    pub how: TableHow,
+}
+
+/// A column of a database table that a file defines
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnDef {
+    /// The table, as written
+    pub table: String,
+    pub name: String,
+    pub line: Line,
+}
+
+/// A column that SQL names. Which table it is in depends on the tables around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnUse {
+    pub name: String,
+    /// The tables it can be in, as written: those of the innermost query first, then those of the
+    /// queries around it. One table when the SQL names it, as `berths.name` or through an alias.
+    pub tables: Vec<Vec<String>>,
+    /// For each of these, whether that query also reads what a subquery or `WITH` gives, whose
+    /// columns are not known: the column can be one of those, so it is not looked for further out.
+    pub unknown: Vec<bool>,
+    /// `JOIN ... USING (id)` names the column of each table.
+    pub every: bool,
     pub line: Line,
     pub how: TableHow,
 }
