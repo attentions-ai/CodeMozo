@@ -273,6 +273,11 @@ fn name_expr(name: &str, line: Line) -> Expr {
     Expr { line, kind: ExprKind::Name(name.to_string()) }
 }
 
+/// Whether a type is a function's, as `(Ship) -> Bool`
+fn takes_function(hint: &Expr) -> bool {
+    matches!(&hint.kind, ExprKind::Index(base, _) if matches!(&base.kind, ExprKind::Name(n) if n == FUNCTION_TYPE))
+}
+
 fn param(name: &str, line: Line, hint: Option<Expr>) -> Param {
     Param { name: name.to_string(), line, hint, default: None, spread: false }
 }
@@ -574,7 +579,13 @@ impl<'s> Reader<'s> {
                 _ => {}
             }
         }
-        out
+        // A caller gives a parameter that has a default by its label, or leaves it out, and a
+        // closure after the call skips it: `withBoat(named: "punt") { punt in ... }` gives the
+        // closure to `work` in `withBoat(named:file:line:_ work:)`. Such parameters go last, so
+        // that an argument without a label meets the parameter it is given to.
+        let skipped = |p: &Param| p.default.is_some() && !p.hint.as_ref().is_some_and(takes_function);
+        let (kept, defaulted): (Vec<Param>, Vec<Param>) = out.into_iter().partition(|p| !skipped(p));
+        kept.into_iter().chain(defaulted).collect()
     }
 
     /// What a function gives back: the type after its parameters
@@ -1846,6 +1857,14 @@ mod tests {
             .collect();
         assert_eq!(calls[0], (format!("{:?}", ExprKind::Name("lend".into())), 2));
         assert_eq!(calls[1], (format!("{:?}", ExprKind::Name("lend".into())), 1));
+    }
+
+    #[test]
+    fn parameters_with_a_default_go_after_the_others() {
+        let m = read("func lend(named name: String, file: String = #file, line: Int = #line, then: (Int) -> Int = { $0 }, _ work: (Ship) -> Bool) {}\n", "M").unwrap();
+        let f = m.body.iter().find_map(|s| if let Stmt::Function(f) = s { Some(f) } else { None }).unwrap();
+        let names: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["name", "then", "work", "file", "line"]);
     }
 
     /// `SWIFT_FILE=x.swift cargo test print_tree -- --ignored --nocapture` shows the syntax tree.
