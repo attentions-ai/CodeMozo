@@ -14,6 +14,11 @@
   (#any-of? @_def "def" "defp" "defmacro" "defmacrop" "defguard" "defguardp" "defdelegate")) @def.function
 
 (call target: (identifier) @name (arguments)? @args) @call
+; A type, as `@spec status(t) :: integer`, calls nothing.
+(unary_operator
+  operator: "@"
+  operand: (call target: (identifier) @_attr)
+  (#any-of? @_attr "spec" "type" "typep" "opaque" "callback" "macrocallback")) @skip
 (call target: (dot left: (_) @receiver right: (identifier) @name) (arguments)? @args) @call
 (binary_operator operator: "|>" right: (identifier) @name) @call
 

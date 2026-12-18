@@ -18,6 +18,8 @@ defmodule Harbor.Capstan do
   def haul(n), do: n
   def haul(n, m), do: n + m
 
+  # A type calls nothing.
+  @spec pay(integer) :: integer
   def pay(n) do
     slack(n)  # => call ::Harbor.Capstan.slack/2
     haul(n, 2)  # => call ::Harbor.Capstan.haul/2

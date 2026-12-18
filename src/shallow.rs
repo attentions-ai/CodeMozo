@@ -478,12 +478,16 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     // Where the name of each definition is: what names it is no call, as `def f(x)` in Elixir,
     // and no local name, as `const S = struct` in Zig
     let mut heads = std::collections::HashSet::new();
+    // Code that does not run, whose names are no uses, as an Elixir `@spec`
+    let mut skips: Vec<std::ops::Range<usize>> = Vec::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
     while let Some(m) = matches.next() {
         let get = |want: &str| m.captures().iter().find(|c| names[c.index as usize] == want).map(|c| c.node);
         let named = get("name");
-        if let Some(node) = get("def.function").or(get("def.class")) {
+        if let Some(skip) = get("skip") {
+            skips.push(skip.byte_range());
+        } else if let Some(node) = get("def.function").or(get("def.class")) {
             let Some(name) = named else { continue };
             heads.insert(name.start_byte());
             // A function that is told apart by how many arguments it takes is named so, as `f/2`.
@@ -587,6 +591,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
         .into_iter()
         .filter(|(u, at)| matches!(u.how, How::Alias(_) | How::Expose(_) | How::Open) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
         .collect();
+    uses.retain(|(_, at)| !skips.iter().any(|s| s.contains(at)));
     // Two patterns that match one import are one.
     uses.sort_by_key(|(_, at)| *at);
     uses.dedup_by(|(b, x), (a, y)| x == y && a == b);
