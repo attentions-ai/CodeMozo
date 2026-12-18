@@ -44,10 +44,7 @@ fn read_sql(text: &str, first: Line, found: &mut Found) -> Option<bool> {
         // A statement that the grammar cannot read can hide the ones after it, so each is read alone.
         true => {
             for (at, piece) in split_statements(&outer) {
-                if let Some(tree) = parser.parse(piece, None) {
-                    let line = first + outer[..at].matches('\n').count() as Line;
-                    walk(tree.root_node(), piece, line, found, &mut Vec::new());
-                }
+                read_piece(&mut parser, piece, first + outer[..at].matches('\n').count() as Line, found);
             }
         }
     }
@@ -88,6 +85,103 @@ fn dollar_bodies(text: &str) -> (String, Vec<(usize, &str)>) {
     }
     outer.push_str(&text[done..]);
     (outer, bodies)
+}
+
+/// Reads a statement that is read alone. When the grammar cannot read it, it is read again without
+/// the brackets of its joins, as Postgres prints its views, or else split where a line starts a new
+/// statement that nothing ended, as T-SQL scripts can.
+fn read_piece(parser: &mut Parser, piece: &str, line: Line, found: &mut Found) {
+    let Some(tree) = parser.parse(piece, None) else { return };
+    if tree.root_node().has_error() {
+        if let Some(plain) = join_brackets(piece) {
+            if let Some(again) = parser.parse(&plain, None).filter(|t| !t.root_node().has_error()) {
+                return walk(again.root_node(), &plain, line, found, &mut Vec::new());
+            }
+        }
+        let starts = new_statements(piece);
+        if !starts.is_empty() {
+            let bounds: Vec<usize> = std::iter::once(0).chain(starts).chain([piece.len()]).collect();
+            for pair in bounds.windows(2) {
+                let lines = piece[..pair[0]].matches('\n').count() as Line;
+                read_piece(parser, &piece[pair[0]..pair[1]], line + lines, found);
+            }
+            return;
+        }
+    }
+    walk(tree.root_node(), piece, line, found, &mut Vec::new());
+}
+
+/// Where lines start with `CREATE`, `ALTER` or `DROP`, past the first line: words that start a
+/// statement, never one that goes on
+fn new_statements(piece: &str) -> Vec<usize> {
+    let mut at = 0;
+    let mut starts = Vec::new();
+    for l in piece.split_inclusive('\n') {
+        let word = l.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default();
+        if at > 0 && ["create", "alter", "drop"].iter().any(|w| word.eq_ignore_ascii_case(w)) {
+            starts.push(at);
+        }
+        at += l.len();
+    }
+    starts
+}
+
+/// The SQL with the brackets that only hold joins blanked, as in `FROM ((a JOIN b ON x) JOIN c ON y)`,
+/// keeping every other character in its place. `None` when there are none.
+fn join_brackets(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    // Each open bracket, and whether it holds joins; and what came last: a word, or a bracket that
+    // holds joins
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    let (mut word, mut joins_open) = (String::new(), false);
+    let mut blanked = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'\'' | b'"' | b'`' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != c {
+                    i += 1;
+                }
+                (word, joins_open) = (String::from("_"), false);
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' => {
+                let after = text[i + 1..].trim_start();
+                let query = ["select", "with", "values"].iter().any(|w| after.len() >= w.len() && after[..w.len()].eq_ignore_ascii_case(w));
+                let joins = !query && (joins_open || word == "from" || word == "join");
+                open.push((i, joins));
+                (word, joins_open) = (String::new(), joins);
+            }
+            b')' => {
+                if let Some((at, true)) = open.pop() {
+                    (out[at], out[i]) = (b' ', b' ');
+                    blanked = true;
+                }
+                (word, joins_open) = (String::from(")"), false);
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                (word, joins_open) = (text[start..i].to_ascii_lowercase(), false);
+                continue;
+            }
+            c if c.is_ascii_whitespace() => {}
+            _ => (word, joins_open) = (String::new(), false),
+        }
+        i += 1;
+    }
+    // Only brackets were changed, so the text is still UTF-8.
+    blanked.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 /// The statements of SQL, each with where it starts: split at each `;` outside quotes and comments,
@@ -747,6 +841,16 @@ mod tests {
         let module = read("CREATE TABLE film (\n  rating ENUM('G','PG') DEFAULT 'G',\n  extras SET('a','b') DEFAULT NULL,\n  \
                            CONSTRAINT fk FOREIGN KEY (language_id) REFERENCES language (language_id) ON DELETE RESTRICT\n) ENGINE=InnoDB;\n").unwrap();
         assert_eq!(module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect::<Vec<_>>(), [("language", 4, TableHow::Refers)]);
+        // T-SQL that ends a table with neither `;` nor `GO`
+        let module = read("CREATE TABLE film_text (\n  film_id INT NOT NULL,\n  PRIMARY KEY NONCLUSTERED (film_id),\n)\n\n\
+                           CREATE TABLE inventory (\n  inventory_id INT NOT NULL IDENTITY\n)\nGO\n ALTER TABLE inventory ADD x INT\nGO\n").unwrap();
+        assert_eq!(module.table_defs.iter().map(|d| (d.name.as_str(), d.line)).collect::<Vec<_>>(), [("film_text", 1), ("inventory", 6)]);
+        assert_eq!(module.tables.iter().map(|u| (u.name.as_str(), u.line)).collect::<Vec<_>>(), [("inventory", 10)]);
+        // Postgres prints the joins of a view in brackets.
+        let module = read("CREATE VIEW sales AS\n    SELECT c.name, sum(p.amount) FROM (((payment p JOIN rental r ON ((p.rental_id = r.rental_id))) \
+                           JOIN inventory i ON ((r.inventory_id = i.inventory_id))) JOIN (SELECT * FROM category) c ON ((c.id = i.id))) GROUP BY c.name;\n").unwrap();
+        let used: Vec<_> = module.tables.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(used, ["payment", "rental", "inventory", "category"]);
         // Statements the grammar cannot read, whose first words still say what they do
         let module = read("ALTER TABLE ONLY public.berths ALTER COLLATE \"x\" ~~ weird;\n\
                            DELETE FROM bookings b USING berths ~~ x WHERE b.id = 1;\n\
