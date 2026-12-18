@@ -46,6 +46,7 @@ pub static SPEC: Spec = Spec {
     modules: Modules::Include,
     includes: true,
     declares: true,
+    settings: &["getenv", "secure_getenv"],
     ..Spec::DEFAULT
 };
 
@@ -63,6 +64,7 @@ pub static CPP: Spec = Spec {
     space_variables: true,
     classes_in_parts: true,
     declares: true,
+    settings: &["getenv", "std.getenv", "secure_getenv"],
     ..Spec::DEFAULT
 };
 

@@ -222,6 +222,17 @@ impl<'a> Linker<'a> {
         })
     }
 
+    /// A setting that code reads by a name it writes: a call of a function, an item or a field of
+    /// an object, that the language's Spec lists by the dotted name the code writes, as
+    /// `os.Getenv("PORT")`, `ENV["PORT"]` or `process.env.PORT`. One of the code's own of that
+    /// name reads no setting. Gives the value it reads.
+    pub(super) fn read_by_name(&mut self, what: &Expr, val: &Val, list: &[&str], name: &str, line: Line, env: &Env<'a>) -> Option<Val> {
+        if list.is_empty() || is_ours(val) || !dotted(what).is_some_and(|d| list.contains(&d.as_str())) {
+            return None;
+        }
+        Some(self.setting(name, None, line, env))
+    }
+
     /// The settings that the settings classes of pydantic read: each field reads the setting of its
     /// name, in any case, after the class's `env_prefix`. A class or field that names its settings
     /// in another way that is not plain in the code reads none that the map can know.
@@ -815,6 +826,27 @@ fn settings_options(c: &Class) -> Option<(String, bool)> {
         }
     }
     Some((prefix, any_case))
+}
+
+/// The dotted name of an expression, as `os.Getenv` or `process.env`
+fn dotted(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Attr(base, n) => Some(format!("{}.{n}", dotted(base)?)),
+        _ => None,
+    }
+}
+
+/// A value that is something of the code's own: a class, a function, an object or a module
+fn is_ours(val: &Val) -> bool {
+    fn ours(ty: &Ty) -> bool {
+        match ty {
+            Ty::Object(_) | Ty::Class(_) | Ty::Function(..) | Ty::Module(_) | Ty::Dir(..) | Ty::Super(..) => true,
+            Ty::Method(inner, _) => ours(inner),
+            _ => false,
+        }
+    }
+    val.iter().any(|a| ours(&a.ty))
 }
 
 /// `Field(alias="...")`: a field that names its own setting

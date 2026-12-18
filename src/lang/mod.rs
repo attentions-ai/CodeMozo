@@ -183,11 +183,13 @@ pub struct Spec {
     /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
     /// methods that most languages share give
     pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
-    /// Outside functions that read a setting named by their first argument, as Python's
-    /// `os.getenv("PORT")`
+    /// Outside functions that read a setting named by their first argument, by the dotted name the
+    /// code calls them by, as Go's `os.Getenv("PORT")`
     pub settings: &'static [&'static str],
-    /// Outside objects whose items are settings, as Python's `os.environ["PORT"]`
+    /// Outside objects whose items are settings, as Ruby's `ENV["PORT"]`
     pub setting_maps: &'static [&'static str],
+    /// Outside objects whose fields are settings, as `process.env.PORT` in JavaScript
+    pub setting_objects: &'static [&'static str],
 }
 
 /// How an import names the code it brings in
@@ -236,6 +238,7 @@ impl Spec {
         methods: None,
         settings: &[],
         setting_maps: &[],
+        setting_objects: &[],
     };
 
     /// A language read at the shallow depth, which follows no import of everything

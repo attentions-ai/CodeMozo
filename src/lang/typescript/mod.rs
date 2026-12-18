@@ -26,6 +26,8 @@ pub static SPEC: Spec = Spec {
     hides: |name, _| name == "default",
     modules: Modules::Script,
     loose_fields: true,
+    setting_maps: &["process.env"],
+    setting_objects: &["process.env", "import.meta.env"],
     ..Spec::DEFAULT
 };
 
@@ -1205,6 +1207,8 @@ impl<'s> Reader<'s> {
                 let first = name_expr(parts.next().unwrap_or(""), line);
                 return parts.fold(first, |base, name| Expr { line, kind: Attr(Box::new(base), name.to_string()) });
             }
+            // `import.meta`, whose `env` has the settings that Vite gives the code
+            "meta_property" => Name(self.text(node).to_string()),
             _ => Other(self.exprs(node)),
         };
         Expr { line, kind }

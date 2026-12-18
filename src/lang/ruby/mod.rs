@@ -40,6 +40,8 @@ pub static SPEC: Spec = Spec {
     read: |source, _| one(read(source)),
     mark: "  # ",
     builtin: |name| BUILTINS.contains(&name.trim_start_matches(ROOT)),
+    settings: &["ENV.fetch"],
+    setting_maps: &["ENV"],
     ..Spec::DEFAULT
 };
 

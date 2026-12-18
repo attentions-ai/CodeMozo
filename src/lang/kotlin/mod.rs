@@ -37,6 +37,7 @@ pub static SPEC: Spec = Spec {
     java_types: true,
     jvm: true,
     methods: Some(|container, name| method(container, name).or_else(|| crate::lang::java::method(container, name))),
+    settings: &["System.getenv", "java.lang.System.getenv"],
     ..Spec::DEFAULT
 };
 
