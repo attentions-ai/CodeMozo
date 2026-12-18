@@ -133,7 +133,7 @@ pub fn read(source: &str, path: &str) -> Result<Module> {
         spaces,
         shared: Vec::new(),
         package: Some((space, package)),
-        regions: Vec::new(),
+        ..Module::default()
     })
 }
 
