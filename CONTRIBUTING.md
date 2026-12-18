@@ -16,8 +16,9 @@ public code. In Claude Code, `/add-language <Language>` follows that guide step 
 
 ## Adding a format
 
-[`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a file format that is not code, as a
-Dockerfile, and says which formats are ready to add. In Claude Code, `/add-format <Format>` follows it.
+[`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a file format that is not code, as
+Kubernetes, and says which formats are built and which are ready to add. In Claude Code, `/add-format <Format>`
+follows it.
 
 ## A wrong or missing link
 
