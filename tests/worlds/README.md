@@ -13,6 +13,8 @@ thing.save()                      # ??
 ```
 
 In TypeScript, JavaScript, C#, Java, PHP, Apex, Go and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
+and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
@@ -31,6 +33,11 @@ A few rules:
 - A constructor does not override the one above it, because nobody calls it through the parent.
 - In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
   partial parts is the part in the first file by path.
+- A Razor view is a class: `Show.cshtml` is `Show_cshtml`, and a component `ShipCard.razor` is the
+  class `ShipCard`, one with its `ShipCard.razor.cs`. `@model Ship` gives it the field `Model`, and
+  `@inject` and `@code` give it fields and methods. What `_ViewImports.cshtml` or `_Imports.razor`
+  gives is linked there, once, and not in each view. `<ShipCard Ship="..." />` uses the class
+  `ShipCard` and sets its field `Ship`.
 - In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
   constructor of the parent. A record's header is its constructor. A method that takes other
   parameters than the parent's overloads it and does not override it.

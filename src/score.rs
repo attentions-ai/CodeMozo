@@ -157,7 +157,10 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
             let inside = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             // Marks are comments, written as the language writes them.
+            let view = crate::csharp::is_view(&inside);
             let marker = match crate::world::Lang::of(&inside) {
+                // Razor: `<!-- => call ::Ship -->`, and C# comments in its code
+                Some(_) if view => "  <!-- ",
                 Some(crate::world::Lang::Python) => "  # ",
                 Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go | crate::world::Lang::PowerBuilder) => "  // ",
                 None => continue,
@@ -165,7 +168,9 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
             let from = format!("{repo}/{inside}");
             for (i, text) in std::fs::read_to_string(entry.path())?.lines().enumerate() {
                 let line = i as u32 + 1;
-                let Some((_, comment)) = text.rsplit_once(marker) else { continue };
+                let found = text.rsplit_once(marker).or_else(|| text.rsplit_once("  // ").filter(|_| view));
+                let Some((_, comment)) = found else { continue };
+                let comment = if view { comment.trim_end().trim_end_matches("-->").trim_end() } else { comment };
                 if !comment.starts_with("=>") && !comment.starts_with("??") {
                     continue;
                 }

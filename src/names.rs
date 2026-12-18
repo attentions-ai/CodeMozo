@@ -655,7 +655,8 @@ impl<'a> Names<'a> {
     #[allow(clippy::too_many_arguments)]
     /// A field of a class. The first place that sets it is where it is.
     fn add_field(&mut self, file: FileId, class: SymId, name: &'a str, line: Line, def: Def<'a>) {
-        if self.fields.get(&class).is_some_and(|f| f.contains_key(name)) {
+        // A field that another file gives has no place here.
+        if line == 0 || self.fields.get(&class).is_some_and(|f| f.contains_key(name)) {
             return;
         }
         let id = self.add_hidden(file, class, name, Kind::Variable, line, line, def);

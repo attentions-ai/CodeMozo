@@ -1,6 +1,6 @@
 //! Finds the repositories and reads every file in them. Never runs or changes anything.
 
-use crate::facts::{ExprKind, Module, Stmt};
+use crate::facts::{Expr, ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
 use crate::{csharp, golang, java, pbl, php, powerbuilder, python, typescript};
 use anyhow::{Context, Result, bail};
@@ -49,7 +49,7 @@ impl Lang {
             "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" if !name.ends_with(".min.js") => {
                 Some(Lang::TypeScript)
             }
-            "cs" => Some(Lang::CSharp),
+            "cs" | "cshtml" | "razor" => Some(Lang::CSharp),
             "java" => Some(Lang::Java),
             "php" => Some(Lang::Php),
             "cls" | "trigger" => Some(Lang::Apex),
@@ -111,6 +111,8 @@ pub struct Repo {
 pub struct Project {
     pub dir: String,
     pub refers_to: Vec<String>,
+    /// .NET: the namespace that the project's Razor components are in
+    pub space: String,
 }
 
 /// The folder of a `package.json`, and the packages it asks for
@@ -256,6 +258,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Apex => java::read_apex(source, &spellings)?,
                     Lang::Python => python::read(source)?,
                     Lang::TypeScript => typescript::read(source, &path)?,
+                    Lang::CSharp if csharp::is_view(&path) => csharp::read_view(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
                     Lang::Php => php::read(source)?,
@@ -286,6 +289,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         let (offers, needs) = packaging(&root, &paths, &files);
         let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
         let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
+        let mut files = files;
+        views(&mut files, &build_projects);
         let go = (go_offers, go_needs, go_projects);
         let (pb_offers, pb_needs, pb_projects, pb_targets) = powerbuilder_targets(&root, &paths, &files);
         let pb = (pb_offers, pb_needs, pb_projects);
@@ -315,6 +320,89 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         golang::name_imports(&mut file.module, &go_names);
     }
     Ok(world)
+}
+
+/// Razor: the `@using`, `@inject` and `@namespace` of a `_ViewImports.cshtml` count in the views of
+/// its folder and the folders below it, as those of an `_Imports.razor` do in components. A view is
+/// in the namespace that they give, with the folders below it, and a component in that of its
+/// project's folder if none does.
+fn views(files: &mut [File], projects: &[Project]) {
+    struct Gives {
+        dir: String,
+        component: bool,
+        uses: Vec<Stmt>,
+        fields: Vec<Stmt>,
+        space: String,
+    }
+    let dir_of = |path: &str| path.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    let below = |dir: &str, top: &str| -> Option<String> {
+        let rest = if top.is_empty() { dir } else { dir.strip_prefix(top)?.strip_prefix('/').or(dir.strip_prefix(top).filter(|r| r.is_empty()))? };
+        Some(rest.replace('/', "."))
+    };
+    let join = |space: &str, rest: &str| [space, rest].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(".");
+    let fields = |m: &Module| -> Vec<Stmt> {
+        let Some(Stmt::Class(c)) = m.body.iter().find(|s| matches!(s, Stmt::Class(_))) else { return Vec::new() };
+        let injected = |s: &&Stmt| matches!(s, Stmt::Assign { targets, hint: Some(_), .. } if !matches!(&targets[..], [Expr { kind: ExprKind::Name(n), .. }] if n == "Model"));
+        c.body.iter().filter(injected).cloned().collect()
+    };
+    let gives: Vec<Gives> = files
+        .iter()
+        .filter(|f| f.path.ends_with("/_ViewImports.cshtml") || f.path.ends_with("/_Imports.razor") || matches!(f.path.as_str(), "_ViewImports.cshtml" | "_Imports.razor"))
+        .map(|f| Gives {
+            dir: dir_of(&f.path),
+            component: f.path.ends_with(".razor"),
+            uses: f.module.body.iter().filter(|s| matches!(s, Stmt::From { .. })).cloned().collect(),
+            fields: fields(&f.module),
+            space: f.module.spaces.first().map(|s| s.1.clone()).unwrap_or_default(),
+        })
+        .collect();
+    for file in files.iter_mut().filter(|f| f.lang == Lang::CSharp && csharp::is_view(&f.path)) {
+        let component = file.path.ends_with(".razor");
+        let dir = dir_of(&file.path);
+        let project = projects.iter().filter(|p| p.dir.is_empty() || file.path.starts_with(&format!("{}/", p.dir))).max_by_key(|p| p.dir.len());
+        let top = project.map_or("", |p| p.dir.as_str());
+        let mut around: Vec<&Gives> = gives.iter().filter(|g| g.component == component && g.dir.len() >= top.len() && below(&dir, &g.dir).is_some()).collect();
+        around.sort_by_key(|g| g.dir.len());
+        let own = file.module.spaces.first().map(|s| s.1.clone()).unwrap_or_default();
+        let space = if !own.is_empty() {
+            own
+        } else if let Some(g) = around.iter().rev().find(|g| !g.space.is_empty()) {
+            join(&g.space, &below(&dir, &g.dir).unwrap_or_default())
+        } else if let Some(p) = project.filter(|_| component) {
+            join(&p.space, &below(&dir, &p.dir).unwrap_or_default())
+        } else {
+            String::new()
+        };
+        if let Some(first) = file.module.spaces.first_mut() {
+            first.1 = space.clone();
+        }
+        // The namespaces around come first, the innermost first, then the imports, outermost first.
+        let mut front = Vec::new();
+        let mut name = space.as_str();
+        while !name.is_empty() {
+            front.push(Stmt::From { dotted: name.to_string(), up: 0, names: Vec::new(), all: true, line: 1 });
+            name = name.rsplit_once('.').map_or("", |(up, _)| up);
+        }
+        // What the imports files give has no place in the view.
+        for g in &around {
+            front.extend(g.uses.iter().cloned().map(|mut s| {
+                if let Stmt::From { line, .. } = &mut s {
+                    *line = 0;
+                }
+                s
+            }));
+        }
+        let mut injected: Vec<Stmt> = around.iter().flat_map(|g| g.fields.iter().cloned()).collect();
+        for stmt in &mut injected {
+            if let Stmt::Assign { targets, hint, value } = stmt {
+                targets.iter_mut().chain(hint.iter_mut()).chain(value.iter_mut()).for_each(Expr::unplace);
+            }
+        }
+        if let Some(Stmt::Class(c)) = file.module.body.iter_mut().find(|s| matches!(s, Stmt::Class(_))) {
+            c.body.splice(0..0, injected);
+        }
+        file.module.body.splice(0..0, front);
+    }
 }
 
 /// PowerBuilder: the source of each object of a repository, from `.sr?` files and from `.pbl`
@@ -432,7 +520,7 @@ fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTre
         }
         let refers_to: Vec<String> = sees.into_iter().flat_map(|k| libraries[k].iter().cloned()).collect();
         for dir in dirs {
-            projects.push(Project { dir: dir.clone(), refers_to: refers_to.clone() });
+            projects.push(Project { dir: dir.clone(), refers_to: refers_to.clone(), ..Default::default() });
         }
     }
     (offers, needs, projects, targets)
@@ -519,7 +607,7 @@ fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSe
     let mut projects = Vec::new();
     for (dir, _, asks) in &found {
         let refers_to = found.iter().filter(|(d, m, _)| d != dir && asks.contains(m)).map(|(d, ..)| d.clone()).collect();
-        projects.push(Project { dir: dir.clone(), refers_to });
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
     }
     let mods = found.iter().map(|(d, m, _)| (d.clone(), m.clone())).collect();
     let offers = found.iter().map(|(_, m, _)| m.clone()).collect();
@@ -576,7 +664,9 @@ fn dotnet(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>
                 file.rsplit_once('/').map_or("", |(d, _)| d).to_string()
             })
             .collect();
-        projects.push(Project { dir, refers_to });
+        let space = xml_values(&text, "<RootNamespace>", "</RootNamespace>").into_iter().find(|v| !v.contains("$("));
+        let space = space.unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        projects.push(Project { dir, refers_to, space });
         if let Some(stem) = path.file_stem() {
             offers.insert(stem.to_string_lossy().to_lowercase());
         }
@@ -644,7 +734,7 @@ fn java_builds(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<St
     let mut projects = Vec::new();
     for (dir, artifact, asks) in &found {
         let refers_to = found.iter().filter(|(d, a, _)| d != dir && !a.is_empty() && asks.contains(a)).map(|(d, ..)| d.clone()).collect();
-        projects.push(Project { dir: dir.clone(), refers_to });
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
         if !artifact.is_empty() {
             offers.insert(artifact.clone());
         }
@@ -692,7 +782,7 @@ fn composer(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<Strin
     let mut projects = Vec::new();
     for (dir, name, asks) in &found {
         let refers_to = found.iter().filter(|(d, n, _)| d != dir && !n.is_empty() && asks.contains(n)).map(|(d, ..)| d.clone()).collect();
-        projects.push(Project { dir: dir.clone(), refers_to });
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
         if !name.is_empty() {
             offers.insert(name.clone());
         }

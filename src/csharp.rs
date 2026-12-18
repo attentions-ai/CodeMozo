@@ -9,6 +9,10 @@
 //!   `items.Where(...)` can find it;
 //! - `new Ship()` is a call of the class, and its constructor is named `constructor`;
 //! - `base.F()` is `super().F()`, and `x is Ship s` gives `s` the type `Ship`.
+//!
+//! A Razor view (`.cshtml`) or component (`.razor`) is C# inside HTML. It is read as the class that
+//! the Razor compiler makes of it: `@model` gives the field `Model`, each `@inject` a field, `@code`
+//! and `@functions` the members, and the code of the page is one method, `render`.
 
 use crate::facts::*;
 use anyhow::{Context, Result};
@@ -27,6 +31,7 @@ pub fn read(source: &str) -> Result<Module> {
         uses: RefCell::default(),
         shared: RefCell::default(),
         generics: RefCell::default(),
+        components: false,
     };
     let mut types = Vec::new();
     reader.unit(root, "", &mut types);
@@ -70,6 +75,89 @@ pub fn read(source: &str) -> Result<Module> {
     })
 }
 
+/// The method that the code of a Razor view or component is in
+pub const VIEW_CODE: &str = "render";
+
+/// Whether the file is a Razor view or component
+pub fn is_view(path: &str) -> bool {
+    path.ends_with(".cshtml") || path.ends_with(".razor")
+}
+
+pub fn read_view(source: &str, path: &str) -> Result<Module> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_razor::LANGUAGE.into())?;
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
+    let root = tree.root_node();
+    let reader = Reader {
+        source,
+        bases: RefCell::default(),
+        spaces: RefCell::default(),
+        uses: RefCell::default(),
+        shared: RefCell::default(),
+        generics: RefCell::default(),
+        components: path.ends_with(".razor"),
+    };
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let (stem, kind) = file.rsplit_once('.').unwrap_or((file, ""));
+    let component = kind == "razor";
+    let mut view = View::default();
+    let mut code = Vec::new();
+    reader.view_part(root, &mut view, &mut code);
+    let lines = source.lines().count().max(1) as Line;
+    let mut body = Vec::new();
+    if let Some(model) = view.model {
+        body.push(Stmt::Assign { targets: vec![name_expr("Model", model.line)], hint: Some(model), value: None });
+    }
+    body.extend(view.fields);
+    body.extend(view.members);
+    body.push(Stmt::Function(Function {
+        name: VIEW_CODE.into(),
+        line: 1,
+        end: lines,
+        params: vec![this_param(1)],
+        returns: None,
+        decorators: Vec::new(),
+        body: code,
+        doc: None,
+    }));
+    // A component is a partial class, which a `.razor.cs` file beside it may go on.
+    let name = if component { stem.to_string() } else { format!("{}_{kind}", stem.replace('.', "_")) };
+    let mut decorators = view.decorators;
+    if component {
+        decorators.push(name_expr("partial", 1));
+    }
+    let class = Class { name: name.clone(), line: 1, end: lines, bases: view.bases, decorators, body, doc: None };
+    let mut module_body = reader.uses.take();
+    module_body.push(Stmt::Class(class));
+    Ok(Module {
+        doc: None,
+        body: module_body,
+        lines,
+        has_errors: root.has_error(),
+        exports: Some([name.clone()].into()),
+        spaces: vec![(name, view.space, view.arity)],
+        shared: Vec::new(),
+        package: None,
+    })
+}
+
+/// What the directives of a view say
+#[derive(Default)]
+struct View {
+    model: Option<Expr>,
+    bases: Vec<Arg>,
+    decorators: Vec<Expr>,
+    /// `@inject` services
+    fields: Vec<Stmt>,
+    /// `@code` and `@functions` members
+    members: Vec<Stmt>,
+    /// `@namespace`
+    space: String,
+    /// `@typeparam`
+    arity: usize,
+}
+
 struct Reader<'s> {
     source: &'s str,
     /// The values that `?.` works on, the innermost last
@@ -82,6 +170,9 @@ struct Reader<'s> {
     shared: RefCell<Vec<Stmt>>,
     /// The type parameters of the classes and methods being read, as `T`: they name no type.
     generics: RefCell<Vec<String>>,
+    /// Blazor: an element whose name starts with a capital is a component, and its attributes set
+    /// the component's parameters.
+    components: bool,
 }
 
 fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -209,6 +300,133 @@ impl<'s> Reader<'s> {
             true => self.shared.borrow_mut().push(stmt),
             false => self.uses.borrow_mut().push(stmt),
         }
+    }
+
+    // ---------- Razor ----------
+
+    /// A part of the top of a view: a directive, a block of code, or HTML with code in it
+    fn view_part(&self, node: Node, view: &mut View, code: &mut Vec<Stmt>) {
+        for child in children(node) {
+            let name = || child.child_by_field_name("name").or_else(|| children(child).into_iter().next_back());
+            match child.kind() {
+                "razor_using_directive" => self.using(child),
+                "razor_model_directive" => view.model = name().map(|n| self.hint(n)),
+                "razor_inherits_directive" | "razor_implements_directive" => {
+                    if let Some(n) = name() {
+                        view.bases.push(Arg { name: None, spread: false, value: self.hint(n) });
+                    }
+                }
+                "razor_layout_directive" => view.decorators.extend(name().map(|n| self.hint(n))),
+                "razor_attribute_directive" => view.decorators.extend(self.attributes(child)),
+                "razor_inject_directive" => {
+                    for d in children(child).into_iter().filter(|n| n.kind() == "variable_declaration") {
+                        self.variables(d, &mut view.fields);
+                    }
+                }
+                "razor_namespace_directive" => view.space = name().map(|n| self.dotted(n)).unwrap_or_default(),
+                "razor_typeparam_directive" => {
+                    if let Some(n) = name() {
+                        self.generics.borrow_mut().push(self.text(n));
+                        view.arity += 1;
+                    }
+                }
+                "razor_page_directive" | "razor_rendermode_directive" | "razor_preservewhitespace_directive" => {}
+                "razor_block" => {
+                    let start = &self.source[child.start_byte()..];
+                    let members = start.starts_with("@code") || start.starts_with("@functions");
+                    for part in children(child) {
+                        match part.kind() {
+                            "field_declaration" | "local_declaration_statement" if members => {
+                                for d in children(part).into_iter().filter(|n| n.kind() == "variable_declaration") {
+                                    self.variables(d, &mut view.members);
+                                }
+                            }
+                            "local_function_statement" if members => {
+                                let name = part.child_by_field_name("name").map(|n| self.text(n)).unwrap_or_default();
+                                view.members.push(Stmt::Function(self.method(part, name, false)));
+                            }
+                            kind if members && (is_type(kind) || kind.ends_with("_declaration")) => self.member(part, &mut view.members),
+                            "method_declaration" => {
+                                let name = part.child_by_field_name("name").map(|n| self.text(n)).unwrap_or_default();
+                                code.push(Stmt::Function(self.method(part, name, false)));
+                            }
+                            _ => self.statement(part, code),
+                        }
+                    }
+                }
+                // Directives may sit inside what the grammar could not read.
+                "ERROR" => self.view_part(child, view, code),
+                _ => self.statement(child, code),
+            }
+        }
+    }
+
+    /// A component's start tag, read from the text: the grammar keeps no names of elements or of
+    /// their attributes. The values are read with the rest of the element.
+    fn component_tag(&self, node: Node) -> Option<Expr> {
+        let text = &self.source[node.start_byte()..node.end_byte()];
+        let rest = text.strip_prefix('<')?;
+        let tag: String = rest.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.')).collect();
+        if !tag.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let line = self.line(node);
+        let mut fields = Vec::new();
+        let mut at = 1 + tag.len();
+        let bytes = text.as_bytes();
+        while at < bytes.len() {
+            match bytes[at] {
+                b'>' => break,
+                b'/' if bytes.get(at + 1) == Some(&b'>') => break,
+                b'"' | b'\'' => {
+                    let quote = bytes[at];
+                    at += 1 + text[at + 1..].find(quote as char).unwrap_or(text.len() - at - 1);
+                    at += 1;
+                }
+                c if c.is_ascii_alphabetic() => {
+                    let name: String = text[at..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    let here = line + text[..at].matches('\n').count() as Line;
+                    at += name.len();
+                    if text[at..].trim_start().starts_with('=') {
+                        fields.push(Arg { name: Some(name), spread: false, value: Expr { line: here, kind: ExprKind::Plain } });
+                    }
+                }
+                _ => at += 1,
+            }
+        }
+        let class = name_expr(&tag, line);
+        Some(match fields.is_empty() {
+            true => class,
+            false => Expr { line, kind: ExprKind::Init(Box::new(class), fields) },
+        })
+    }
+
+    /// The statements inside a Razor `@if`, `@foreach` and the like, without the parts given
+    fn razor_content(&self, node: Node, skip: &[Node]) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        let inside = |c: &Node| !skip.contains(c) && !matches!(c.kind(), "razor_condition" | "razor_else_if" | "razor_else");
+        for c in children(node).into_iter().filter(inside) {
+            self.statement(c, &mut out);
+        }
+        out
+    }
+
+    fn razor_condition(&self, node: Node) -> Expr {
+        children(node)
+            .into_iter()
+            .find(|n| n.kind() == "razor_condition")
+            .and_then(|c| children(c).first().map(|e| self.expr(*e)))
+            .unwrap_or(self.plain(node))
+    }
+
+    /// `@if (...) { } else if (...) { } else { }`
+    fn razor_if(&self, node: Node, elses: &[Node]) -> Stmt {
+        let other = match elses.split_first() {
+            Some((next, rest)) if next.kind() == "razor_else_if" => vec![self.razor_if(*next, rest)],
+            Some((last, _)) => self.razor_content(*last, &[]),
+            None => Vec::new(),
+        };
+        Stmt::If { test: self.razor_condition(node), body: self.razor_content(node, &[]), other }
     }
 
     // ---------- types ----------
@@ -747,6 +965,82 @@ impl<'s> Reader<'s> {
             "local_function_statement" => {
                 let name = node.child_by_field_name("name").map(|n| self.text(n)).unwrap_or_default();
                 out.push(Stmt::Function(self.method(node, name, false)));
+            }
+            "razor_implicit_expression" | "razor_explicit_expression" => {
+                for e in children(node) {
+                    out.push(Stmt::Expr(self.expr(e)));
+                }
+            }
+            "razor_await_expression" => {
+                for e in children(node) {
+                    out.push(Stmt::Expr(Expr { line: self.line(e), kind: ExprKind::Await(Box::new(self.expr(e))) }));
+                }
+            }
+            "razor_if" => {
+                let elses: Vec<Node> = children(node).into_iter().filter(|n| matches!(n.kind(), "razor_else_if" | "razor_else")).collect();
+                out.push(self.razor_if(node, &elses));
+            }
+            "razor_foreach" => {
+                let fields: Vec<Node> = ["type", "left", "right"].iter().filter_map(|f| node.child_by_field_name(f)).collect();
+                let hint = node.child_by_field_name("type").filter(|t| t.kind() != "implicit_type").map(|t| self.hint(t));
+                let target = node.child_by_field_name("left").map(|l| self.target(l)).unwrap_or(self.plain(node));
+                let mut body = Vec::new();
+                if let (Some(hint), ExprKind::Name(_)) = (hint, &target.kind) {
+                    body.push(Stmt::Assign { targets: vec![target.clone()], hint: Some(hint), value: None });
+                }
+                body.extend(self.razor_content(node, &fields));
+                let over = node.child_by_field_name("right").map(|r| self.expr(r)).unwrap_or(self.plain(node));
+                out.push(Stmt::For { target, over, body, other: Vec::new() });
+            }
+            "razor_for" => {
+                let mut cursor = node.walk();
+                let fields: Vec<Node> = ["initializer", "condition", "update"]
+                    .iter()
+                    .flat_map(|f| node.children_by_field_name(f, &mut cursor).collect::<Vec<_>>())
+                    .collect();
+                if let Some(init) = node.child_by_field_name("initializer") {
+                    match init.kind() {
+                        "variable_declaration" => self.variables(init, out),
+                        _ => self.expression_statement(init, out),
+                    }
+                }
+                let mut body = self.razor_content(node, &fields);
+                if let Some(u) = node.child_by_field_name("update") {
+                    self.expression_statement(u, &mut body);
+                }
+                let test = node.child_by_field_name("condition").map(|c| self.expr(c)).unwrap_or(self.plain(node));
+                out.push(Stmt::While { test, body, other: Vec::new() });
+            }
+            "razor_while" | "razor_do_while" => {
+                out.push(Stmt::While { test: self.razor_condition(node), body: self.razor_content(node, &[]), other: Vec::new() });
+            }
+            "razor_catch" => {
+                let declarations: Vec<Node> = children(node).into_iter().filter(|n| n.kind() == "catch_declaration").collect();
+                for d in &declarations {
+                    if let (Some(t), Some(n)) = (d.child_by_field_name("type"), d.child_by_field_name("name")) {
+                        out.push(Stmt::Assign { targets: vec![name_expr(&self.text(n), self.line(n))], hint: Some(self.hint(t)), value: None });
+                    }
+                }
+                out.extend(self.razor_content(node, &declarations));
+            }
+            "razor_case_condition" | "razor_comment" | "html_comment" | "razor_escape" | "explicit_line_transition" | "razor_attribute_name" => {}
+            // `@onclick="Save"`: the value of an attribute that starts with `@` is C#.
+            "razor_attribute_value" => {
+                for c in children(node) {
+                    match c.kind() {
+                        "identifier" | "generic_name" => out.push(Stmt::Expr(self.expr(c))),
+                        _ => self.statement(c, out),
+                    }
+                }
+            }
+            // `<ShipCard Ship="@ship" />` makes the component `ShipCard` and sets its parameter `Ship`.
+            "element" if self.components => {
+                if let Some(made) = self.component_tag(node) {
+                    out.push(Stmt::Expr(made));
+                }
+                for c in children(node) {
+                    self.statement(c, out);
+                }
             }
             "break_statement" | "continue_statement" | "goto_statement" => out.push(Stmt::Jump),
             "empty_statement" => {}

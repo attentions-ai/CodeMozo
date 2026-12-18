@@ -82,6 +82,44 @@ impl Expr {
         }
     }
 
+    /// Takes away the place of this expression and of the expressions inside it, for code that
+    /// another file gives, as `_ViewImports.cshtml` gives each view: its links are that file's.
+    pub fn unplace(&mut self) {
+        use ExprKind::*;
+        self.line = 0;
+        match &mut self.kind {
+            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) | Require(_) | Lambda(..) | Comprehension { .. } | Func(_) => {}
+            Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => e.unplace(),
+            Cast(a, b) | Binary(_, a, b) => {
+                a.unplace();
+                b.unplace();
+            }
+            Call(f, args) | Init(f, args) => {
+                f.unplace();
+                args.iter_mut().for_each(|a| a.value.unplace());
+            }
+            Index(e, keys) => {
+                e.unplace();
+                keys.iter_mut().for_each(Expr::unplace);
+            }
+            Format(parts) => parts.iter_mut().for_each(|p| {
+                if let Part::Value(e) = p {
+                    e.unplace();
+                }
+            }),
+            Slice(all) | List(all) | Tuple(all) | Other(all) => all.iter_mut().for_each(Expr::unplace),
+            Dict(pairs) => pairs.iter_mut().for_each(|(key, value)| {
+                key.iter_mut().for_each(Expr::unplace);
+                value.unplace();
+            }),
+            Choice { yes, test, no } => {
+                yes.unplace();
+                test.unplace();
+                no.unplace();
+            }
+        }
+    }
+
     pub fn last_line(&self) -> Line {
         self.parts().into_iter().map(Expr::last_line).max().unwrap_or(0).max(self.line)
     }

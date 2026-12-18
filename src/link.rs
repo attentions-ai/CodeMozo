@@ -291,7 +291,8 @@ impl<'a> Linker<'a> {
     // ---------- recording ----------
 
     fn emit(&mut self, env: &Env<'a>, to: SymId, kind: LinkKind, line: Line, likely: bool, why: &[Step]) {
-        if !env.emit || env.from == to {
+        // Line 0 is code that another file gives, and the links are that file's.
+        if !env.emit || env.from == to || line == 0 {
             return;
         }
         let is_relation = env.relation && kind == LinkKind::Ref && self.n.symbols[to].kind == Kind::Class;
@@ -310,7 +311,7 @@ impl<'a> Linker<'a> {
     }
 
     fn unclear(&mut self, env: &Env<'a>, line: Line, name: &str, why: String) {
-        if env.emit && !name.starts_with("__") {
+        if env.emit && line != 0 && !name.starts_with("__") {
             self.unresolved.insert(Unresolved { from: env.from, line, name: name.to_string(), why, maybe: Vec::new() });
         }
     }

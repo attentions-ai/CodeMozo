@@ -1,0 +1,15 @@
+@model Barge  <!-- => ref quay-core:src/Barge.cs::Barge -->
+@{
+    var tide = Model.Sail();  // => call quay-core:src/Barge.cs::Barge.Sail; field ::Show_cshtml.Model
+}
+<h1>@Model.Name</h1>  <!-- => field ::Show_cshtml.Model; field quay-core:src/Hull.cs::Hull.Name -->
+@if (Model.Ready) {  <!-- => field ::Show_cshtml.Model; field quay-core:src/Barge.cs::Barge.Ready -->
+    <p>@Model.Describe()</p>  <!-- => call quay-core:src/Barge.cs::Barge.Describe; field ::Show_cshtml.Model -->
+}
+<p>@Berths.Find("north").Sail()</p>  <!-- => call quay-core:src/IMooring.cs::IMooring.Find; call quay-core:src/Barge.cs::Barge.Sail -->
+@foreach (var hull in Hulls()) {  <!-- => call ::Show_cshtml.Hulls -->
+    <li>@hull.Describe()</li>  <!-- => call quay-core:src/Hull.cs::Hull.Describe -->
+}
+@functions {
+    List<Hull> Hulls() => new List<Hull> { Model };  // => ref quay-core:src/Hull.cs::Hull; field ::Show_cshtml.Model
+}
