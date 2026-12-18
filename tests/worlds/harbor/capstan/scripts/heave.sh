@@ -2,7 +2,7 @@
 source scripts/common.sh  # => import scripts/common.sh
 
 heave() {
-  check_bars "$1"  # ??
+  check_bars "$1"  # => call scripts/common.sh::check_bars
   echo "heave $1"
 }
 

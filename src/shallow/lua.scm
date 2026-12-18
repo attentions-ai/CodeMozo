@@ -26,3 +26,14 @@
 (variable_declaration (assignment_statement (variable_list name: (identifier) @local)))
 (variable_declaration (variable_list name: (identifier) @local))
 (for_generic_clause (variable_list name: (identifier) @local))
+
+; `local rope = require("lib.rope")` names the module `rope`.
+(variable_declaration (assignment_statement
+  (variable_list . name: (identifier) @alias)
+  (expression_list . value: (function_call
+    name: (identifier) @_require
+    arguments: [
+      (arguments . (string content: (string_content) @import))
+      (string content: (string_content) @import)
+    ])))
+  (#eq? @_require "require"))

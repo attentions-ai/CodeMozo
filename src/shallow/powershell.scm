@@ -8,8 +8,8 @@
 
 (command
   (command_invokation_operator)
-  command_name: (command_name_expr (command_name) @import))
+  command_name: (command_name_expr (command_name) @import)) @bare
 (command
   command_name: (command_name) @_import
   command_elements: (command_elements (generic_token) @import)
-  (#match? @_import "^(?i)import-module$"))
+  (#match? @_import "^(?i)import-module$")) @bare

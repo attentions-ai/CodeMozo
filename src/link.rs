@@ -291,7 +291,7 @@ impl<'a> Linker<'a> {
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
-            .filter(|u| u.why.starts_with("import") || u.why == crate::shallow::LEAVES || known(&u.name, is_test(u.from)))
+            .filter(|u| u.why.starts_with("import") || crate::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));

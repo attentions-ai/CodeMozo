@@ -8,7 +8,8 @@ class Capstan {
 
     func wind(_ turns: Int) -> Int {
         let done = clamp(turns)  // => call ::clamp
-        return done + self.rest(done) + spin()  // => call ::Capstan.rest; call ::Capstan.spin
+        let more = push(done)  // => call ios/Bar.swift::push
+        return more + self.rest(done) + spin()  // => call ::Capstan.rest; call ::Capstan.spin
     }
 
     func rest(_ n: Int) -> Int { n }

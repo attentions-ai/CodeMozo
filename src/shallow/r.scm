@@ -7,7 +7,7 @@
 (call
   function: (identifier) @_source
   arguments: (arguments . (argument value: (string content: (string_content) @import)))
-  (#eq? @_source "source"))
+  (#eq? @_source "source")) @bare
 
 (parameter name: (identifier) @local)
 (binary_operator lhs: (identifier) @local operator: ["<-" "="])

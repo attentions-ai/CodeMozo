@@ -10,7 +10,11 @@
 (call_expression
   . (identifier) @_include
   (argument_list . (string_literal (content) @import))
-  (#eq? @_include "include"))
+  (#eq? @_include "include")) @bare
 
 (signature (call_expression (argument_list [(identifier) @local (typed_expression . (identifier) @local)])))
 (assignment . (call_expression (argument_list [(identifier) @local (typed_expression . (identifier) @local)])))
+
+; `using M` and `using M: f` bring names of `M` in bare.
+(using_statement (import_path) @open)
+(using_statement (selected_import . (_) @open))

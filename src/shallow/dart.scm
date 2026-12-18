@@ -13,3 +13,7 @@
 
 (formal_parameter name: (identifier) @local)
 (initialized_variable_declaration name: (identifier) @local)
+
+; `import 'x.dart' as x` names the file `x`; an import without `as` brings its names in bare.
+(import_specification uri: (configurable_uri (uri (string_literal) @import)) alias: (identifier) @alias)
+(import_specification uri: (configurable_uri (uri (string_literal) @import)) !alias) @bare

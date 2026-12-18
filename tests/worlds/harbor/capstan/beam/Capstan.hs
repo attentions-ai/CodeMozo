@@ -1,6 +1,8 @@
 module Harbor.Capstan (wind) where
 
 import Data.Maybe (fromMaybe)
+import Harbor.Rope  -- => import beam/Harbor/Rope.hs
+import qualified Harbor.Rope as R  -- => import beam/Harbor/Rope.hs
 
 data Capstan = Capstan { bars :: Int }
 
@@ -12,3 +14,6 @@ clamp :: Int -> Int
 clamp n = max n 0
 
 walk clamp = clamp 2
+
+haul n = coil n  -- => call beam/Harbor/Rope.hs::coil
+lift n = R.coil n  -- => call beam/Harbor/Rope.hs::coil

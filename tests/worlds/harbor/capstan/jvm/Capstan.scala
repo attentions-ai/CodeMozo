@@ -3,6 +3,7 @@ package harbor.capstan
 object Capstan {
   def clamp(turns: Int): Int = math.max(turns, 0)
   def walk(step: Int => Int): Int = step(clamp(2))  // => call ::Capstan.clamp
+  def haul(n: Int): Int = Rope.coil(n)  // => call jvm/Rope.scala::Rope.coil
 }
 
 class Bar(val length: Int) {

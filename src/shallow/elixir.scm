@@ -15,3 +15,12 @@
 (call target: (identifier) @name) @call
 (call target: (dot left: (_) @receiver right: (identifier) @name)) @call
 (binary_operator operator: "|>" right: (identifier) @name) @call
+
+; `import M` brings the names of `M` in bare; `alias A.B` names it `B`, and `alias A.B, as: C` names it `C`.
+(call target: (identifier) @_import (arguments . (alias) @open) (#eq? @_import "import"))
+(call
+  target: (identifier) @_alias
+  (arguments . (alias) @of . (keywords (pair key: (keyword) @_as value: (alias) @alias)))
+  (#eq? @_alias "alias")
+  (#match? @_as "^as:"))
+(call target: (identifier) @_alias (arguments . (alias) @of @last .) (#eq? @_alias "alias"))

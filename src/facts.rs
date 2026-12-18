@@ -284,6 +284,14 @@ pub enum How {
     Member(Option<String>),
     /// The text of an import, as `a.b` or `"./x"`
     Import,
+    /// An import whose top-level names the file then uses bare, as `source x.sh` or Julia's
+    /// `include("x.jl")`: the name is its text
+    Include,
+    /// A module whose names the file uses bare, as `open M` or `import M`: the name is the module's
+    Open,
+    /// A name that the file gives an import or a module, as `rope` in
+    /// `local rope = require("lib.rope")`: the name is the name, and this what it names
+    Alias(String),
     /// A parameter or a local variable, which hides a definition of the same name
     Local,
 }

@@ -12,3 +12,11 @@
 
 (parameter name: (identifier) @local)
 (variable_declaration (identifier) @local)
+
+; `const rope = @import("rope.zig")` names the file `rope`.
+(variable_declaration
+  (identifier) @alias
+  (builtin_function
+    (builtin_identifier) @_import
+    (arguments . (string (string_content) @import)))
+  (#eq? @_import "@import"))

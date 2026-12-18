@@ -7,7 +7,7 @@ defmodule Harbor.Capstan do
   defp clamp(turns), do: max(turns, 0)
 
   def rest(n) do
-    Rope.coil(n) + __MODULE__.size()  # => call ::Harbor.Capstan.size
+    Rope.coil(n) + __MODULE__.size()  # => call beam/rope.ex::Harbor.Rope.coil; call ::Harbor.Capstan.size
   end
 
   def size, do: 4

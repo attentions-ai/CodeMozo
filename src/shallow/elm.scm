@@ -10,3 +10,7 @@
 
 (function_declaration_left (lower_pattern (lower_case_identifier) @local))
 (anonymous_function_expr (pattern (lower_pattern (lower_case_identifier) @local)))
+
+; `import A.B as B` names the module `B`; `import A.B exposing (..)` brings its names in bare.
+(import_clause moduleName: (upper_case_qid) @import asClause: (as_clause name: (upper_case_identifier) @alias))
+(import_clause moduleName: (upper_case_qid) @open exposing: (exposing_list))

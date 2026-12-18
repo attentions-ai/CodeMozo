@@ -39,6 +39,13 @@ pub struct Spec {
     pub mark: &'static str,
     /// A definition is seen only below it, and a later one of the same name hides it, as in OCaml
     pub ordered: bool,
+    /// A module is a file, named by the file's name: `Rope` or `rope` is `rope.ml`
+    pub module_files: bool,
+    /// All files of a program see what each defines at its top, without an import, as in Swift
+    pub module_wide: bool,
+    /// A file holds a module or table, as Elixir's `defmodule` or the table a Lua file returns:
+    /// what the file gives is a member of it
+    pub module_in_file: bool,
 }
 
 macro_rules! grammar {
@@ -63,6 +70,9 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: true,
+        module_in_file: false,
     },
     Spec {
         name: "scala",
@@ -76,6 +86,9 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "lua",
@@ -89,6 +102,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: true,
     },
     Spec {
         name: "elixir",
@@ -102,6 +118,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: true,
     },
     Spec {
         name: "haskell",
@@ -115,6 +134,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: false,
+        module_files: true,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "ocaml",
@@ -128,6 +150,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: true,
+        module_files: true,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "bash",
@@ -141,6 +166,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "r",
@@ -154,6 +182,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "powershell",
@@ -167,6 +198,9 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         any_case: true,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "dart",
@@ -180,6 +214,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "zig",
@@ -193,6 +230,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "erlang",
@@ -206,6 +246,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  % ",
         any_case: false,
         ordered: false,
+        module_files: true,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "elm",
@@ -219,6 +262,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  -- ",
         any_case: false,
         ordered: false,
+        module_files: true,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "groovy",
@@ -232,6 +278,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "julia",
@@ -245,6 +294,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  # ",
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: true,
     },
     Spec {
         name: "objc",
@@ -258,6 +310,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         any_case: false,
         ordered: false,
+        module_files: false,
+        module_wide: false,
+        module_in_file: false,
     },
     Spec {
         name: "fsharp",
@@ -271,6 +326,9 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         any_case: false,
         ordered: true,
+        module_files: false,
+        module_wide: false,
+        module_in_file: true,
     },
 ];
 
@@ -351,8 +409,27 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
             };
             let args = get("args").map(count);
             uses.push((Use { name: clean(&text(name)), line: line(name), how, args }, name.start_byte()));
-        } else if let Some(spec) = get("import") {
-            uses.push((Use { name: clean(&text(spec)), line: line(spec), how: How::Import, args: None }, spec.start_byte()));
+        } else if get("import").is_some() || get("open").is_some() || get("of").is_some() {
+            // An import, and the name the file gives it, or whether its names come in bare
+            if let Some(spec) = get("import") {
+                let how = if get("bare").is_some() { How::Include } else { How::Import };
+                uses.push((Use { name: clean(&text(spec)), line: line(spec), how, args: None }, spec.start_byte()));
+            }
+            if let Some(of) = get("of").or(get("import")) {
+                let of = clean(&text(of));
+                let alias = match (get("alias"), get("last")) {
+                    (Some(alias), _) => Some((clean(&text(alias)), alias.start_byte())),
+                    // Elixir's `alias A.B` names it `B`.
+                    (None, Some(last)) => Some((of.rsplit('.').next().unwrap_or_default().to_string(), last.end_byte())),
+                    _ => None,
+                };
+                if let Some((name, at)) = alias {
+                    uses.push((Use { name, line: line(get("of").or(get("import")).unwrap_or(m.captures()[0].node)), how: How::Alias(of), args: None }, at));
+                }
+            }
+            if let Some(open) = get("open").filter(|_| get("not").is_none()) {
+                uses.push((Use { name: clean(&text(open)), line: line(open), how: How::Open, args: None }, open.start_byte()));
+            }
         } else if let Some(local) = get("local") {
             uses.push((Use { name: clean(&text(local)), line: line(local), how: How::Local, args: None }, local.start_byte()));
         }
@@ -360,11 +437,15 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     // A name that one pattern reads as a plain call and another as a call on something, as
     // `coil` in Erlang's `rope:coil()`, is the call on something.
     let on: std::collections::HashSet<usize> = uses.iter().filter(|(u, _)| matches!(u.how, How::OnSelf | How::Member(_))).map(|(_, at)| *at).collect();
-    let mut uses: Vec<Use> = uses
+    // A name that a definition is given is no use, but OCaml's `module R = Rope` is both.
+    let mut uses: Vec<(Use, usize)> = uses
         .into_iter()
-        .filter(|(u, at)| !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
-        .map(|(u, _)| u)
+        .filter(|(u, at)| matches!(u.how, How::Alias(_)) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
         .collect();
+    // Two patterns that match one import are one.
+    uses.sort_by_key(|(_, at)| *at);
+    uses.dedup_by(|(b, x), (a, y)| x == y && a == b);
+    let mut uses: Vec<Use> = uses.into_iter().map(|(u, _)| u).collect();
     // A node that two patterns match is one definition.
     defs.sort_by_key(|d| (d.start, std::cmp::Reverse(d.end)));
     defs.dedup_by(|b, a| a.start == b.start && a.end == b.end && a.name == b.name);
@@ -452,74 +533,195 @@ fn statements(ids: &[usize], defs: &[Def], inside: &[Vec<usize>]) -> Vec<Stmt> {
     out
 }
 
-/// Why a call is unknown: it leaves the file, and the shallow tier does not follow it.
-pub const LEAVES: &str = "the call leaves the file, and this language is read only for what stays inside one file";
+/// Why a call is unknown: it leaves the file, to nothing that the file names or opens.
+pub const LEAVES: &str = "the call leaves the file, and nothing that the file names or opens has it";
+/// Why a call is unknown: more than one of the modules that the file names or opens has it.
+pub const FIT: &str = "of the modules that the file names or opens have it";
 
-/// Links the calls and imports of every file of the shallow tier. A call is linked only to a
-/// definition of the same file that the code there sees: one around it, or at the top of the
-/// file. A local name or a parameter of that name hides it.
+/// Whether an unresolved use of the shallow tier is worth keeping
+pub fn kept(why: &str) -> bool {
+    why == LEAVES || why.ends_with(FIT)
+}
+
+/// Links the calls and imports of every file of the shallow tier. A call is linked to what the
+/// code there sees: a definition around it or at the top of its file, unless a local name or a
+/// parameter of that name hides it; a member of a module that the file names, as `M.f()` where
+/// `M` is an import or the one module of that name; or a definition of the one module that the
+/// file opens or includes and that has it. Links to other files are likely.
 pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     let world = n.world;
-    let shallow: Vec<FileId> = (0..world.files.len()).filter(|f| matches!(world.files[*f].lang, Lang::Shallow(_))).collect();
+    let spec_of = |f: FileId| match world.files[f].lang {
+        Lang::Shallow(i) => Some((i, &SPECS[i as usize])),
+        _ => None,
+    };
+    let shallow: Vec<FileId> = (0..world.files.len()).filter(|f| spec_of(*f).is_some()).collect();
     let (mut links, mut unclear) = (Vec::new(), Vec::new());
     if shallow.is_empty() {
         return (links, unclear);
     }
     let mut in_file: HashMap<FileId, Vec<SymId>> = HashMap::new();
     for (id, s) in n.symbols.iter().enumerate() {
-        if matches!(world.files[s.file].lang, Lang::Shallow(_)) && n.modules[s.file] != id {
+        if spec_of(s.file).is_some() && n.modules[s.file] != id {
             in_file.entry(s.file).or_default().push(id);
         }
     }
+    let syms_of = |f: FileId| in_file.get(&f).map_or(&[][..], Vec::as_slice);
     // What the code defines anywhere: a call of another name is to a library.
-    let defined: HashSet<String> =
-        n.symbols
-            .iter()
-            .filter(|s| matches!(s.kind, Kind::Function | Kind::Method | Kind::Class))
-            .map(|s| s.name().split('/').next().unwrap_or_default())
-            .flat_map(|name| [name.to_string(), name.to_lowercase()])
-            .collect();
+    let defined: HashSet<String> = n
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, Kind::Function | Kind::Method | Kind::Class))
+        .map(|s| s.name().split('/').next().unwrap_or_default())
+        .flat_map(|name| [name.to_string(), name.to_lowercase()])
+        .collect();
     // The files by name, for imports
     let mut by_name: HashMap<&str, Vec<FileId>> = HashMap::new();
     for (id, f) in world.files.iter().enumerate() {
         by_name.entry(f.path.rsplit('/').next().unwrap_or(&f.path)).or_default().push(id);
     }
-    for file in shallow {
-        let Lang::Shallow(i) = world.files[file].lang else { continue };
-        let spec = &SPECS[i as usize];
-        let module = n.modules[file];
-        let syms = in_file.get(&file).map_or(&[][..], Vec::as_slice);
-        let key = |name: &str| if spec.any_case { name.to_lowercase() } else { name.to_string() };
-        // The name as the file wrote it, as `Harbor.Winch` for an Elixir module
-        let own_name = |id: SymId| match n.symbols[id].defs.first() {
-            Some(crate::names::Def::Function(f)) => f.name.as_str(),
-            Some(crate::names::Def::Class(c)) => c.name.as_str(),
-            _ => n.symbols[id].name(),
-        };
-        // Every definition of each name in each scope, in the order of the file
-        let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
-        for &id in syms {
-            members.entry((n.symbols[id].parent.unwrap_or(module), key(own_name(id)))).or_default().push(id);
-        }
-        for list in members.values_mut() {
-            list.sort_by_key(|&id| n.symbols[id].line);
-        }
-        let arity: HashMap<Line, u8> = world.files[file].module.arity.iter().copied().collect();
-        // Which of the definitions of a name in a scope a use at a line means: one that takes as
-        // many arguments as it gives, and in an ordered language the last one above it. `line` is
-        // None for a use from outside the scope, which sees the last one.
-        let pick = |scope: SymId, name: &str, line: Option<Line>, args: Option<u8>| -> Option<SymId> {
-            let fits = |id: &SymId| args.is_none() || arity.get(&n.symbols[*id].line).is_none_or(|&a| Some(a) == args);
-            let list = match args {
-                Some(k) if !arity.is_empty() => members.get(&(scope, key(&format!("{name}/{k}")))),
-                _ => members.get(&(scope, key(name))),
-            }?;
-            match (spec.ordered, line) {
-                (true, Some(line)) => list.iter().rev().filter(|id| n.symbols[**id].line <= line).find(|id| fits(id)).copied(),
-                (true, None) => list.iter().rev().find(|id| fits(id)).copied(),
-                (false, _) => list.iter().find(|id| fits(id)).copied(),
+    let key_in = |f: FileId, name: &str| match spec_of(f) {
+        Some((_, spec)) if spec.any_case => name.to_lowercase(),
+        _ => name.to_string(),
+    };
+    // The name as the file wrote it, as `Harbor.Winch` for an Elixir module
+    let own_name = |id: SymId| match n.symbols[id].defs.first() {
+        Some(crate::names::Def::Function(f)) => f.name.as_str(),
+        Some(crate::names::Def::Class(c)) => c.name.as_str(),
+        _ => n.symbols[id].name(),
+    };
+    // Every definition of each name in each scope, in the order of the file; the classes and
+    // modules of each language by name; and what each file defines at its top, by name
+    let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
+    let mut classes: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
+    let mut tops: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
+    for &file in &shallow {
+        let Some((lang, _)) = spec_of(file) else { continue };
+        for &id in syms_of(file) {
+            let s = &n.symbols[id];
+            let name = key_in(file, own_name(id));
+            members.entry((s.parent.unwrap_or(n.modules[file]), name.clone())).or_default().push(id);
+            if s.kind == Kind::Class {
+                classes.entry((lang, name.clone())).or_default().push(id);
             }
+            if s.parent.is_none_or(|p| p == n.modules[file]) && matches!(s.kind, Kind::Function | Kind::Class) {
+                tops.entry((lang, name)).or_default().push(id);
+            }
+        }
+    }
+    for list in members.values_mut() {
+        list.sort_by_key(|&id| n.symbols[id].line);
+    }
+    // Which of the definitions of a name in a scope a use at a line means: in a language that
+    // tells functions apart by their arguments, the one named with as many as the use gives, as
+    // `f/2`; in an ordered language, the last one above the use. `line` is None for a use from
+    // outside the scope, which sees the last one.
+    let pick = |scope: SymId, name: &str, line: Option<Line>, args: Option<u8>| -> Option<SymId> {
+        let file = n.symbols[scope].file;
+        let (_, spec) = spec_of(file)?;
+        let named = match args {
+            Some(k) if !world.files[file].module.arity.is_empty() => format!("{name}/{k}"),
+            _ => name.to_string(),
         };
+        let list = members.get(&(scope, key_in(file, &named)))?;
+        match (spec.ordered, line) {
+            (true, Some(line)) => list.iter().rev().find(|id| n.symbols[**id].line <= line).copied(),
+            (true, None) => list.last().copied(),
+            (false, _) => list.first().copied(),
+        }
+    };
+    // A member of a module: of a file, a member of the one class or table at its top that has
+    // it, as Lua's `M.f` in a file that returns `M`
+    let member_of = |scope: SymId, name: &str, args: Option<u8>| -> Option<SymId> {
+        if let Some(to) = pick(scope, name, None, args) {
+            return Some(to);
+        }
+        let file = n.symbols[scope].file;
+        if n.modules[file] != scope || !spec_of(file).is_some_and(|(_, s)| s.module_in_file) {
+            return None;
+        }
+        let found: Vec<SymId> = syms_of(file)
+            .iter()
+            .filter(|&&c| n.symbols[c].parent.is_none_or(|p| p == scope) && n.symbols[c].kind == Kind::Class)
+            .filter_map(|&c| pick(c, name, None, args))
+            .collect();
+        (found.len() == 1).then(|| found[0])
+    };
+    // The modules that a name or an import of a file may mean: its own first, then those of its
+    // repository, then any. A class may have several parts, as a Swift extension.
+    let modules = |file: FileId, text: &str| -> Vec<SymId> {
+        let Some((lang, spec)) = spec_of(file) else { return Vec::new() };
+        // Julia's `using .M` is the module `M`; `./x` is a path.
+        let text = if text.starts_with("./") || text.starts_with("../") { text } else { text.trim_start_matches('.') };
+        let closest = |found: Vec<SymId>| -> Vec<SymId> {
+            let here: Vec<SymId> = found.iter().copied().filter(|&s| n.symbols[s].file == file).collect();
+            let repo: Vec<SymId> = found.iter().copied().filter(|&s| world.files[n.symbols[s].file].repo == world.files[file].repo).collect();
+            if !here.is_empty() { here } else if !repo.is_empty() { repo } else { found }
+        };
+        if let Some(list) = classes.get(&(lang, key_in(file, text))) {
+            return closest(list.clone());
+        }
+        // A file, by its path, or in a language where a module is a file, by its name
+        if let Ok(Some(f)) = import(n, file, text, spec, &by_name) {
+            return vec![n.modules[f]];
+        }
+        if spec.module_files && !text.contains(['.', '/']) {
+            let found: Vec<SymId> = shallow
+                .iter()
+                .filter(|&&f| spec_of(f).is_some_and(|(l, _)| l == lang))
+                .filter(|&&f| {
+                    let stem = world.files[f].path.rsplit('/').next().unwrap_or_default();
+                    stem.split('.').next().is_some_and(|s| s.eq_ignore_ascii_case(text))
+                })
+                .map(|&f| n.modules[f])
+                .collect();
+            return closest(found);
+        }
+        Vec::new()
+    };
+    // What each file names and opens: its names for imports and modules, and the modules whose
+    // names it uses bare
+    let mut aliases: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::new();
+    let mut opens: HashMap<FileId, Vec<SymId>> = HashMap::new();
+    let mut included_by: HashMap<FileId, Vec<FileId>> = HashMap::new();
+    for &file in &shallow {
+        for u in &world.files[file].module.uses {
+            match &u.how {
+                How::Alias(of) => {
+                    aliases.entry(file).or_default().insert(key_in(file, &u.name), modules(file, of));
+                }
+                How::Open | How::Include => {
+                    let found = modules(file, &u.name);
+                    if u.how == How::Include {
+                        for &m in &found {
+                            included_by.entry(n.symbols[m].file).or_default().push(file);
+                        }
+                    }
+                    opens.entry(file).or_default().extend(found);
+                }
+                _ => {}
+            }
+        }
+    }
+    // A file that another includes, as Julia's `include("x.jl")`, sees what that one sees: the
+    // file itself and what it opens and includes.
+    for (child, parents) in &included_by {
+        let mut seen: Vec<SymId> = Vec::new();
+        for p in parents {
+            seen.push(n.modules[*p]);
+            seen.extend(opens.get(p).into_iter().flatten().copied());
+        }
+        seen.retain(|&m| m != n.modules[*child]);
+        opens.entry(*child).or_default().extend(seen);
+    }
+    for list in opens.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    for &file in &shallow {
+        let Some((lang, spec)) = spec_of(file) else { continue };
+        let module = n.modules[file];
+        let syms = syms_of(file);
+        let key = |name: &str| key_in(file, name);
         // The innermost definition around a line
         let around = |line: Line| {
             syms.iter()
@@ -530,6 +732,8 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         };
         let uses = &world.files[file].module.uses;
         let locals: HashSet<(SymId, String)> = uses.iter().filter(|u| u.how == How::Local).map(|u| (around(u.line), key(&u.name))).collect();
+        let named = aliases.get(&file);
+        let opened = opens.get(&file).map_or(&[][..], Vec::as_slice);
         // What a plain name means where the code is: the definition, and whether something that
         // another file gives may come first, as a member of a parent class
         let find = |from: SymId, name: &str, line: Line, args: Option<u8>| -> Seen {
@@ -552,13 +756,24 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
                 scope = n.symbols[scope].parent.unwrap_or(module);
             }
         };
+        // The one definition of a name among some modules
+        let one_of = |scopes: &[SymId], name: &str, args: Option<u8>| -> Seen {
+            let mut found: Vec<SymId> = scopes.iter().filter_map(|&m| member_of(m, name, args)).collect();
+            found.sort_unstable();
+            found.dedup();
+            match found[..] {
+                [] => Seen::Not,
+                [one] => Seen::Defined(one, true),
+                _ => Seen::Several(found.len()),
+            }
+        };
         for u in uses {
             let from = around(u.line);
             let proof = vec![Step { file, line: u.line, what: "used here" }];
             let mut call = |to: SymId, likely: bool| links.push(Link { from, to, kind: LinkKind::Call, line: u.line, likely, proof: proof.clone() });
             let found: Seen = match &u.how {
-                How::Local => continue,
-                How::Import => {
+                How::Local | How::Alias(_) | How::Open => continue,
+                How::Import | How::Include => {
                     match import(n, file, &u.name, spec, &by_name) {
                         Ok(Some(to)) => links.push(Link { from, to: n.modules[to], kind: LinkKind::Import, line: u.line, likely: true, proof }),
                         Ok(None) => {}
@@ -566,24 +781,49 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
                     }
                     continue;
                 }
-                How::Call => find(from, &u.name, u.line, u.args),
+                How::Call => match find(from, &u.name, u.line, u.args) {
+                    // A name of a module that the file opens or includes, or in a language where all
+                    // files of a program see each other, the one definition at the top of a file
+                    Seen::Not => match one_of(opened, &u.name, u.args) {
+                        Seen::Not if spec.module_wide => {
+                            let same = |s: &SymId| world.files[n.symbols[*s].file].repo == world.files[file].repo;
+                            let found: Vec<SymId> = tops.get(&(lang, key(&u.name))).into_iter().flatten().copied().filter(same).collect();
+                            match found[..] {
+                                [] => Seen::Not,
+                                [one] => Seen::Defined(one, true),
+                                _ => Seen::Several(found.len()),
+                            }
+                        }
+                        seen => seen,
+                    },
+                    seen => seen,
+                },
                 How::OnSelf => std::iter::successors(Some(from), |s| n.symbols[*s].parent)
                     .find(|s| n.symbols[*s].kind == Kind::Class)
                     .and_then(|class| pick(class, &u.name, None, u.args))
                     .map_or(Seen::Not, |to| Seen::Defined(to, false)),
-                // `M.f()`, where `M` is a class or module of this file
-                How::Member(Some(owner)) => match find(from, owner, u.line, None) {
-                    Seen::Defined(o, likely) if n.symbols[o].kind == Kind::Class => {
-                        pick(o, &u.name, None, u.args).map_or(Seen::Not, |to| Seen::Defined(to, likely))
-                    }
-                    _ => Seen::Not,
+                // `M.f()`: `M` is a name that the file gives an import or a module, a class or
+                // module of this file, or the one module of that name
+                How::Member(Some(owner)) => match named.and_then(|a| a.get(&key(owner))) {
+                    Some(scopes) => one_of(scopes, &u.name, u.args),
+                    None => match find(from, owner, u.line, None) {
+                        Seen::Defined(o, likely) if n.symbols[o].kind == Kind::Class => match pick(o, &u.name, None, u.args) {
+                            Some(to) => Seen::Defined(to, likely),
+                            None => one_of(&modules(file, owner), &u.name, u.args),
+                        },
+                        // A call on a value of a local name: what it is, the shallow tier does not know.
+                        Seen::Local => Seen::Not,
+                        _ => one_of(&modules(file, owner), &u.name, u.args),
+                    },
                 },
                 How::Member(None) => Seen::Not,
             };
-            if let Seen::Defined(to, likely) = found {
-                call(to, likely);
-            } else if found == Seen::Not && (defined.contains(&u.name) || spec.any_case && defined.contains(&u.name.to_lowercase())) {
-                unclear.push(Unresolved { from, line: u.line, name: u.name.clone(), why: LEAVES.to_string(), maybe: Vec::new() });
+            let known = || defined.contains(u.name.as_str()) || spec.any_case && defined.contains(&u.name.to_lowercase());
+            match found {
+                Seen::Defined(to, likely) => call(to, likely),
+                Seen::Not if known() => unclear.push(Unresolved { from, line: u.line, name: u.name.clone(), why: LEAVES.to_string(), maybe: Vec::new() }),
+                Seen::Several(k) => unclear.push(Unresolved { from, line: u.line, name: u.name.clone(), why: format!("{k} {FIT}"), maybe: Vec::new() }),
+                _ => {}
             }
         }
     }
@@ -599,6 +839,8 @@ enum Seen {
     /// A parameter or a local name
     Local,
     Not,
+    /// More than one module that the file names or opens has it
+    Several(usize),
 }
 
 /// The file that an import names: the one file whose path ends with it, in the repository of
@@ -693,6 +935,9 @@ mod tests {
                     How::Member(Some(r)) => format!("on {r}"),
                     How::Member(None) => "on ?".to_string(),
                     How::Import => "import".to_string(),
+                    How::Include => "include".to_string(),
+                    How::Open => "open".to_string(),
+                    How::Alias(of) => format!("alias {of} as"),
                     How::Local => "local".to_string(),
                 };
                 format!("{how} {}@{}", u.name, u.line)

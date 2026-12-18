@@ -8,7 +8,7 @@ class Capstan {
 
   int wind(int turns) {
     var done = clamp(turns) + this.rest(turns) + spin();  // => call ::clamp; call ::Capstan.rest; call ::Capstan.spin
-    return done + push(1);  // ??
+    return done + push(1);  // => call mobile/lib/bar.dart::push
   }
 
   int rest(int n) => n;

@@ -10,6 +10,6 @@ wind turns =
     let
         spin n = n * 2
     in
-    clamp turns + spin 1 + Bar.push 1  -- => call ::clamp; call ::wind.spin; ??
+    clamp turns + spin 1 + Bar.push 1  -- => call ::clamp; call ::wind.spin; call beam2/Beam2/Bar.elm::push
 
 walk clamp = clamp 2

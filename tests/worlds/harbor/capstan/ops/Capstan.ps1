@@ -7,6 +7,7 @@ function Get-Clamp([int]$Turns) {
 function Invoke-Wind($Turns) {
     get-clamp -Turns $Turns  # => call ::Get-Clamp
     Get-ChildItem
+    Write-Capstan  # => call ops/Common.ps1::Write-Capstan
 }
 
 class Bar {

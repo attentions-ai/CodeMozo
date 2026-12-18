@@ -12,7 +12,7 @@ end
 
 function Capstan:wind(turns)
   local done = clamp(turns)  -- => call ::clamp
-  rope.coil(done)  -- ??
+  rope.coil(done)  -- => call lib/rope.lua::M.coil
   return self:rest(done) + Capstan.size()  -- => call ::Capstan.rest; call ::Capstan.size
 end
 

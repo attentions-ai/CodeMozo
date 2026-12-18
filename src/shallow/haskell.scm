@@ -13,3 +13,7 @@
 
 (function patterns: (patterns (variable) @local))
 (lambda patterns: (patterns (variable) @local))
+
+; `import A.B as M` names the module `M`; an import that is not `qualified` brings its names in bare.
+(import module: (module) @import alias: (module) @alias)
+(import "qualified"? @not module: (module) @open)

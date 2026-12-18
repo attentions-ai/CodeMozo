@@ -9,3 +9,9 @@
 
 (parameter pattern: (value_pattern) @local)
 (fun_expression (parameter pattern: (value_pattern) @local))
+(let_binding pattern: (tuple_pattern (value_name) @local))
+
+; `open M` and `include M` bring the names of `M` in bare; `module K = A.B` names it `K`.
+(open_module module: (module_path) @open)
+(include_module module: (module_path) @open)
+(module_definition (module_binding (module_name) @alias body: (module_path) @of))
