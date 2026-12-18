@@ -34,16 +34,22 @@ fn read(source: &str) -> Config {
     config
 }
 
-/// `build: ../lantern-app`, or `build:` with a `context:`, which is the file's own folder when
-/// it is left out
+/// The folder of the code that a service runs: `build: ../lantern-app`, or `build:` with a
+/// `context:`, which is the file's own folder when it is left out. A `dockerfile:` in a folder of
+/// the context runs the code of that folder, as `context: .` with `dockerfile: backend/Dockerfile`:
+/// the rest of the context is only there to be copied from.
 fn build(service: &Node) -> Option<Place> {
     let (_, line, build) = service.entries().iter().find(|(k, ..)| k == "build")?;
     match build {
         Node::Text(path, line) => Some(Place::new(path, *line)),
-        Node::Map(_) => match build.get("context").and_then(Node::text) {
-            Some((path, line)) => Some(Place::new(path, line)),
-            None => Some(Place::new(".", *line)),
-        },
+        Node::Map(_) => {
+            let (context, line) = build.get("context").and_then(Node::text).unwrap_or((".", *line));
+            let dockerfile = build.get("dockerfile").and_then(Node::text).map_or("", |(d, _)| d);
+            match dockerfile.rsplit_once('/') {
+                Some((folder, _)) if !folder.is_empty() => Some(Place::new(&format!("{context}/{folder}"), line)),
+                _ => Some(Place::new(context, line)),
+            }
+        }
         _ => None,
     }
 }
@@ -119,6 +125,13 @@ services:
                 ("DEBUG", 14, None, "signal-api"),
             ]
         );
+    }
+
+    #[test]
+    fn a_dockerfile_in_a_folder_runs_that_folder() {
+        let text = "services:\n  api:\n    build:\n      context: .\n      dockerfile: backend/Dockerfile\n  web:\n    build:\n      dockerfile: Dockerfile.web\n";
+        let built: Vec<String> = read(text).services.iter().filter_map(|s| s.build.as_ref().map(|b| b.path.clone())).collect();
+        assert_eq!(built, ["./backend", "."]);
     }
 
     #[test]

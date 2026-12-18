@@ -11,6 +11,12 @@ services:
       context: ../signal-api
     environment:
       - PORT=8000
+  lantern-trim:
+    build:
+      context: ../lantern-app
+      dockerfile: tools/Dockerfile
+    environment:
+      TOOL_ONLY: "2"
   lamp-cache:
     image: redis
     environment:
