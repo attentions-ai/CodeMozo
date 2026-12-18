@@ -52,6 +52,9 @@ pub struct Spec {
     /// The calls whose block shares its definitions with the code around it, as Pester's
     /// `BeforeAll { }`
     pub shared: &'static [&'static str],
+    /// Functions are told apart by how many arguments they take, as Erlang's `f/1` and `f/2`: a
+    /// definition is named so, and a call finds the one that takes as many as it gives
+    pub arity: bool,
 }
 
 macro_rules! grammar {
@@ -81,6 +84,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &["lambda_literal"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "scala",
@@ -99,6 +103,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &["block", "indented_block", "lambda_expression"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "lua",
@@ -117,6 +122,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: true,
         scopes: &["function_definition"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "elixir",
@@ -135,6 +141,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: true,
         scopes: &[],
         shared: &[],
+        arity: true,
     },
     Spec {
         name: "haskell",
@@ -153,6 +160,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "ocaml",
@@ -171,6 +179,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "bash",
@@ -189,6 +198,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "r",
@@ -207,6 +217,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &["argument"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "powershell",
@@ -225,6 +236,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &["script_block"],
         shared: &["BeforeAll", "BeforeEach", "BeforeDiscovery", "New-Module", "begin", "process", "end"],
+        arity: false,
     },
     Spec {
         name: "dart",
@@ -243,6 +255,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "zig",
@@ -261,6 +274,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "erlang",
@@ -279,6 +293,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: true,
     },
     Spec {
         name: "elm",
@@ -297,6 +312,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "groovy",
@@ -315,6 +331,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &["closure"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "julia",
@@ -333,6 +350,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: true,
         scopes: &["macro_argument_list>compound_statement", "let_statement", "do_clause"],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "objc",
@@ -351,6 +369,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: false,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
     Spec {
         name: "fsharp",
@@ -369,6 +388,7 @@ pub static SPECS: &[Spec] = &[
         module_in_file: true,
         scopes: &[],
         shared: &[],
+        arity: false,
     },
 ];
 
@@ -435,8 +455,17 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                 extensions.push(line(name));
             }
             if let Some(params) = get("params") {
-                arity.push((line(name), count(params)));
+                // Elixir's `y \\ 2` may be left out.
+                let mut c = params.walk();
+                let optional = params
+                    .named_children(&mut c)
+                    .filter(|p| p.kind() == "binary_operator" && p.child_by_field_name("operator").is_some_and(|o| text(o) == "\\\\"))
+                    .count() as u8;
+                arity.push((line(name), optional));
                 written = format!("{written}/{}", count(params));
+            } else if spec.arity && get("def.function").is_some() {
+                arity.push((line(name), 0));
+                written = format!("{written}/0");
             }
             defs.push(Def {
                 class: get("def.class").is_some(),
@@ -466,7 +495,19 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                 }
                 Some(_) => How::Member(None),
             };
-            let args = get("args").map(count);
+            let mut args = get("args").map(count);
+            if spec.arity {
+                let node = get("call").unwrap_or(name);
+                // Elixir's `x |> f(y)` gives `f` two arguments, and a `do` block is one more.
+                let piped = node.parent().is_some_and(|p| {
+                    p.child_by_field_name("operator").is_some_and(|o| text(o) == "|>") && p.child_by_field_name("right") == Some(node)
+                });
+                let mut c = node.walk();
+                let block = node.kind() == "call" && node.named_children(&mut c).any(|k| k.kind() == "do_block");
+                if piped || block {
+                    args = Some(args.unwrap_or(0) + piped as u8 + block as u8);
+                }
+            }
             uses.push((Use { name: clean(&text(name)), line: line(name), how, args }, name.start_byte()));
         } else if get("import").is_some() || get("open").is_some() || get("of").is_some() {
             // An import, and the name the file gives it, or whether its names come in bare
@@ -704,11 +745,22 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     let pick = |scope: SymId, name: &str, line: Option<Line>, args: Option<u8>| -> Option<SymId> {
         let file = n.symbols[scope].file;
         let (_, spec) = spec_of(file)?;
-        let named = match args {
-            Some(k) if !world.files[file].module.arity.is_empty() => format!("{name}/{k}"),
-            _ => name.to_string(),
+        let arity = &world.files[file].module.arity;
+        let list = match args {
+            // `f/2`, or a function that takes more, of which a call may leave out some, as
+            // Elixir's `y \\ 2`
+            Some(k) if !arity.is_empty() => {
+                let optional = |id: SymId| arity.iter().find(|(at, _)| *at == n.symbols[id].line).map_or(0, |(_, o)| *o);
+                let exact = members.get(&(scope, key_in(file, &format!("{name}/{k}")))).cloned();
+                exact.or_else(|| {
+                    (k.saturating_add(1)..=k.saturating_add(8)).find_map(|m| {
+                        let found: Vec<SymId> = members.get(&(scope, key_in(file, &format!("{name}/{m}"))))?.iter().copied().filter(|&id| optional(id) >= m - k).collect();
+                        (!found.is_empty()).then_some(found)
+                    })
+                })?
+            }
+            _ => members.get(&(scope, key_in(file, name)))?.clone(),
         };
-        let list = members.get(&(scope, key_in(file, &named)))?;
         let seen = |id: &&SymId| match (within(**id), line) {
             (None, _) => true,
             (Some((first, last)), Some(line)) => first <= line && line <= last,
@@ -1034,7 +1086,8 @@ mod tests {
                     How::Alias(of) => format!("alias {of} as"),
                     How::Local => "local".to_string(),
                 };
-                format!("{how} {}@{}", u.name, u.line)
+                let args = u.args.map(|k| format!("/{k}")).unwrap_or_default();
+                format!("{how} {}{args}@{}", u.name, u.line)
             })
             .collect();
         (defs, uses)

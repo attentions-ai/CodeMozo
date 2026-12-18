@@ -1,4 +1,5 @@
-; Elixir: modules and the functions and macros in them
+; Elixir: modules and the functions and macros in them, told apart by how many arguments they
+; take, as `f/2`
 (call
   target: (identifier) @_def
   (arguments (alias) @name)
@@ -7,13 +8,13 @@
   target: (identifier) @_def
   (arguments [
     (identifier) @name
-    (call target: (identifier) @name)
-    (binary_operator left: (call target: (identifier) @name) operator: "when")
+    (call target: (identifier) @name (arguments)? @params)
+    (binary_operator left: (call target: (identifier) @name (arguments)? @params) operator: "when")
   ])
   (#any-of? @_def "def" "defp" "defmacro" "defmacrop" "defguard" "defguardp" "defdelegate")) @def.function
 
-(call target: (identifier) @name) @call
-(call target: (dot left: (_) @receiver right: (identifier) @name)) @call
+(call target: (identifier) @name (arguments)? @args) @call
+(call target: (dot left: (_) @receiver right: (identifier) @name) (arguments)? @args) @call
 (binary_operator operator: "|>" right: (identifier) @name) @call
 
 ; `import M` brings the names of `M` in bare; `alias A.B` names it `B`, and `alias A.B, as: C` names it `C`.
