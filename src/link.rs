@@ -1124,7 +1124,7 @@ impl<'a> Linker<'a> {
                     ExprKind::Index(parent, _) => parent,
                     _ => &base.value,
                 };
-                let found = self.place(parent, &env);
+                let found = self.ruby_place(parent, &env, part);
                 outside |= found.is_empty();
                 let classes = |f: &Found| matches!(f.target, Target::Symbol(s) if n.symbols[s].kind == Kind::Class);
                 if found.iter().filter(|f| classes(f)).count() > 1 && found.iter().any(|f| f.likely) {
@@ -1244,7 +1244,6 @@ impl<'a> Linker<'a> {
     /// parents of the nearest one, then at the top
     fn ruby_const(&mut self, env: &Env<'a>, name: &str) -> Vec<Found> {
         let n = self.n;
-        let constant = |s: &SymId| matches!(n.symbols[*s].kind, Kind::Class | Kind::Variable);
         let file = env.file;
         let found = |s: SymId| match n.ruby_seen(s, file) {
             Some(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
@@ -1263,7 +1262,7 @@ impl<'a> Linker<'a> {
             at = n.symbols[c].parent;
         }
         for &c in &around {
-            if let Some(m) = n.member(c, name).filter(constant)
+            if let Some(m) = self.ruby_own_constant(c, name)
                 && let got @ [_, ..] = &found(m)[..]
             {
                 return got.to_vec();
@@ -1271,7 +1270,7 @@ impl<'a> Linker<'a> {
         }
         if let Some(&first) = around.first() {
             for c in self.order(first).classes.clone() {
-                if let Some(m) = n.member(c, name).filter(constant)
+                if let Some(m) = self.ruby_own_constant(c, name)
                     && let got @ [_, ..] = &found(m)[..]
                 {
                     return got.to_vec();
@@ -1279,6 +1278,16 @@ impl<'a> Linker<'a> {
             }
         }
         self.ruby_top(env, name)
+    }
+
+    /// Ruby: a class or a constant that a class has itself, in any of its parts. A constant set
+    /// in the code of a class is kept as a field of it.
+    fn ruby_own_constant(&self, class: SymId, name: &str) -> Option<SymId> {
+        let n = self.n;
+        let constant = |s: &SymId| matches!(n.symbols[*s].kind, Kind::Class | Kind::Variable);
+        n.member(class, name).filter(constant).or_else(|| {
+            std::iter::once(class).chain(n.parts_of(class).iter().copied()).find_map(|c| n.fields.get(&c)?.get(name).copied())
+        })
     }
 
     /// Ruby: a constant at the top. Ruby's own come after the code's.
@@ -1301,7 +1310,7 @@ impl<'a> Linker<'a> {
     fn ruby_class_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
         let n = self.n;
         if crate::ruby::is_constant(name) && role != Role::Callee {
-            let member = self.find_member(class, name).filter(|m| matches!(n.symbols[*m].kind, Kind::Class | Kind::Variable));
+            let member = self.order(class).classes.clone().into_iter().find_map(|c| self.ruby_own_constant(c, name));
             return match member.and_then(|m| n.ruby_seen(m, env.file)) {
                 Some(m) => {
                     let found = vec![Found { target: Target::Symbol(m), likely: alt.likely, steps: alt.why.clone() }];
@@ -1364,7 +1373,7 @@ impl<'a> Linker<'a> {
                 let mut env = self.env(n.symbols[part].file, part);
                 env.class = Some(part);
                 for base in c.bases.iter().filter(|b| b.name.is_none()) {
-                    for f in self.place(&base.value, &env) {
+                    for f in self.ruby_place(&base.value, &env, part) {
                         if let Target::Symbol(s) = f.target
                             && n.symbols[s].kind == Kind::Class
                             && !is_module(s)
@@ -1378,6 +1387,18 @@ impl<'a> Linker<'a> {
         }
         self.superclasses.insert(class, found);
         found
+    }
+
+    /// What a parent of a class names. Ruby: a parent written as `class A < B` is looked up from
+    /// the code around the class, after the class itself.
+    fn ruby_place(&mut self, e: &Expr, env: &Env<'a>, part: SymId) -> Vec<Found> {
+        let found = self.place(e, env);
+        if !found.is_empty() || self.n.world.files[env.file].lang != Lang::Ruby {
+            return found;
+        }
+        let mut outer = env.clone();
+        outer.class = self.n.symbols[part].parent.filter(|p| self.n.symbols[*p].kind == Kind::Class);
+        self.place(e, &outer)
     }
 
     /// Ruby: the modules that a class extends, in any of its parts
@@ -1394,8 +1415,9 @@ impl<'a> Linker<'a> {
                 let env = self.env(n.symbols[part].file, part);
                 let mut env = env;
                 env.class = Some(part);
-                for base in c.bases.iter().filter(|b| b.name.as_deref() == Some(crate::ruby::EXTEND)) {
-                    for f in self.place(&base.value, &env) {
+                // The module extended last is looked at first.
+                for base in c.bases.iter().rev().filter(|b| b.name.as_deref() == Some(crate::ruby::EXTEND)) {
+                    for f in self.ruby_place(&base.value, &env, part) {
                         if let Target::Symbol(s) = f.target
                             && n.symbols[s].kind == Kind::Class
                             && !out.contains(&s)
