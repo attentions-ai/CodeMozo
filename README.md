@@ -209,12 +209,17 @@ names its library finds, so `SHIPS_MAXLOAD` in a `.env` file counts for Spring's
 `Ships__Port` for .NET's `Ships:Port`. A program's settings also count for the projects it is built with, as the
 .NET library that reads the connection string of the program that runs it.
 
+Kubernetes manifests count as well. A container of a Deployment, a StatefulSet, a Job or the like gets the settings
+of its `env`, and all the settings of each ConfigMap or Secret that its `envFrom` names. Its image is only a name,
+so the settings reach code only when a file of the repositories builds that image: a Docker Compose service with
+both `image:` and `build:`, or an image of Skaffold. The values of a Secret are not read at all.
+
 When a setting gives an address, as `SIGNAL_URL: http://signal-api:8000`, and `signal-api` is a service of the same
 Compose file, a web call made to that address is linked to the route of the code that the service is built from.
 
-Not yet: settings in Kubernetes and Helm, a .NET class of options bound with `Configure<T>`, a column's name
-outside SQL, as the key of a dict, stored procedures, message queues and jobs, web calls made through a generated
-client, and web calls from the other languages.
+Not yet: settings in Helm, the code of an image that only a CI workflow builds, a .NET class of options bound with
+`Configure<T>`, a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs, web
+calls made through a generated client, and web calls from the other languages.
 
 [The design](docs/design.md) explains the rules.
 
