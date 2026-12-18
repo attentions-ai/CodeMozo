@@ -1,0 +1,242 @@
+# The public repositories that were measured, one per line: <corpus folder> owner/repo [commit]
+# A commit is given where it was recorded. Elsewhere the newest code of December 2026 was read.
+# fetch.sh takes them as owner/repo@commit; see the README.
+#
+# Python: each folder held only the package's own code and a short pyproject.toml with its name,
+# version and dependencies. The versions: anyio 4.16.0, click 8.5.1, fastapi 0.168.1, h11 0.16.0,
+# httpcore 1.0.9, httpx 0.29.0, idna 3.22, pydantic 2.14.4, starlette 1.10.0 and uvicorn 0.58.0.
+# The versions of jedi and parso were not recorded.
+python agronholm/anyio
+python pallets/click
+python fastapi/fastapi
+python python-hyper/h11
+python encode/httpcore
+python encode/httpx
+python kjd/idna
+python davidhalter/jedi
+python davidhalter/parso
+python pydantic/pydantic
+python Kludex/starlette
+python Kludex/uvicorn
+
+ts nestjs/nest f91d8be8b4ea
+ts nestjs/config 34edaf915ae6
+ts nestjs/typeorm 7a34540a3013
+ts nestjs/swagger 878c0d6889fe
+ts nestjs/jwt 4c0e8345e698
+ts nestjs/passport 06ffbcf4e855
+ts nestjs/mongoose 0e4d659a21b1
+ts nestjs/terminus 768cbb93da95
+ts nestjs/schedule 8f5d7c716939
+ts nestjs/throttler df6ae5a3c4cf
+ts nestjs/cqrs 17049354d1d9
+ts nestjs/bull db24158be79b
+ts nestjs/axios b703a9733d3a
+ts nestjs/event-emitter 49a072a9d1ec
+ts nestjs/serve-static ca889d6cc494
+ts nestjs/cache-manager 66b895107238
+ts nestjs/graphql c26cc05030d1
+ts lujakob/nestjs-realworld-example-app c1c2cc4e448b
+ts gothinkster/angular-realworld-example-app a7a19c511b0b
+
+js expressjs/express 43fca52d28a4
+js expressjs/body-parser ce0ae132c13f
+js expressjs/session 30e5f8ad74e1
+js expressjs/cors 5317ebe670db
+js expressjs/morgan b1272e70812d
+js expressjs/serve-static 47f66397b69d
+js pillarjs/router d4f4d863778a
+js pillarjs/send 4d246b3429f3
+js pillarjs/finalhandler 17a43509f8c3
+js jshttp/http-errors 814207e1f69e
+js jshttp/on-finished 00ed69c7cf01
+js jshttp/type-is 74fc347aab35
+js jshttp/accepts 19db02a05c32
+js jshttp/content-type e95453c4637f
+js jshttp/cookie a437ef03993a
+js jshttp/mime-types 3a1187ee2138
+js jshttp/negotiator 14b0a7b88e7e
+js jshttp/etag ea49ad3e60e0
+js jshttp/fresh 388c73ea2bfd
+js jshttp/statuses 46db24af6605
+
+cs ardalis/Specification
+cs ardalis/GuardClauses
+cs ardalis/Result
+cs ardalis/SmartEnum
+cs ardalis/CleanArchitecture
+cs dotnet-architecture/eShopOnWeb
+cs jbogard/MediatR
+
+java apache/commons-lang
+java apache/commons-text
+java apache/commons-io
+java apache/commons-csv
+java google/gson
+java jhy/jsoup
+java spring-projects/spring-petclinic
+
+kotlin square/okio
+kotlin square/okhttp
+kotlin square/moshi
+kotlin square/kotlinpoet
+kotlin square/retrofit
+kotlin cashapp/turbine
+kotlin JakeWharton/timber
+
+php guzzle/guzzle
+php guzzle/psr7
+php guzzle/promises
+php php-fig/http-message
+php php-fig/http-factory
+php php-fig/http-client
+php php-fig/log
+php php-fig/container
+php Seldaek/monolog
+php slimphp/Slim
+php nikic/FastRoute
+php symfony/event-dispatcher
+php symfony/event-dispatcher-contracts
+php symfony/console
+php symfony/string
+php symfony/service-contracts
+
+apex apex-enterprise-patterns/fflib-apex-mocks
+apex apex-enterprise-patterns/fflib-apex-common
+apex apex-enterprise-patterns/force-di
+apex apex-enterprise-patterns/at4dx
+apex jongpie/NebulaLogger
+apex trailheadapps/apex-recipes
+apex mitchspano/trigger-actions-framework
+apex apex-enterprise-patterns/fflib-apex-common-samplecode
+
+go spf13/cobra
+go spf13/pflag
+go spf13/viper
+go spf13/afero
+go spf13/cast
+go prometheus/client_golang
+go prometheus/common
+go prometheus/procfs
+go prometheus/client_model
+go hashicorp/go-plugin
+go hashicorp/go-hclog
+go hashicorp/yamux
+go hashicorp/go-multierror
+go hashicorp/errwrap
+go gin-gonic/gin
+go gin-contrib/sse
+
+rust BurntSushi/memchr
+rust BurntSushi/aho-corasick
+rust rust-lang/regex
+rust BurntSushi/bstr
+rust BurntSushi/walkdir
+rust BurntSushi/same-file
+rust BurntSushi/ripgrep
+
+ruby dry-rb/dry-core
+ruby dry-rb/dry-logic
+ruby dry-rb/dry-types
+ruby dry-rb/dry-struct
+ruby dry-rb/dry-schema
+ruby dry-rb/dry-validation
+ruby dry-rb/dry-initializer
+ruby dry-rb/dry-inflector
+ruby dry-rb/dry-configurable
+ruby dry-rb/dry-monads
+ruby rack/rack
+ruby sinatra/sinatra
+ruby sinatra/mustermann
+ruby jeremyevans/tilt
+ruby lostisland/faraday
+ruby lostisland/faraday-net_http
+
+c madler/zlib
+c pnggroup/libpng
+c madler/pigz
+c madler/sunzip
+c DaveGamble/cJSON
+c benhoyt/inih
+c lz4/lz4
+c antirez/linenoise
+c antirez/sds
+
+# C++: these bundled copies of other libraries were removed after fetching:
+#   fmt/test/gtest yaml-cpp/test/googletest spdlog/include/spdlog/fmt/bundled
+cpp google/leveldb
+cpp google/crc32c
+cpp google/snappy
+cpp jbeder/yaml-cpp
+cpp leethomason/tinyxml2
+cpp fmtlib/fmt
+cpp gabime/spdlog
+
+pb OpenSourcePFCLibraries/2025-Workspace
+pb OpenSourcePFCLibraries/2019
+pb Appeon/PowerBuilder-RibbonBar-Example
+pb Appeon/PowerBuilder-RestClient-Example
+pb informaticon/pb-exception-framework
+pb xlat/pbjson
+pb thansuoi113/PowerBuilder-Framework-Advanced-GUI
+pb braveprince86/ERP
+
+# Databases: CKAN with nine of its extensions and the FastAPI full-stack template.
+db ckan/ckan
+db ckan/ckanext-harvest
+db ckan/ckanext-spatial
+db ckan/ckanext-xloader
+db ckan/ckanext-pages
+db ckan/ckanext-showcase
+db ckan/ckanext-dcat
+db ckan/ckanext-archiver
+db ckan/ckanext-qa
+db ckan/ckanext-issues
+db fastapi/full-stack-fastapi-template
+
+# Sample databases. SQL files over 200 KB, which hold only rows of data, were left out.
+dbsql devrimgunduz/pagila
+dbsql jOOQ/sakila
+
+# Models in TypeScript, Django, Entity Framework and JPA.
+models typeorm/typeorm
+models django/djangoproject.com
+models dotnet-architecture/eShopOnWeb
+models spring-projects/spring-petclinic
+models lujakob/nestjs-realworld-example-app c1c2cc4e448b
+
+# Languages with no judge that knows types: rules_score.py decides each link by rules on the code.
+sh-bash nvm-sh/nvm
+sh-bash bats-core/bats-core
+sh-dart dart-lang/args
+sh-dart dart-lang/shelf
+sh-elixir elixir-plug/plug
+sh-elixir michalmuskala/jason
+sh-elm elm/core
+sh-elm rtfeldman/elm-spa-example
+sh-erlang ninenines/cowboy
+sh-erlang ninenines/ranch
+sh-fsharp fsprojects/Argu
+sh-fsharp giraffe-fsharp/Giraffe
+sh-groovy spockframework/spock
+sh-groovy jenkinsci/job-dsl-plugin
+sh-haskell koalaman/shellcheck
+sh-haskell haskell/mtl
+sh-julia JuliaData/DataFrames.jl
+sh-julia FluxML/Flux.jl
+sh-lua nvim-telescope/telescope.nvim
+sh-lua rxi/lume
+sh-objc AFNetworking/AFNetworking
+sh-objc SDWebImage/SDWebImage
+sh-ocaml ocsigen/lwt
+sh-ocaml c-cube/qcheck
+sh-powershell dahlbyk/posh-git
+sh-powershell pester/Pester
+sh-r tidyverse/dplyr
+sh-r r-lib/cli
+sh-scala com-lihaoyi/fastparse
+sh-scala scopt/scopt
+sh-swift Alamofire/Alamofire
+sh-swift onevcat/Kingfisher
+sh-zig Hejsil/zig-clap
+sh-zig zigtools/zls
