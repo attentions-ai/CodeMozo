@@ -193,6 +193,15 @@ pb xlat/pbjson
 pb thansuoi113/PowerBuilder-Framework-Advanced-GUI
 pb braveprince86/ERP
 
+# Swift: swift-async-algorithms uses swift-collections, swift-service-lifecycle uses swift-log and
+# swift-async-algorithms, and swift-distributed-tracing and swift-service-context use each other.
+swift apple/swift-collections c423e344e9d8
+swift apple/swift-async-algorithms a3419f034b65
+swift apple/swift-log acdb8eccda14
+swift swift-server/swift-service-lifecycle 41bfb86163f6
+swift apple/swift-service-context 87567ddf6b9d
+swift apple/swift-distributed-tracing d9acf0253296
+
 # Databases: CKAN with nine of its extensions and the FastAPI full-stack template.
 db ckan/ckan
 db ckan/ckanext-harvest

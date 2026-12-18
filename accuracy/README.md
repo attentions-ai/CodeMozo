@@ -90,6 +90,7 @@ with these arguments after the image name.
 | `ruby` | ruby | `/corpus /out` | Keeps Sorbet's answers in `/out/answers.json`. Delete it to ask Sorbet again. |
 | `rust` | rust | see below | Two steps. |
 | `scala` | scala | `/corpus /out` | Scala 2.13. Run `judges/scala/prepare.sh <corpus>` after fetching. |
+| `swift` | swift | `/corpus /out /work` | Add `--tmpfs /work:size=4g,exec`. `JOBS=n` sets how many files are checked at once. |
 | `ts` | ts, js | `/corpus /out` | The same judge for TypeScript and JavaScript. |
 | `python` | python | see below | Jedi. |
 
