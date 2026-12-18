@@ -39,7 +39,18 @@ fn read_sql(text: &str, first: Line, found: &mut Found) -> Option<bool> {
     let mut parser = Parser::new();
     parser.set_language(&language()).ok()?;
     let tree = parser.parse(&outer, None)?;
-    walk(tree.root_node(), &outer, first, found, &mut Vec::new());
+    match tree.root_node().has_error() {
+        false => walk(tree.root_node(), &outer, first, found, &mut Vec::new()),
+        // A statement that the grammar cannot read can hide the ones after it, so each is read alone.
+        true => {
+            for (at, piece) in split_statements(&outer) {
+                if let Some(tree) = parser.parse(piece, None) {
+                    let line = first + outer[..at].matches('\n').count() as Line;
+                    walk(tree.root_node(), piece, line, found, &mut Vec::new());
+                }
+            }
+        }
+    }
     for (start, body) in bodies {
         let line = first + text[..start].matches('\n').count() as Line;
         for (at, statement) in statements(body) {
@@ -77,6 +88,57 @@ fn dollar_bodies(text: &str) -> (String, Vec<(usize, &str)>) {
     }
     outer.push_str(&text[done..]);
     (outer, bodies)
+}
+
+/// The statements of SQL, each with where it starts: split at each `;` outside quotes and comments,
+/// and at T-SQL's `GO` on a line of its own
+fn split_statements(text: &str) -> Vec<(usize, &str)> {
+    fn cut<'t>(text: &'t str, from: usize, to: usize, out: &mut Vec<(usize, &'t str)>) {
+        if text[from..to].trim().len() > 1 {
+            out.push((from, &text[from..to]));
+        }
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut i, mut start) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = text[i + 2..].find("*/").map_or(bytes.len(), |e| i + 2 + e + 2);
+                continue;
+            }
+            b';' => {
+                cut(text, start, i + 1, &mut out);
+                start = i + 1;
+            }
+            b'\n' => {
+                let next = text[i + 1..].find('\n').map_or(text.len(), |e| i + 1 + e);
+                if text[i + 1..next].trim().eq_ignore_ascii_case("go") {
+                    cut(text, start, i + 1, &mut out);
+                    start = next;
+                    i = next;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    cut(text, start, text.len(), &mut out);
+    out
 }
 
 /// The statements of a body, as PL/pgSQL's, each from its first word of SQL to its `;`, with where
@@ -241,6 +303,10 @@ fn how_used(parent: Node, reference: Node) -> Option<TableHow> {
         return None;
     }
     let grand = parent.parent().map(|g| g.kind()).unwrap_or_default();
+    // `REFERENCES t` says so wherever it is, in pieces the grammar could not read too.
+    if reference.prev_sibling().map(|b| b.kind()) == Some("keyword_references") {
+        return Some(TableHow::Refers);
+    }
     match parent.kind() {
         "relation" if grand == "update" => Some(TableHow::Write),
         "relation" => Some(TableHow::Read),
@@ -650,6 +716,19 @@ mod tests {
         assert_eq!(defs("CREATE TEMPORARY TABLE IF NOT EXISTS stage (id int) ON COMMIT DROP"), ["stage"]);
         // A name that the code puts in is no table of the code.
         assert!(defs("CREATE VIEW \"{alias}\" AS SELECT * FROM \"{main}\"").is_empty());
+    }
+
+    #[test]
+    fn a_statement_that_is_not_read_hides_no_other() {
+        let source = "CREATE TABLE store (id INT NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1), name VARCHAR(45)) IN space1;\n\
+                      CREATE INDEX idx_store ON store(name);\nGO\nSELECT 'a;b' FROM store -- ; in a comment\n";
+        let module = read(source).unwrap();
+        let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line)).collect();
+        assert_eq!(used, [("store", 2), ("store", 4)]);
+        assert_eq!(module.table_defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["store"]);
+        let module = read("CREATE TABLE film (\n  id int unsigned NOT NULL AUTO_INCREMENT,\n  CONSTRAINT fk FOREIGN KEY (id) REFERENCES `language` (id) ON DELETE RESTRICT\n) ENGINE=InnoDB;\n").unwrap();
+        let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
+        assert_eq!(used, [("language", 3, TableHow::Refers)]);
     }
 
     /// Prints the syntax tree of a file: `SQL_FILE=x.sql`
