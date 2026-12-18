@@ -386,7 +386,9 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
             if defs.iter().any(inside) {
                 continue;
             }
-            let fits = |t: &&Table| schema.is_none() || t.schema.is_none() || t.schema == schema;
+            // A table that only tests define is not one that the code outside tests uses.
+            let test_only = |t: &Table| world.files[n.symbols[t.symbol].file].is_test && !f.is_test;
+            let fits = |t: &&Table| !test_only(t) && (schema.is_none() || t.schema.is_none() || t.schema == schema);
             let fit: Vec<&Table> = defs.iter().filter(fits).collect();
             if fit.is_empty() {
                 continue;
