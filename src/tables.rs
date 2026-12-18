@@ -432,7 +432,11 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         let (from_repo, to_repo) = (repo_of(l.from), world.files[to].repo);
         if from_repo != to_repo && model_files.contains(&to) {
             let step = Step { file: n.symbols[l.from].file, line: l.line, what: "uses the models of that repository" };
-            uses_models.entry((from_repo, to_repo)).or_insert(step);
+            // the earliest place, so the proof is the same on every run whatever order the links come in
+            let kept = uses_models.entry((from_repo, to_repo)).or_insert_with(|| step.clone());
+            if (step.file, step.line) < (kept.file, kept.line) {
+                *kept = step;
+            }
         }
     }
     let used_in = links.iter().filter(|l| models.contains_key(&l.to)).map(|l| (n.symbols[l.from].file, l.to)).collect();
