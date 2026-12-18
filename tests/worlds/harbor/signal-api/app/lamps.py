@@ -13,3 +13,9 @@ def read_lamp(lamp_id: int):
 @shelf.get("/{lamp_id}")  # => ref ::shelf; call app/routing.py::Lamp.get
 def read_shelf(lamp_id: int):
     return {"id": lamp_id}
+
+
+# FastAPI's contract writes `{name:path}`, which takes the rest of the path, as `{name}`.
+@router.get("/{lamp_id}/logs/{name:path}")  # => ref ::router; contract openapi.yaml::GET /lamps/{lampId}/logs/{name}
+def read_log(lamp_id: int, name: str):
+    return {"name": name}

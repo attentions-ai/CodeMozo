@@ -9,6 +9,13 @@ paths:
   /lamps/{lampId}:
     get:
       operationId: readLamp
+  /lamps/{lampId}/logs/{name}:
+    get:
+      operationId: readLog
+  # A path with a part after the name has a route of its own.
+  /lamps/{lampId}/logs/{name}/lines:
+    get:
+      operationId: readLogLines
   # A route of something that is no router
   /shelf/{lampId}:
     get:

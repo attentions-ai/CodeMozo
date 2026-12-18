@@ -333,7 +333,7 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
     for at in operations {
         let op = &at.operation;
         let paths: Vec<Vec<Seg>> = op.full.iter().map(|p| segs(p)).collect();
-        let fits = |r: &&Route| r.takes(Some(&op.method)) && paths.contains(&r.path);
+        let fits = |r: &&Route| r.takes(Some(&op.method)) && paths.iter().any(|p| same_path(p, &r.path));
         let mut serving: Vec<&Route> = Vec::new();
         for app in apps.iter().filter(|a| !a.is_test && a.repo == at.repo) {
             // The first route that fits gets the call.
@@ -368,6 +368,17 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
     }
     apps.extend(stand_ins.into_values());
     links
+}
+
+/// Whether a route has the path that a contract writes. FastAPI's `{name:path}`, which takes the rest
+/// of the path, is `{name}` in the contract that FastAPI makes.
+fn same_path(contract: &[Seg], route: &[Seg]) -> bool {
+    let last = route.len().saturating_sub(1);
+    contract.len() == route.len()
+        && contract.iter().zip(route).enumerate().all(|(i, pair)| match pair {
+            (Seg::Param, Seg::Rest) => i == last,
+            (c, r) => c == r,
+        })
 }
 
 // ---------- matching ----------
