@@ -16,6 +16,7 @@ pub mod yaml;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod spring;
 
 /// What a format is and does
 pub struct Spec {
@@ -62,6 +63,8 @@ formats! {
     Compose => compose::SPEC,
     Dockerfile => dockerfile::SPEC,
     Env => env::SPEC,
+    SpringYaml => spring::YAML,
+    SpringProperties => spring::PROPERTIES,
 }
 
 impl Format {
