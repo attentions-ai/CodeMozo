@@ -5,6 +5,7 @@
 //! `mod` lines and to `languages!` below. `CONTRIBUTING.md` walks through it.
 
 use crate::facts::Module;
+use crate::types::{Ty, Val};
 use anyhow::Result;
 use std::path::Path;
 
@@ -133,6 +134,68 @@ pub struct Spec {
     pub hides: fn(name: &str, outside: bool) -> bool,
     /// For a language read at the shallow depth: its grammar, its query and how it links
     pub shallow: Option<&'static shallow::Spec>,
+
+    // How the code of a language of full depth finds what it uses. The shallow depth uses none
+    // of these.
+    /// How an import names the code it brings in
+    pub modules: Modules,
+    /// Code finds other code by namespace or package, not by file, and writes the types of its
+    /// names, as C#, Java, Go and C++
+    pub spaces: bool,
+    /// A plain name may be a namespace, as `System` in `System.Console`. Go and PowerBuilder name
+    /// a package only by importing it.
+    pub names_spaces: bool,
+    /// A name is looked for in the namespaces around the file first, as in C# and C++
+    pub spaces_around: bool,
+    /// A namespace or package holds variables as well as classes and functions, as in Go
+    pub space_variables: bool,
+    /// Files include headers, as C's `#include`: a header's names count once in a lookup, and a
+    /// function that no included header declares is still the program's own
+    pub includes: bool,
+    /// Code in a class names the class's members without `this`, as in C# and Java
+    pub members_bare: bool,
+    /// Fields are kept apart from methods: `this.size = n` beside `size()`, and `ship.size` is
+    /// the field
+    pub fields_apart: bool,
+    /// Methods are kept apart from variables: `reader(s)` calls a method even where a variable
+    /// `reader` is declared
+    pub methods_apart: bool,
+    /// A method may set a field that its class does not declare, as `self.speed = 1` in Python
+    pub loose_fields: bool,
+    /// A class may be written in parts, as Rust's `impl` blocks and the methods of C++ defined
+    /// outside their class
+    pub classes_in_parts: bool,
+    /// A class may be split over files, as C#'s `partial class` and a Go type over the files of
+    /// its package
+    pub partial_classes: bool,
+    /// Methods can be added to a class from outside it, as C#'s extension methods and Kotlin's
+    /// extension functions
+    pub extensions: bool,
+    /// A function's local names are the ones it declares, not all that it sets
+    pub declares: bool,
+    /// A call by a plain name finds the function that takes as many arguments as it gives
+    pub counted_calls: bool,
+    /// The types and lists are Java's, as `List<Ship>`
+    pub java_types: bool,
+    /// The code runs on the JVM, so the shallow languages of the JVM see its classes
+    pub jvm: bool,
+    /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
+    /// methods that most languages share give
+    pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
+}
+
+/// How an import names the code it brings in
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modules {
+    /// By the path of a file or folder, from the file or from the repository's top, with dots,
+    /// as Python's `from .harbor import ship`
+    Files,
+    /// As TypeScript and JavaScript: a path from the file, or a package
+    Script,
+    /// As Rust: `crate::`, `super::` and the crates that the package asks for
+    Crate,
+    /// As C's `#include`: a header, next to the file or on the include path
+    Include,
 }
 
 impl Spec {
@@ -147,6 +210,24 @@ impl Spec {
         builtin: |_| false,
         hides: |_, _| false,
         shallow: None,
+        modules: Modules::Files,
+        spaces: false,
+        names_spaces: true,
+        spaces_around: false,
+        space_variables: false,
+        includes: false,
+        members_bare: false,
+        fields_apart: false,
+        methods_apart: false,
+        loose_fields: false,
+        classes_in_parts: false,
+        partial_classes: false,
+        extensions: false,
+        declares: false,
+        counted_calls: false,
+        java_types: false,
+        jvm: false,
+        methods: None,
     };
 
     /// A language read at the shallow depth, which follows no import of everything
@@ -161,21 +242,6 @@ impl Lang {
             return None;
         }
         Lang::ALL.iter().copied().find(|l| (l.spec().claims)(name))
-    }
-
-    /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
-    pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin | Lang::Cpp)
-    }
-
-    /// Java, Apex and Kotlin, whose types and lists are Java's
-    pub fn is_jvm(self) -> bool {
-        matches!(self, Lang::Java | Lang::Apex | Lang::Kotlin)
-    }
-
-    /// Java and Apex, which share a reader and most rules
-    pub fn is_java_like(self) -> bool {
-        matches!(self, Lang::Java | Lang::Apex)
     }
 }
 

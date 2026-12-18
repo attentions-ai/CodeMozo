@@ -28,6 +28,12 @@ pub static SPEC: Spec = Spec {
     read: |source, cx| one(if is_view(cx.path) { read_view(source, cx.path) } else { read(source) }),
     // A file's `using` directives count in that file only.
     hides: |_, outside| outside,
+    spaces: true,
+    spaces_around: true,
+    members_bare: true,
+    partial_classes: true,
+    extensions: true,
+    declares: true,
     ..Spec::DEFAULT
 };
 

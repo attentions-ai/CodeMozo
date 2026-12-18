@@ -28,6 +28,15 @@ pub static SPEC: Spec = Spec {
     builtin: |name| BUILTINS.contains(&name),
     // A file's imports count in that file only.
     hides: |_, outside| outside,
+    spaces: true,
+    members_bare: true,
+    fields_apart: true,
+    extensions: true,
+    declares: true,
+    counted_calls: true,
+    java_types: true,
+    jvm: true,
+    methods: Some(|container, name| method(container, name).or_else(|| crate::lang::java::method(container, name))),
     ..Spec::DEFAULT
 };
 

@@ -13,6 +13,7 @@ pub static SPEC: Spec = Spec {
     builtin: |name| BUILTINS.contains(name),
     // `from a import *` passes on no name that starts with `_`.
     hides: |name, _| name.starts_with('_'),
+    loose_fields: true,
     ..Spec::DEFAULT
 };
 

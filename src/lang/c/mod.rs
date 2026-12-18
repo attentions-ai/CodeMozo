@@ -36,13 +36,16 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
-use super::{Spec, ends, one};
+use super::{Modules, Spec, ends, one};
 
 pub static SPEC: Spec = Spec {
     name: "C",
     claims: |name| ends(name, &[".c", ".h"]),
     read: |source, cx| one(read(source, cx.macros)),
     builtin: |name| BUILTINS.contains(&name) || name.starts_with("__builtin_"),
+    modules: Modules::Include,
+    includes: true,
+    declares: true,
     ..Spec::DEFAULT
 };
 
@@ -52,6 +55,14 @@ pub static CPP: Spec = Spec {
     claims: is_cpp,
     read: |source, cx| one(read_cpp(source, cx.macros)),
     builtin: |name| BUILTINS.contains(&name) || CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
+    modules: Modules::Include,
+    includes: true,
+    spaces: true,
+    spaces_around: true,
+    members_bare: true,
+    space_variables: true,
+    classes_in_parts: true,
+    declares: true,
     ..Spec::DEFAULT
 };
 

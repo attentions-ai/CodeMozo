@@ -29,6 +29,14 @@ pub static SPEC: Spec = Spec {
     read: |source, _| one(read(source)),
     // A file's imports count in that file only.
     hides: |_, outside| outside,
+    spaces: true,
+    members_bare: true,
+    fields_apart: true,
+    methods_apart: true,
+    declares: true,
+    java_types: true,
+    jvm: true,
+    methods: Some(method),
     ..Spec::DEFAULT
 };
 
@@ -40,6 +48,12 @@ pub static APEX: Spec = Spec {
     skip: |_, file| !is_apex(file),
     read: |source, cx| one(read_apex(source, cx.apex)),
     hides: |_, outside| outside,
+    spaces: true,
+    members_bare: true,
+    methods_apart: true,
+    declares: true,
+    java_types: true,
+    methods: Some(method),
     ..Spec::DEFAULT
 };
 

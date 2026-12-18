@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser};
-use super::{Spec, ends, large, one};
+use super::{Modules, Spec, ends, large, one};
 
 pub static SPEC: Spec = Spec {
     name: "TypeScript and JavaScript",
@@ -24,6 +24,8 @@ pub static SPEC: Spec = Spec {
     builtin: |name| BUILTINS.contains(name),
     // `export * from` passes on every name, but never `default`.
     hides: |name, _| name == "default",
+    modules: Modules::Script,
+    loose_fields: true,
     ..Spec::DEFAULT
 };
 

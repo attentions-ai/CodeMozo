@@ -757,7 +757,7 @@ impl<'a> Linker<'a> {
             }
             ExprKind::Attr(base, name) => {
                 // Java and Kotlin keep fields apart from methods: `this.size = n` beside `size()`
-                let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin | Lang::Rust);
+                let apart = self.n.world.files[env.file].lang.spec().fields_apart;
                 // C++: `PowerDrum() : Drum(1)` makes the part of the object that its parent class
                 // is, as a class's own name is in its scope. It sets no field.
                 let this = matches!(&base.kind, ExprKind::Name(n) if n == "this") && self.n.world.files[env.file].lang == Lang::Cpp;
@@ -924,7 +924,7 @@ impl<'a> Linker<'a> {
     /// Whether the compiler holds the code to its types, as in C# and Java: then a type that the
     /// code writes is sure.
     fn checked(&self, file: FileId) -> bool {
-        self.n.world.files[file].lang.has_spaces()
+        self.n.world.files[file].lang.spec().spaces
     }
 
     fn bind_definition(&mut self, env: &mut Env<'a>, name: &str, id: SymId) {
@@ -967,7 +967,7 @@ impl<'a> Linker<'a> {
         // C# and Java: a method that takes other parameters is an overload, and overrides nothing.
         let count = f.params.iter().filter(|p| p.name != "this").count();
         let same = |m: SymId| {
-            !self.n.world.files[env.file].lang.has_spaces()
+            !self.n.world.files[env.file].lang.spec().spaces
                 || self.n.symbols[m].defs.iter().any(|d| !matches!(d, Def::Function(g) if !takes(g, count)))
         };
         if let Some(above) = above
@@ -1165,7 +1165,7 @@ impl<'a> Linker<'a> {
             let Def::Class(c) = def else { continue };
             let mut env = self.env(n.symbols[part].file, part);
             // C# and Java: the parent of a class inside another may be a class of the one around.
-            if n.world.files[n.symbols[part].file].lang.has_spaces() {
+            if n.world.files[n.symbols[part].file].lang.spec().spaces {
                 env.class = n.symbols[part].parent.filter(|p| n.symbols[*p].kind == Kind::Class);
             }
             // Ruby: a parent is a constant of the classes around, as the code of the class sees it.
@@ -1541,14 +1541,14 @@ impl<'a> Linker<'a> {
             None => true,
             Some(_) => {
                 let lang = self.n.world.files[env.file].lang;
-                role != Role::Callee && (lang.is_jvm() || lang == Lang::Rust) && self.field(class, name).is_some()
+                role != Role::Callee && (lang.spec().java_types || lang.spec().fields_apart) && self.field(class, name).is_some()
             }
         }
     }
 
     /// Whether a function's names are the ones it declares, and not all that it sets
     fn declares(&self, file: FileId) -> bool {
-        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin | Lang::Rust | Lang::C | Lang::Cpp)
+        self.n.world.files[file].lang.spec().declares
     }
 
     /// The field of the class or of a parent with this name
@@ -1701,7 +1701,7 @@ impl<'a> Linker<'a> {
         }
         let first_is_property = defs.first().is_some_and(|f| is_property(f));
         // Overloads of typed code: one that writes what it gives back says the most.
-        let typed = n.world.files[symbol.file].lang.has_spaces();
+        let typed = n.world.files[symbol.file].lang.spec().spaces;
         let f = match first_is_property {
             true => defs.first().copied(),
             false if typed => defs.iter().rev().find(|f| f.returns.is_some()).or(defs.last()).copied(),
@@ -2096,16 +2096,16 @@ impl<'a> Linker<'a> {
 
     /// Records the uses in a type hint
     fn type_use(&mut self, hint: &'a Expr, env: &mut Env<'a>) {
-        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang.has_spaces());
+        let typing = std::mem::replace(&mut env.typing, self.n.world.files[env.file].lang.spec().spaces);
         self.expr(hint, Role::Use, env);
         env.typing = typing;
     }
 
     fn name(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
-        let sharp = self.n.world.files[env.file].lang.has_spaces();
+        let sharp = self.n.world.files[env.file].lang.spec().spaces;
         // Java keeps the names of methods apart from those of variables: `reader(s)` calls a
         // method even where a variable `reader` is declared.
-        let java = self.n.world.files[env.file].lang.is_java_like();
+        let java = self.n.world.files[env.file].lang.spec().methods_apart;
         let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
@@ -2172,9 +2172,8 @@ impl<'a> Linker<'a> {
                 around = self.n.symbols[c].parent;
             }
         }
-        if sharp
+        if lang.spec().members_bare
             && (!env.typing || lang == Lang::PowerBuilder)
-            && !matches!(lang, Lang::Php | Lang::Go)
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
@@ -2199,7 +2198,7 @@ impl<'a> Linker<'a> {
         }
         let mut found = self.lookup(env, name, line);
         // Java and Kotlin: a type is never a function, as `fun String(...)`.
-        if env.typing && lang.is_jvm() {
+        if env.typing && lang.spec().java_types {
             let symbols = &self.n.symbols;
             let is_function = |f: &Found| matches!(f.target, Target::Symbol(s) if matches!(symbols[s].kind, Kind::Function | Kind::Method));
             let functions = found.iter().any(is_function);
@@ -2215,7 +2214,7 @@ impl<'a> Linker<'a> {
             found = self.ruby_top(env, name);
         }
         // C: a function that no header the file includes declares is still the program's one.
-        if found.is_empty() && matches!(lang, Lang::C | Lang::Cpp) && !self.n.is_builtin(env.file, name) {
+        if found.is_empty() && lang.spec().includes && !self.n.is_builtin(env.file, name) {
             found = self.n.c_global(env.file, name);
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
@@ -2718,7 +2717,7 @@ impl<'a> Linker<'a> {
         }
         let mut out = Vec::new();
         let lang = self.n.world.files[env.file].lang;
-        let sharp = matches!(lang, Lang::CSharp | Lang::Kotlin);
+        let sharp = lang.spec().extensions;
         for alt in base {
             // Kotlin: `Ship::class.java` is a Java `Class`, and `Class.kotlin` a `KClass`.
             if lang == Lang::Kotlin
@@ -2845,7 +2844,7 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) => {
                     let class = *class;
                     // Java and Kotlin: `ship.name` is the field, also when a method `name()` exists.
-                    let member = match role != Role::Callee && matches!(lang, Lang::Java | Lang::Kotlin | Lang::Rust) && self.field(class, name).is_some() {
+                    let member = match role != Role::Callee && lang.spec().fields_apart && self.field(class, name).is_some() {
                         true => None,
                         false => self.find_member(class, name),
                     };
@@ -2881,7 +2880,7 @@ impl<'a> Linker<'a> {
                         Some(m) => self.use_member(m, *object, &alt, role, line, env),
                         // C# and Java: a parent with no constructor in the code has one that the
                         // compiler wrote, and calling it is a use of the class.
-                        None if name == "constructor" && self.n.world.files[env.file].lang.has_spaces() => {
+                        None if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
                             let parent = order.classes.iter().skip_while(|c| *c != class).nth(1).copied();
                             match parent {
                                 Some(p) => one(Ty::Class(p)),
@@ -2998,7 +2997,7 @@ impl<'a> Linker<'a> {
         // `toString` of `Object`.
         let mut out = Vec::new();
         let mut members: Vec<SymId> = Vec::new();
-        let typed = self.n.world.files[env.file].lang.has_spaces();
+        let typed = self.n.world.files[env.file].lang.spec().spaces;
         for child in self.children.get(&class).cloned().unwrap_or_default().into_iter().filter(|_| !typed) {
             match self.find_member(child, name) {
                 Some(m) if members.contains(&m) => {}
@@ -3032,9 +3031,8 @@ impl<'a> Linker<'a> {
         {
             return one(Ty::Super(class, env.object.unwrap_or(class)));
         }
-        let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
         let plain = matches!(function.kind, ExprKind::Name(_));
-        let counted = pb || self.n.world.files[env.file].lang == Lang::Kotlin;
+        let counted = self.n.world.files[env.file].lang.spec().counted_calls;
         let calling = std::mem::replace(&mut env.calling, (counted && plain).then_some(args.len()));
         let callee = self.expr(function, Role::Callee, env);
         env.calling = calling;
@@ -3043,7 +3041,7 @@ impl<'a> Linker<'a> {
             (ExprKind::Name(_), Lang::Kotlin) => self.by_receiver(callee, env),
             _ => callee,
         };
-        let sharp = self.n.world.files[env.file].lang.has_spaces();
+        let sharp = self.n.world.files[env.file].lang.spec().spaces;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -3101,7 +3099,7 @@ impl<'a> Linker<'a> {
             let likely = alt.likely || known > 1;
             let got = match &alt.ty {
                 Ty::Function(f, object) => {
-                    let typed = self.n.world.files[env.file].lang.has_spaces();
+                    let typed = self.n.world.files[env.file].lang.spec().spaces;
                     // C# and Java: no overload of the class takes that many arguments, so the
                     // method is one of a parent's, maybe from outside the code.
                     let f = &match typed {
@@ -3163,20 +3161,14 @@ impl<'a> Linker<'a> {
                         self.router_call(*site, name, e.line, args, &given, env);
                         one(Ty::Result(format!("fastapi.{name}")))
                     }
-                    container if self.n.world.files[env.file].lang.is_java_like() => {
-                        crate::lang::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
-                    }
                     // Rust: `.map(|m| m.start())` gives what the closure gives back.
                     container if rust && crate::lang::rust::maps(name) && let Some(back) = closure_gives(&given) => match container {
                         Ty::Each(_) if !matches!(name.as_ref(), "map_or" | "map_or_else" | "unwrap_or_else" | "or_else") => each(back),
                         _ => back,
                     },
-                    container if self.n.world.files[env.file].lang == Lang::Rust => {
-                        crate::lang::rust::method(container, name).unwrap_or_else(|| method(container, name, &given))
+                    container if let Some(own) = self.n.world.files[env.file].lang.spec().methods => {
+                        own(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
-                    container if self.n.world.files[env.file].lang == Lang::Kotlin => crate::lang::kotlin::method(container, name)
-                        .or_else(|| crate::lang::java::method(container, name))
-                        .unwrap_or_else(|| method(container, name, &given)),
                     _ => method(container, name, &given),
                 },
                 Ty::Outside(name) => match self.made_for_web(name, e.line, args, &given, env) {
@@ -3358,7 +3350,7 @@ impl<'a> Linker<'a> {
                 self.ruby_const(env, name)
             }
             ExprKind::Name(name) => {
-                let sharp = self.n.world.files[env.file].lang.has_spaces();
+                let sharp = self.n.world.files[env.file].lang.spec().spaces;
                 let symbols = &self.n.symbols;
                 for layer in env.layers.iter().rev() {
                     match layer.slots.get(name) {
@@ -3430,7 +3422,7 @@ impl<'a> Linker<'a> {
     fn hint(&mut self, e: &'a Expr, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
-        let java = self.n.world.files[env.file].lang.is_jvm();
+        let java = self.n.world.files[env.file].lang.spec().java_types;
         let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
             // Rust: what the caller gives, which a call works out
@@ -3510,7 +3502,7 @@ impl<'a> Linker<'a> {
         let sharp = self.n.world.files[env.file].lang == Lang::CSharp;
         let go = self.n.world.files[env.file].lang == Lang::Go;
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
-        let java = self.n.world.files[env.file].lang.is_jvm();
+        let java = self.n.world.files[env.file].lang.spec().java_types;
         let php = self.n.world.files[env.file].lang == Lang::Php;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut out = Vec::new();

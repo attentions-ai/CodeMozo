@@ -24,7 +24,7 @@ use crate::facts::*;
 use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use tree_sitter::{Node, Parser};
-use super::{Spec};
+use super::{Modules, Spec};
 
 pub static SPEC: Spec = Spec {
     name: "Rust",
@@ -34,6 +34,11 @@ pub static SPEC: Spec = Spec {
     read: |source, _| read_all(source),
     finds_sql: false,
     builtin: |name| BUILTINS.contains(&name),
+    modules: Modules::Crate,
+    fields_apart: true,
+    classes_in_parts: true,
+    declares: true,
+    methods: Some(method),
     ..Spec::DEFAULT
 };
 

@@ -29,6 +29,8 @@ pub static SPEC: Spec = Spec {
     read: |source, _| one(read(source)),
     // A file's `use` statements count in that file only.
     hides: |_, outside| outside,
+    spaces: true,
+    loose_fields: true,
     ..Spec::DEFAULT
 };
 

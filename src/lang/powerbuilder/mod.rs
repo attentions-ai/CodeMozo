@@ -22,6 +22,11 @@ pub static SPEC: Spec = Spec {
     skip: |_, _| true,
     builtin: |name| GLOBALS.contains(&name.to_lowercase().as_str()),
     hides: |_, outside| outside,
+    spaces: true,
+    names_spaces: false,
+    members_bare: true,
+    space_variables: true,
+    counted_calls: true,
     ..Spec::DEFAULT
 };
 

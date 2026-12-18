@@ -31,6 +31,11 @@ pub static SPEC: Spec = Spec {
     builtin: |name| BUILTINS.contains(&name),
     // A file's imports count in that file only.
     hides: |_, outside| outside,
+    spaces: true,
+    names_spaces: false,
+    space_variables: true,
+    partial_classes: true,
+    declares: true,
     ..Spec::DEFAULT
 };
 

@@ -1,6 +1,7 @@
 //! Says what a name means: which file an import points to, and where a name is really defined.
 
 use crate::facts::*;
+use crate::lang::Modules;
 use crate::world::{FileId, Lang, RepoId, World, clean, join, script_at};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -409,7 +410,7 @@ impl<'a> Names<'a> {
 
     /// C: the files by name, before any `#include` is followed
     fn c_file_names(&mut self) {
-        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
+        let c_like = |f: &crate::world::File| f.lang.spec().includes;
         for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| c_like(f)) {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
             self.c_files.entry(name).or_default().push(id);
@@ -420,7 +421,7 @@ impl<'a> Names<'a> {
     /// each declaration declares: the only one of the repository, or the only one in the folder of
     /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
     fn c_functions(&mut self) {
-        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
+        let c_like = |f: &crate::world::File| f.lang.spec().includes;
         let mut declared = Vec::new();
         let mut homes = Vec::new();
         for (id, s) in self.symbols.iter().enumerate() {
@@ -689,7 +690,7 @@ impl<'a> Names<'a> {
         let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::new();
         for (id, s) in self.symbols.iter().enumerate() {
             let lang = world.files[s.file].lang;
-            if s.kind != Kind::Class || !matches!(lang, Lang::Rust | Lang::Cpp) || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
+            if s.kind != Kind::Class || !lang.spec().classes_in_parts || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
                 continue;
             }
             // `impl Knot for crate::Hull` is for the type at that path.
@@ -909,7 +910,7 @@ impl<'a> Names<'a> {
     fn namespaces(&mut self) {
         let world = self.world;
         let sharp = |f: &&crate::world::File| f.lang == Lang::CSharp;
-        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang.has_spaces()) {
+        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang.spec().spaces) {
             // The deepest folder with a `.csproj` above the file
             let projects = &world.repos[file.repo].build_projects;
             let inside = |p: &(usize, &crate::world::Project)| p.1.dir.is_empty() || file.path.starts_with(&format!("{}/", p.1.dir));
@@ -964,7 +965,7 @@ impl<'a> Names<'a> {
         let partial = |d: &Def| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "partial")));
         for (id, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Class) {
             let file = &world.files[s.file];
-            if !matches!(file.lang, Lang::CSharp | Lang::Go) || !s.defs.iter().any(partial) {
+            if !file.lang.spec().partial_classes || !s.defs.iter().any(partial) {
                 continue;
             }
             // Go: the parts of a type are the files of its package that declare its methods.
@@ -1027,7 +1028,7 @@ impl<'a> Names<'a> {
             let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
             // PHP: a namespace also holds functions, and a Go package or PowerBuilder its variables too.
-            let go = matches!(self.world.files[f].lang, Lang::Go | Lang::PowerBuilder | Lang::Cpp);
+            let go = self.world.files[f].lang.spec().space_variables;
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
                     Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
@@ -1118,10 +1119,13 @@ impl<'a> Names<'a> {
         let module = &self.world.files[file].module;
         // A Java name is never inside the package of the file, Apex has no packages, PHP's reader
         // writes names in full, and Go names a package only by importing it.
-        let mut around: Vec<&str> = match self.world.files[file].lang {
-            Lang::Java | Lang::Php | Lang::Apex | Lang::Kotlin => Vec::new(),
-            Lang::Go | Lang::PowerBuilder => return None,
-            _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
+        let spec = self.world.files[file].lang.spec();
+        if !spec.names_spaces {
+            return None;
+        }
+        let mut around: Vec<&str> = match spec.spaces_around {
+            true => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
+            false => Vec::new(),
         };
         around.push("");
         for space in around {
@@ -1188,14 +1192,14 @@ impl<'a> Names<'a> {
                     // Rust: the methods of a trait, which a type that has the trait has too
                     let of_trait = self.world.files[file].lang == Lang::Rust
                         && self.symbols[inside].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "trait"))));
-                    if matches!(self.world.files[file].lang, Lang::CSharp | Lang::Kotlin) && f.decorators.iter().any(extension) || of_trait {
+                    if self.world.files[file].lang.spec().extensions && f.decorators.iter().any(extension) || of_trait {
                         let known = self.extensions.entry(f.name.clone()).or_default();
                         if !known.contains(&id) {
                             known.push(id);
                         }
                     }
                     // Python, JavaScript and PHP may set a field that the class does not declare.
-                    let loose = matches!(self.world.files[file].lang, Lang::Python | Lang::TypeScript | Lang::Php);
+                    let loose = self.world.files[file].lang.spec().loose_fields;
                     if kind == Kind::Method
                         && loose
                         && let Some(this) = object_param(f)
@@ -1723,7 +1727,7 @@ impl<'a> Names<'a> {
         {
             out = roots;
         }
-        if out.is_empty() && lang.has_spaces() && !outside {
+        if out.is_empty() && lang.spec().spaces && !outside {
             out = self.space_member(file, "", name);
             if out.is_empty()
                 && let Some(space) = self.space_named(file, name)
@@ -1740,7 +1744,7 @@ impl<'a> Names<'a> {
         }
         // C: a header that this lookup has read once, through one `#include`, gives nothing more
         // through another.
-        if !matches!(lang, Lang::C | Lang::Cpp) {
+        if !lang.spec().includes {
             seen.pop();
         }
         // `try: from a import f` and `except: from b import f`: it can be either.
@@ -1858,17 +1862,14 @@ impl<'a> Names<'a> {
     /// The module that `dotted` means in this file. `up` is the number of leading dots.
     pub fn module(&self, file: FileId, up: usize, dotted: &str) -> Where {
         let from = &self.world.files[file];
-        if from.lang == Lang::TypeScript {
-            return self.script_module(file, dotted);
-        }
-        if from.lang == Lang::Rust {
-            return self.rust_module(file, dotted);
-        }
-        if from.lang == Lang::C || from.lang == Lang::Cpp && up != crate::lang::c::SPACE && up != crate::lang::c::OWN {
-            return self.c_include(file, dotted);
-        }
-        if from.lang.has_spaces() {
-            return self.space_module(file, dotted);
+        let spec = from.lang.spec();
+        match spec.modules {
+            Modules::Script => return self.script_module(file, dotted),
+            Modules::Crate => return self.rust_module(file, dotted),
+            // C++ names its namespaces as imports too.
+            Modules::Include if !spec.spaces || up != crate::lang::c::SPACE && up != crate::lang::c::OWN => return self.c_include(file, dotted),
+            _ if spec.spaces => return self.space_module(file, dotted),
+            _ => {}
         }
         if up > 0 {
             let mut dir: Vec<&str> = from.dir().split('/').filter(|d| !d.is_empty()).collect();

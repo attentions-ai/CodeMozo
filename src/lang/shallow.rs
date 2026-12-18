@@ -438,7 +438,7 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     }
     // The classes of the JVM languages by name, and the members of those of Java and Kotlin, for
     // the shallow languages that run on the JVM
-    let jvm = |f: FileId| matches!(world.files[f].lang, Lang::Java | Lang::Kotlin) || spec_of(f).is_some_and(|(_, s)| s.jvm);
+    let jvm = |f: FileId| world.files[f].lang.spec().jvm || spec_of(f).is_some_and(|(_, s)| s.jvm);
     let mut jvm_classes: HashMap<&str, Vec<SymId>> = HashMap::new();
     let mut jvm_members: HashMap<(SymId, &str), Vec<SymId>> = HashMap::new();
     if shallow.iter().any(|&f| spec_of(f).is_some_and(|(_, s)| s.jvm)) {
