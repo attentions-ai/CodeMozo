@@ -188,6 +188,10 @@ pub struct Spec {
     /// Dart's `ships.where((s) => ...)` gives `s`. A language with this gives types to the
     /// parameters of the functions that its calls pass, as C# and Java do.
     pub passes_items: Option<fn(container: &Ty, name: &str) -> Option<Vec<Val>>>,
+    /// A compiler checks that each method a call names is one of the class or of its parents, as
+    /// in Dart. So a method that they lack is never one of a class that they are mixed into. The
+    /// languages with `spaces` are checked this way too.
+    pub typed: bool,
 }
 
 /// How an import names the code it brings in
@@ -238,6 +242,7 @@ impl Spec {
         jvm: false,
         methods: None,
         passes_items: None,
+        typed: false,
     };
 
     /// A language read at the shallow depth, which follows no import of everything

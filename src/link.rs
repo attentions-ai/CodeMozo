@@ -2999,12 +2999,13 @@ impl<'a> Linker<'a> {
             }
             return Vec::new();
         }
-        // A class made to be mixed into others uses what those others have. Not in C# and Java,
-        // where the compiler takes the method of the class itself or of its parents, as
+        // A class made to be mixed into others uses what those others have. Not in C#, Java or
+        // Dart, where the compiler takes the method of the class itself or of its parents, as
         // `toString` of `Object`.
         let mut out = Vec::new();
         let mut members: Vec<SymId> = Vec::new();
-        let typed = self.n.world.files[env.file].lang.spec().spaces;
+        let spec = self.n.world.files[env.file].lang.spec();
+        let typed = spec.spaces || spec.typed;
         for child in self.children.get(&class).cloned().unwrap_or_default().into_iter().filter(|_| !typed) {
             match self.find_member(child, name) {
                 Some(m) if members.contains(&m) => {}
