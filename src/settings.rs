@@ -3,14 +3,18 @@
 //! A setting is found by its name, but never by its name alone, because two programs can each read
 //! a `PORT`. The place must set it for the code that reads it:
 //!
-//! - a `.env` file in the same repository, in the folder of the code or a folder above it;
-//! - a service of Docker Compose, in any repository, that is built from the folder of the code or
-//!   a folder above it: what it gives in `environment`, and what its `env_file` files give.
+//! - a setting of no service, as a line of a `.env` file, counts for the code in the file's folder
+//!   and the folders below it, in the same repository;
+//! - a setting of a service, as one of Docker Compose, counts for the code that the service is
+//!   built from, in any repository, and so do the settings of the files the service reads.
+//!
+//! These rules depend on what a file says, never on its format, so a new format needs none of
+//! its own.
 //!
 //! The map keeps the name and the line of each setting, never its value, which may be a password.
 
 use crate::facts::Line;
-use crate::format::{Format, Setting};
+use crate::format::Setting;
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{FileId, RepoId};
@@ -81,9 +85,8 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         }
         setting_of.push(settings);
     }
-    // The env files of each repository, by their path there, as Compose's `env_file` names them
-    let env_at: HashMap<(RepoId, &str), usize> =
-        configs.iter().enumerate().filter(|(_, c)| c.format == Format::Env).map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
+    // The files of each repository, by their path there, as Compose's `env_file` names them
+    let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
     let mut given: HashMap<(RepoId, String), Vec<(Option<(RepoId, String)>, Given)>> = HashMap::new();
     let mut give = |repo: RepoId, under: Option<(RepoId, String)>, s: &Setting, symbol: SymId, why: Vec<Step>| {
@@ -92,31 +95,28 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
         let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
-        match config.format {
-            Format::Env => {
-                for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
-                    let folder = (config.repo, folder_of(&config.path).to_string());
-                    give(config.repo, Some(folder), s, symbol, vec![set(s)]);
+        // A setting of no service counts for the code in the file's folder and below it.
+        for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
+            let folder = (config.repo, folder_of(&config.path).to_string());
+            give(config.repo, Some(folder), s, symbol, vec![set(s)]);
+        }
+        // A setting of a service counts for the code that the service is built from, and so do
+        // the settings of the files that the service reads.
+        for service in &config.config.services {
+            let Some(build) = service.build.as_ref() else { continue };
+            let Some(home) = build.found.clone() else { continue };
+            let built = Step { file, line: build.line, what: "the service is built from this code" };
+            for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
+                if s.service.as_deref() == Some(service.name.as_str()) {
+                    give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()]);
                 }
             }
-            Format::Compose => {
-                for service in &config.config.services {
-                    let Some(build) = service.build.as_ref() else { continue };
-                    let Some(home) = build.found.clone() else { continue };
-                    let built = Step { file, line: build.line, what: "the service is built from this code" };
-                    for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
-                        if s.service.as_deref() == Some(service.name.as_str()) {
-                            give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()]);
-                        }
-                    }
-                    for env_file in &service.env_files {
-                        let Some(&other) = env_file.found.as_ref().and_then(|(r, p)| env_at.get(&(*r, p.as_str()))) else { continue };
-                        let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
-                        for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]) {
-                            let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                            give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()]);
-                        }
-                    }
+            for env_file in &service.env_files {
+                let Some(&other) = env_file.found.as_ref().and_then(|(r, p)| file_at.get(&(*r, p.as_str()))) else { continue };
+                let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
+                for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
+                    let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
+                    give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()]);
                 }
             }
         }
