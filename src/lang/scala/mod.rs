@@ -45,6 +45,20 @@ pub static SPEC: Spec = Spec {
     java_types: true,
     jvm: true,
     methods: Some(|container, name| method(container, name).or_else(|| crate::lang::java::method(container, name))),
+    // The settings of the environment, as `sys.env("PORT")`. `sys.props` holds the properties of the
+    // Java machine instead.
+    settings: &[
+        "sys.env",
+        "sys.env.get",
+        "sys.env.getOrElse",
+        "sys.env.contains",
+        "scala.sys.env",
+        "scala.sys.env.get",
+        "scala.sys.env.getOrElse",
+        "scala.sys.env.contains",
+        "System.getenv",
+        "java.lang.System.getenv",
+    ],
     ..Spec::DEFAULT
 };
 

@@ -45,6 +45,10 @@ pub static SPEC: Spec = Spec {
     passes_items: Some(passes_items),
     // A method that a class and its parents lack is never one of its children.
     typed: true,
+    // The settings of the environment, as `Platform.environment['PORT']`. `String.fromEnvironment` is
+    // not one: it gives a value fixed when the code is compiled.
+    settings: &["Platform.environment.containsKey"],
+    setting_maps: &["Platform.environment"],
     ..Spec::DEFAULT
 };
 
