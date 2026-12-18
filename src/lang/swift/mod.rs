@@ -1223,15 +1223,27 @@ impl<'s> Reader<'s> {
 
     /// `f(x)`, `a.b(x) { ... }`, and `a[i]`, which the grammar reads as a call too
     fn call(&self, node: Node, expected: Option<&Expr>) -> Expr {
-        let parts = children(node);
-        let Some(callee_node) = parts.first() else { return self.plain(node) };
         let mut args = Vec::new();
         let mut index = false;
-        for suffix in parts.iter().skip(1).filter(|n| n.kind() == "call_suffix") {
-            for c in children(*suffix) {
+        let Some(callee_node) = self.call_parts(node, &mut args, &mut index) else { return self.plain(node) };
+        self.apply(callee_node, args, index, expected)
+    }
+
+    /// What a call calls, and its arguments. The grammar reads `f(x) { ... }` as a call of what
+    /// `f(x)` gives, with the closure; the closure is the last argument of `f`.
+    fn call_parts<'t>(&self, node: Node<'t>, args: &mut Vec<Arg>, index: &mut bool) -> Option<Node<'t>> {
+        let parts = children(node);
+        let first = *parts.first()?;
+        let suffixes: Vec<Node> = parts.iter().skip(1).filter(|n| n.kind() == "call_suffix").copied().collect();
+        let lists = |n: Node<'t>| children(n).into_iter().filter(|s| s.kind() == "call_suffix").flat_map(children).filter(|c| c.kind() == "value_arguments").collect::<Vec<_>>();
+        let only_closures = suffixes.iter().all(|s| children(*s).iter().all(|c| c.kind() != "value_arguments"));
+        let subscript = |n: Node<'t>| lists(n).iter().any(|c| self.source[c.byte_range()].starts_with('['));
+        let callee = if first.kind() == "call_expression" && only_closures && !subscript(first) { self.call_parts(first, args, index)? } else { first };
+        for suffix in suffixes {
+            for c in children(suffix) {
                 match c.kind() {
                     "value_arguments" => {
-                        index |= self.source[c.byte_range()].starts_with('[');
+                        *index |= self.source[c.byte_range()].starts_with('[');
                         args.extend(self.args(c));
                     }
                     "lambda_literal" => args.push(Arg { name: None, spread: false, value: self.expr(c) }),
@@ -1239,7 +1251,7 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        self.apply(*callee_node, args, index, expected)
+        Some(callee)
     }
 
     /// A call of what `node` gives. The grammar reads `a + b(x)` and `!a.b(x)` as calls of `a + b`
@@ -1819,6 +1831,21 @@ mod tests {
     fn a_declaration_it_does_not_know_is_left_out() {
         let m = read("init() {}\nmacro tied() = #externalMacro(module: \"M\", type: \"T\")\nfunc f() { deinit {} }\n", "M").unwrap();
         assert!(m.body.iter().any(|s| matches!(s, Stmt::Function(f) if f.name == "f")));
+    }
+
+    #[test]
+    fn a_closure_after_the_parentheses_is_the_last_argument_of_the_call() {
+        let m = read("lend(named: \"punt\") { s in s.row() }\nlend { s in s.row() }\n", "M").unwrap();
+        let calls: Vec<(String, usize)> = m
+            .body
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Expr(Expr { kind: ExprKind::Call(f, args), .. }) => Some((format!("{:?}", f.kind), args.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls[0], (format!("{:?}", ExprKind::Name("lend".into())), 2));
+        assert_eq!(calls[1], (format!("{:?}", ExprKind::Name("lend".into())), 1));
     }
 
     /// `SWIFT_FILE=x.swift cargo test print_tree -- --ignored --nocapture` shows the syntax tree.

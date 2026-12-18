@@ -11,3 +11,4 @@ if main.rising(), let found = main.boat(named: "skiff") {  // => call jetty-kit:
 }
 let built = Harbor.build(posts: 3)  // => call jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.build
 print(built.posts.count, harbor.check(Ferry()))  // => call Sources/JettyApp/Ferry.swift::Ferry; call Sources/JettyApp/Harbor.swift::Harbor.check; field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.posts; ref ::built; ref ::harbor
+let heavy = withBoat(named: "punt") { punt in punt.heavier(than: 2) }  // => call jetty-kit:Sources/JettyKit/Launch.swift::withBoat; call jetty-kit:Sources/JettyKit/Boat.swift::Boat.heavier
