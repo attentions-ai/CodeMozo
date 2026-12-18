@@ -170,11 +170,45 @@ pub struct Names<'a> {
     ruby_top: HashMap<String, Vec<SymId>>,
     /// Ruby: the part of each class that code of a repository sees, or code of any, by its name
     ruby_seen: HashMap<(String, Option<RepoId>), SymId>,
+    /// C: the files of each name, as `zlib.h`, for `#include`
+    c_files: HashMap<String, Vec<FileId>>,
+    /// C: the functions that each name defines, with their code
+    c_defined: HashMap<String, Vec<SymId>>,
+    /// C: the function that defines what each declaration declares
+    c_homes: HashMap<SymId, SymId>,
+    /// C: the repositories whose headers each file includes, itself or through other headers
+    c_reach: RefCell<HashMap<FileId, Rc<HashSet<RepoId>>>>,
     /// Rust: how deep the search for a path goes, which a module that passes on its own names
     /// with `use` could make endless
     rust_depth: std::cell::Cell<usize>,
     /// Rust: the paths being worked out, so that a path that goes round stops at once
     rust_busy: RefCell<HashSet<(FileId, String)>>,
+}
+
+/// C: how a function is marked: `declaration`, `macro`, or none for one with code, which a file
+/// may also declare
+fn c_mark<'s>(s: &Symbol<'s>) -> Option<&'static str> {
+    let marks: Vec<Option<&'static str>> = s
+        .defs
+        .iter()
+        .filter_map(|d| match d {
+            Def::Function(f) => Some(
+                [crate::c::DECLARATION, crate::c::MACRO]
+                    .into_iter()
+                    .find(|m| f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == m))),
+            ),
+            _ => None,
+        })
+        .collect();
+    match marks.contains(&None) {
+        true => None,
+        false => marks.into_iter().flatten().next(),
+    }
+}
+
+/// C: a function that only its own file sees
+fn c_is_static(s: &Symbol) -> bool {
+    s.defs.iter().any(|d| matches!(d, Def::Function(f) if f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == crate::c::STATIC))))
 }
 
 pub fn address<T>(item: &T) -> usize {
@@ -210,6 +244,10 @@ impl<'a> Names<'a> {
             ruby_homes: HashMap::new(),
             ruby_top: HashMap::new(),
             ruby_seen: HashMap::new(),
+            c_files: HashMap::new(),
+            c_defined: HashMap::new(),
+            c_homes: HashMap::new(),
+            c_reach: RefCell::default(),
             rust_depth: std::cell::Cell::new(0),
             rust_busy: RefCell::new(HashSet::new()),
         };
@@ -256,6 +294,7 @@ impl<'a> Names<'a> {
         names.namespaces();
         names.rust_modules();
         names.ruby_classes();
+        names.c_functions();
         names
     }
 
@@ -344,6 +383,142 @@ impl<'a> Names<'a> {
     /// Ruby: the classes, modules and constants of this name at the top
     pub fn ruby_top(&self, name: &str) -> &[SymId] {
         self.ruby_top.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// C: the files by name, the functions with code by name, and the function that defines what
+    /// each declaration declares: the only one of the repository, or the only one in the folder of
+    /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
+    fn c_functions(&mut self) {
+        for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::C) {
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
+            self.c_files.entry(name).or_default().push(id);
+        }
+        let mut declared = Vec::new();
+        for (id, s) in self.symbols.iter().enumerate() {
+            if s.kind != Kind::Function || self.world.files[s.file].lang != Lang::C || !self.symbols[s.parent.unwrap_or(id)].kind.eq(&Kind::Module) {
+                continue;
+            }
+            match c_mark(s) {
+                Some(crate::c::DECLARATION) => declared.push(id),
+                Some(crate::c::MACRO) => {}
+                _ => self.c_defined.entry(s.qual.clone()).or_default().push(id),
+            }
+        }
+        let stem = |path: &str| path.rsplit('/').next().unwrap_or(path).rsplit_once('.').map_or(String::new(), |(s, _)| s.to_string());
+        for d in declared {
+            let decl = &self.symbols[d];
+            let there = &self.world.files[decl.file];
+            let all: Vec<SymId> = self
+                .c_defined
+                .get(&decl.qual)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|s| self.world.files[self.symbols[*s].file].repo == there.repo)
+                .filter(|s| !c_is_static(&self.symbols[*s]) || self.symbols[*s].file == decl.file)
+                .collect();
+            let home = match &all[..] {
+                [one] => Some(*one),
+                _ => {
+                    let near: Vec<SymId> = all.iter().copied().filter(|s| self.world.files[self.symbols[*s].file].dir() == there.dir()).collect();
+                    let named: Vec<SymId> = all.iter().copied().filter(|s| stem(&self.world.files[self.symbols[*s].file].path) == stem(&there.path)).collect();
+                    match (&near[..], &named[..]) {
+                        (_, [one]) | ([one], _) => Some(*one),
+                        _ => None,
+                    }
+                }
+            };
+            if let Some(home) = home {
+                self.c_homes.insert(d, home);
+            }
+        }
+    }
+
+    /// C: each declaration, with the function that defines it
+    pub fn c_homes(&self) -> impl Iterator<Item = (SymId, SymId)> + '_ {
+        self.c_homes.iter().map(|(a, b)| (*a, *b))
+    }
+
+    /// C: the header that `#include "ship.h"` names: beside the file, then the nearest of that
+    /// name in the repository, then in another one. One that no code read has is the system's.
+    pub fn c_include(&self, file: FileId, spec: &str) -> Where {
+        let from = &self.world.files[file];
+        let found = |target| Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]);
+        if let Some(f) = self.file_at(from.repo, &clean(&join(from.dir(), spec))) {
+            return found(Target::File(f));
+        }
+        let name = spec.rsplit('/').next().unwrap_or(spec);
+        let tail = format!("/{}", spec.trim_start_matches("./"));
+        let fits = |f: &FileId| {
+            let p = &self.world.files[*f].path;
+            *p == spec || p.ends_with(&tail)
+        };
+        let all: Vec<FileId> = self.c_files.get(name).into_iter().flatten().copied().filter(fits).collect();
+        let mine: Vec<FileId> = all.iter().copied().filter(|f| self.world.files[*f].repo == from.repo).collect();
+        let pick = match mine.is_empty() {
+            true => all.into_iter().filter(|f| !self.world.files[*f].is_test).collect(),
+            false => mine,
+        };
+        let shared = |f: &FileId| {
+            let to = &self.world.files[*f];
+            let same = from.dir().split('/').zip(to.dir().split('/')).take_while(|(a, b)| a == b).count();
+            (to.repo == from.repo, same, std::cmp::Reverse(to.path.len()))
+        };
+        match pick.iter().max_by_key(|f| shared(f)) {
+            Some(f) => found(Target::File(*f)),
+            None => found(Target::Outside(spec.to_string())),
+        }
+    }
+
+    /// C: the repositories whose headers the file includes, itself or through other headers
+    fn c_repos(&self, file: FileId) -> Rc<HashSet<RepoId>> {
+        if let Some(known) = self.c_reach.borrow().get(&file) {
+            return known.clone();
+        }
+        let mut seen = HashSet::new();
+        let mut repos = HashSet::new();
+        let mut todo = vec![file];
+        while let Some(f) = todo.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            repos.insert(self.world.files[f].repo);
+            for stmt in &self.world.files[f].module.body {
+                if let Stmt::From { dotted, all: true, .. } = stmt
+                    && let Where::Found(found) = self.c_include(f, dotted)
+                {
+                    todo.extend(found.into_iter().filter_map(|x| if let Target::File(g) = x.target { Some(g) } else { None }));
+                }
+            }
+        }
+        let repos = Rc::new(repos);
+        self.c_reach.borrow_mut().insert(file, repos.clone());
+        repos
+    }
+
+    /// C: the function of this name that the program has, when no header the file includes
+    /// declares it. Each program has one: the one of the repository, or of a repository whose
+    /// headers the file includes. When there are more, the nearest folder's are likely.
+    pub fn c_global(&self, file: FileId, name: &str) -> Vec<Found> {
+        let Some(all) = self.c_defined.get(name) else { return Vec::new() };
+        let from = &self.world.files[file];
+        let seen = |s: &SymId| !c_is_static(&self.symbols[*s]) || self.symbols[*s].file == file;
+        let repo = |s: &SymId| self.world.files[self.symbols[*s].file].repo;
+        let mut pick: Vec<SymId> = all.iter().copied().filter(seen).filter(|s| repo(s) == from.repo).collect();
+        if pick.is_empty() {
+            let reach = self.c_repos(file);
+            pick = all.iter().copied().filter(seen).filter(|s| reach.contains(&repo(s))).collect();
+        }
+        if pick.len() > 1 {
+            let shared = |s: &SymId| {
+                let to = &self.world.files[self.symbols[*s].file];
+                from.dir().split('/').zip(to.dir().split('/')).take_while(|(a, b)| a == b).count()
+            };
+            let best = pick.iter().map(shared).max().unwrap_or(0);
+            pick.retain(|s| shared(s) == best);
+        }
+        let likely = pick.len() > 1;
+        pick.into_iter().map(|s| Found { target: Target::Symbol(s), likely, steps: Vec::new() }).collect()
     }
 
     /// Rust: the file of each module that a file declares with `mod x;`, the crates, and the
@@ -1522,6 +1697,9 @@ impl<'a> Names<'a> {
         }
         if from.lang == Lang::Rust {
             return self.rust_module(file, dotted);
+        }
+        if from.lang == Lang::C {
+            return self.c_include(file, dotted);
         }
         if from.lang.has_spaces() {
             return self.space_module(file, dotted);

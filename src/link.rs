@@ -249,6 +249,8 @@ impl<'a> Linker<'a> {
             .collect();
         // Ruby: a class that many files open is in the map once, in the first of them.
         part_of.extend(n.ruby_homes());
+        // C: a declaration in a header stands for the function that defines it.
+        part_of.extend(n.c_homes());
         // Rust: a module written inside a file is in the map as a part of that file.
         let mut whole: HashMap<(usize, &str), FileId> = HashMap::new();
         for (id, f) in n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()) {
@@ -2158,6 +2160,10 @@ impl<'a> Linker<'a> {
         // Ruby: a method written outside any class can be called from any code.
         if found.is_empty() && lang == Lang::Ruby {
             found = self.ruby_top(env, name);
+        }
+        // C: a function that no header the file includes declares is still the program's one.
+        if found.is_empty() && lang == Lang::C && !self.n.is_builtin(env.file, name) {
+            found = self.n.c_global(env.file, name);
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
