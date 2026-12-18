@@ -234,7 +234,7 @@ fn django_model(n: &Names, file: FileId, c: &Class) -> Option<String> {
 }
 
 /// JPA: `@Entity` with `@Table(name = "berths", schema = "harbor")`, or `@Entity(name = "Berth")`,
-/// or else named after the class
+/// or else named after the class. Its entity name, which JPQL uses, names it too.
 fn jpa_entity(c: &Class) -> Vec<String> {
     let annotation = |name: &str| {
         c.decorators.iter().find_map(|d| match &d.kind {
@@ -243,15 +243,17 @@ fn jpa_entity(c: &Class) -> Vec<String> {
         })
     };
     let Some(entity) = annotation("Entity") else { return Vec::new() };
-    if let Some(table) = annotation("Table")
-        && let Some(name) = named(table, &[], "name")
-    {
-        return vec![in_schema(name, named(table, &[], "schema"))];
-    }
-    match named(entity, &[], "name") {
-        Some(name) => vec![name.to_string()],
+    // JPQL, as `@Query("SELECT s FROM Ship s")`, names the entity, not its table.
+    let entity_name = named(entity, &[], "name").unwrap_or(&c.name).to_string();
+    let mut names = match annotation("Table").and_then(|t| Some((named(t, &[], "name")?, t))) {
+        Some((name, table)) => vec![in_schema(name, named(table, &[], "schema"))],
+        None if entity_name != c.name => vec![entity_name.clone()],
         None => named_after(&c.name),
+    };
+    if !names.iter().any(|n| n.eq_ignore_ascii_case(&entity_name)) {
+        names.push(entity_name);
     }
+    names
 }
 
 /// TypeORM: `@Entity("berths")`, `@Entity({ name: "berths", schema: "harbor" })` or `@Entity()`,

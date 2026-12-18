@@ -10,4 +10,9 @@ public class LightLog {
     Light first() {  // => ref buoy-core:src/main/java/harbor/buoy/Light.java::Light
         return null;
     }
+
+    // JPQL names the entity, not its table.
+    @Query("SELECT l FROM Light l ORDER BY l.id")  // => table buoy-core:src/main/java/harbor/buoy/Light.java::Light
+    void lights() {
+    }
 }
