@@ -233,6 +233,39 @@ impl<'a> Linker<'a> {
         Some(self.setting(name, None, line, env))
     }
 
+    /// .NET: reads a setting by its full name, as `Ships:Port`, and gives its value
+    pub(super) fn section_read(&mut self, name: &str, line: Line, env: &Env<'a>) -> Val {
+        let repo = self.n.world.files[env.file].repo;
+        if env.emit && line > 0 && !name.is_empty() {
+            let (name, known_as) = (name.to_string(), name.to_string());
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Sections });
+        }
+        one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default: None })])))
+    }
+
+    /// .NET: a property of a section of settings. `.Value` reads the section's own setting.
+    pub(super) fn section_attr(&mut self, prefix: &str, name: &str, line: Line, role: Role, env: &Env<'a>) -> Val {
+        match name {
+            _ if role == Role::Callee => one(Ty::Method(Box::new(Ty::Settings(prefix.to_string())), name.to_string())),
+            "Value" if !prefix.is_empty() => self.section_read(prefix, line, env),
+            _ => one(Ty::Outside(format!("IConfiguration.{name}"))),
+        }
+    }
+
+    /// .NET: a method of a section of settings, as `GetSection("Ships")` or `GetValue<int>("Port")`
+    pub(super) fn section_call(&mut self, prefix: &str, name: &str, args: &[Arg], line: Line, env: &Env<'a>) -> Val {
+        let key = match args.first().map(|a| &a.value.kind) {
+            Some(ExprKind::Text(key)) => Some(key.as_str()),
+            _ => None,
+        };
+        match (name, key) {
+            ("GetSection" | "GetRequiredSection", Some(key)) => one(Ty::Settings(section(prefix, key))),
+            ("GetValue", Some(key)) => self.section_read(&section(prefix, key), line, env),
+            ("GetConnectionString", Some(key)) => self.section_read(&format!("ConnectionStrings:{key}"), line, env),
+            _ => one(Ty::Outside(format!("IConfiguration.{name}"))),
+        }
+    }
+
     /// Spring: the settings that a text as `${ships.port:80}` names, which are found by Spring's
     /// relaxed names
     pub(super) fn placeholders(&mut self, text: &str, line: Line, env: &Env<'a>) {
@@ -922,6 +955,25 @@ pub(super) fn is_ours(val: &Val) -> bool {
         }
     }
     val.iter().any(|a| ours(&a.ty))
+}
+
+/// .NET: the full name of a setting in a section, as `Ships:Port`
+pub(super) fn section(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() { key.to_string() } else { format!("{prefix}:{key}") }
+}
+
+/// .NET: an outside object of a type that reads settings is a section of settings: all of them
+pub(super) fn as_settings(val: Val, types: &[&str]) -> Val {
+    if types.is_empty() {
+        return val;
+    }
+    let reads = |name: &str| types.contains(&name.rsplit('.').next().unwrap_or(name));
+    val.into_iter()
+        .map(|alt| match &alt.ty {
+            Ty::Outside(name) if reads(name) => Alt { ty: Ty::Settings(String::new()), ..alt },
+            _ => alt,
+        })
+        .collect()
 }
 
 /// The names of the settings in a text as `${ships.port:80}/${ships.name}`: before a default

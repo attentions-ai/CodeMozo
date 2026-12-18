@@ -33,6 +33,9 @@ pub enum Ty {
     Router(Site, bool),
     /// What an outside function gave back. It can be anything, also one of our objects.
     Result(String),
+    /// An outside object that reads settings by name in sections, as .NET's configuration, with
+    /// the section it is, as `Ships` for `GetSection("Ships")`, or empty for all of them
+    Settings(String),
 }
 
 /// One thing that a value can be, with its proof

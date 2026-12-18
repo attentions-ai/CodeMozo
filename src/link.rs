@@ -1800,6 +1800,11 @@ impl<'a> Linker<'a> {
     }
 
     fn expr(&mut self, e: &'a Expr, role: Role, env: &mut Env<'a>) -> Val {
+        let val = self.expr_of(e, role, env);
+        as_settings(val, self.n.world.files[env.file].lang.spec().setting_sections)
+    }
+
+    fn expr_of(&mut self, e: &'a Expr, role: Role, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         match &e.kind {
             // Rust: a type parameter has the type of its trait, and is no use of it.
@@ -1853,6 +1858,14 @@ impl<'a> Linker<'a> {
                     return self.setting(setting, None, base.line, env);
                 }
                 merge(&mut out, at(&val, key, is_slice));
+                // .NET: `config["Ships:Port"]`
+                if let [Expr { kind: Text(key), .. }] = &keys[..] {
+                    for alt in &val {
+                        if let Ty::Settings(prefix) = &alt.ty {
+                            merge(&mut out, self.section_read(&section(prefix, key), base.line, env));
+                        }
+                    }
+                }
                 match read {
                     Some(read) if out.is_empty() => read,
                     _ => out,
@@ -2756,6 +2769,18 @@ impl<'a> Linker<'a> {
 
     /// Records the use of `value.name` and gives its value.
     fn attr(&mut self, base: Val, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Val {
+        if base.iter().any(|a| matches!(a.ty, Ty::Settings(_))) {
+            let (sections, rest): (Val, Val) = base.into_iter().partition(|a| matches!(a.ty, Ty::Settings(_)));
+            let mut out = Vec::new();
+            for alt in &sections {
+                let Ty::Settings(prefix) = &alt.ty else { continue };
+                merge(&mut out, self.section_attr(prefix, name, line, role, env));
+            }
+            if !rest.is_empty() {
+                merge(&mut out, self.attr(rest, name, line, role, env));
+            }
+            return out;
+        }
         let unknown = base.iter().all(|a| matches!(&a.ty, Ty::Text(t) if t.is_param())) && !is_text_method(name);
         if unknown && role == Role::Callee {
             self.unclear(env, line, name, "the type of the object is not known".into());
@@ -2946,6 +2971,8 @@ impl<'a> Linker<'a> {
                     }
                     one(Ty::Result(from.clone()))
                 }
+                // Read at the start, by `section_attr`
+                Ty::Settings(_) => Vec::new(),
                 Ty::Text(_) if is_text_method(name) => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
                 Ty::Text(text) if text.is_param() => Vec::new(),
                 Ty::Client(class, _) => match is_verb(name) {
@@ -3202,6 +3229,7 @@ impl<'a> Linker<'a> {
                     None => Vec::new(),
                 },
                 Ty::Method(container, name) => match &**container {
+                    Ty::Settings(prefix) => self.section_call(prefix, name, args, e.line, env),
                     // The getter of a Kotlin property gives its value.
                     container if name == GETTER => one(container.clone()),
                     Ty::Text(text) => self.text_call(text, name, args, &given, env),
