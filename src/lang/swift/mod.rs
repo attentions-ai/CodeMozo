@@ -10,7 +10,9 @@
 //!   of the same type;
 //! - an `extension` is a part of its type, marked `methods`, as a Rust `impl` block is. Its members
 //!   are marked `extension` and take the type as `this`, so that the members of an extension of a
-//!   type that the code does not define, as `extension String`, are found too;
+//!   type that the code does not define, as `extension String`, are found too. Every type is
+//!   `partial`, as in C#: the parts of a type in one module are one type. `extension Ship.Deck` is
+//!   a part `Deck` inside a part `Ship`, so that it has the full name of its type;
 //! - a property with code, as `var size: Int { area * 2 }`, is a `property`: a function of its type;
 //! - a case of an enum is a field of the enum that holds one of its objects;
 //! - `.low`, a member of a type that the code does not write there, is read as a member of the type
@@ -38,6 +40,7 @@ pub static SPEC: Spec = Spec {
     space_variables: true,
     members_bare: true,
     classes_in_parts: true,
+    partial_classes: true,
     extensions: true,
     declares: true,
     methods: Some(method),
@@ -358,6 +361,7 @@ impl<'s> Reader<'s> {
             .map(|t| Arg { name: None, spread: false, value: self.hint(t) })
             .collect();
         let mut decorators = self.attributes(node);
+        decorators.push(name_expr("partial", at));
         if extension {
             decorators.push(name_expr("methods", at));
         }
@@ -370,7 +374,7 @@ impl<'s> Reader<'s> {
             .map(|n| self.text(n))
             .collect();
         let own = path_expr(&path, 0);
-        self.types.borrow_mut().push(Scope { path, inner });
+        self.types.borrow_mut().push(Scope { path: path.clone(), inner });
         let mut body = Vec::new();
         for m in members {
             match m.kind() {
@@ -379,7 +383,16 @@ impl<'s> Reader<'s> {
             }
         }
         self.types.borrow_mut().pop();
-        Some(Class { name, line: at, end: self.end(node), bases, decorators, body, doc: None })
+        let end = self.end(node);
+        let mut class = Class { name, line: at, end, bases, decorators, body, doc: None };
+        // `extension Ship.Deck`: the part `Deck` goes inside a part `Ship`.
+        if extension {
+            for outer in path.iter().rev().skip(1) {
+                let decorators = vec![name_expr("partial", at), name_expr("methods", at)];
+                class = Class { name: outer.clone(), line: at, end, bases: Vec::new(), decorators, body: vec![Stmt::Class(class)], doc: None };
+            }
+        }
+        Some(class)
     }
 
     /// `case low = 1`, `case mid, high`, `case tow(Hull)`: each case is a field that holds an object
@@ -1621,6 +1634,18 @@ mod tests {
         assert!(matches!(&rest.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Attr(_, n) if n == "rest")));
         let g = m.body.iter().find_map(|s| if let Stmt::Assign { value: Some(v), .. } = s { Some(v) } else { None }).unwrap();
         assert!(matches!(&g.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Attr(_, n) if n == "ok")));
+    }
+
+    #[test]
+    fn an_extension_of_a_nested_type_is_inside_a_part_of_the_outer_type() {
+        let m = read("extension Ship.Deck {\n    func swab() {}\n}\nstruct Mast {}\n", "M").unwrap();
+        let outer = class(&m.body, "Ship");
+        assert!(outer.decorators.iter().any(|d| is_name(d, "methods")));
+        let deck = class(&outer.body, "Deck");
+        assert!(deck.decorators.iter().any(|d| is_name(d, "partial")));
+        assert!(function(&deck.body, "swab").params[0].hint.as_ref().is_some_and(|h| matches!(&h.kind, ExprKind::Attr(_, d) if d == "Deck")));
+        // Every type is a part, which other parts in the module join.
+        assert!(class(&m.body, "Mast").decorators.iter().any(|d| is_name(d, "partial")));
     }
 
     #[test]
