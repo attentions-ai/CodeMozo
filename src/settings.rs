@@ -30,8 +30,51 @@ pub struct Read {
     /// The name the code knows it by: the setting's own, or the field of a settings class, as
     /// `beacon_url` for `BEACON_URL`
     pub known_as: String,
-    /// The name may be written in any case, as with the settings classes of pydantic
-    pub any_case: bool,
+    /// How the name is matched with the names that files give
+    pub style: Style,
+}
+
+/// How code finds a setting by its name. Each way is the one of the library that reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Style {
+    /// The very same name, as `os.getenv("PORT")` needs
+    #[default]
+    Exact,
+    /// The same name in any case, as the settings classes of pydantic read it
+    AnyCase,
+    /// .NET: any case, and `Ships__Port` is `Ships:Port`
+    Sections,
+    /// Spring: any case, and `ships.max-load`, `ships.maxLoad` and `SHIPS_MAXLOAD` are one name
+    Relaxed,
+}
+
+impl Style {
+    /// Whether code that reads `read` in this way gets the setting `given`
+    pub fn same(self, read: &str, given: &str) -> bool {
+        match self {
+            Style::Exact => read == given,
+            Style::AnyCase => read.eq_ignore_ascii_case(given),
+            Style::Sections => read.replace("__", ":").eq_ignore_ascii_case(&given.replace("__", ":")),
+            Style::Relaxed => relaxed(read) == relaxed(given),
+        }
+    }
+}
+
+/// A name as Spring compares it: `SHIPS_MAX-LOAD` and `ships.maxLoad` are both `ships.maxload`
+fn relaxed(name: &str) -> String {
+    name.chars().filter(|c| *c != '-').map(|c| if c == '_' { '.' } else { c.to_ascii_lowercase() }).collect()
+}
+
+/// The key under which names that some style may find the same are kept together
+fn loose(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| *c != '-') {
+        let c = if matches!(c, '_' | ':') { '.' } else { c.to_ascii_lowercase() };
+        if !(c == '.' && out.ends_with('.')) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// An address that a setting gives to code, as `http://signal-api:8000`
@@ -65,7 +108,7 @@ struct Given {
     /// The name as the config file writes it
     name: String,
     /// The folder of the code it counts for
-    under: Option<Folder>,
+    under: Vec<Folder>,
     /// The steps after the read: where the setting is set, and why that counts for the code
     why: Vec<Step>,
     /// Its value. It is only used for an address, never kept.
@@ -77,13 +120,30 @@ struct Given {
 /// A folder: its repository and its path there, empty for the whole repository
 type Folder = (RepoId, String);
 
+/// The folder of a program and the folders of the projects it is built with: a setting given to
+/// a .NET or Java program counts for the code of the projects that its project refers to, as a
+/// library that reads its connection string.
+fn with_libraries(n: &Names, folder: Folder) -> Vec<Folder> {
+    let projects = &n.world.repos[folder.0].build_projects;
+    let mut out = vec![folder];
+    let mut at = 0;
+    while at < out.len() {
+        let dir = out[at].1.clone();
+        for project in projects.iter().filter(|p| p.dir == dir) {
+            for next in &project.refers_to {
+                if !out.iter().any(|f| &f.1 == next) {
+                    out.push((out[0].0, next.clone()));
+                }
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
 /// Whether the code at `path` of `repo` is in the folder or a folder below it
 fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
     repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
-}
-
-fn folder_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// The service of a Compose file that an address names by its host, as `signal-api` in
@@ -130,17 +190,17 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
     let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
-    let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
-        let (name, value) = (s.name.clone(), s.value.clone());
-        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name, under, why, value, compose });
+    let mut give = |repo: RepoId, under: Folder, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
+        let (name, value, under) = (s.name.clone(), s.value.clone(), with_libraries(n, under));
+        given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
     };
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
         let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
         // A setting of no service counts for the code in the file's folder and below it.
         for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
-            let folder = (config.repo, folder_of(&config.path).to_string());
-            give(config.repo, Some(folder), s, symbol, vec![set(s)], None);
+            let folder = (config.repo, (config.format.spec().home)(&config.path).to_string());
+            give(config.repo, folder, s, symbol, vec![set(s)], None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
         // the settings of the files that the service reads.
@@ -150,7 +210,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             let built = Step { file, line: build.line, what: "the service is built from this code" };
             for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
                 if s.service.as_deref() == Some(service.name.as_str()) {
-                    give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()], Some(at));
+                    give(home.0, home.clone(), s, symbol, vec![set(s), built.clone()], Some(at));
                 }
             }
             for env_file in &service.env_files {
@@ -158,19 +218,19 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
                 for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()], Some(at));
+                    give(home.0, home.clone(), s, symbol, vec![set, named.clone(), built.clone()], Some(at));
                 }
             }
         }
     }
     for read in reads {
         let code = &n.world.files[read.file];
-        let Some(all) = given.get(&(code.repo, read.name.to_lowercase())) else { continue };
+        let Some(all) = given.get(&(code.repo, loose(&read.name))) else { continue };
         for g in all {
-            if !read.any_case && g.name != read.name {
+            if !read.style.same(&read.name, &g.name) {
                 continue;
             }
-            if g.under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
+            if !g.under.iter().any(|folder| is_under(code.repo, &code.path, folder)) {
                 continue;
             }
             let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
@@ -184,4 +244,34 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_style_finds_its_own_names() {
+        let finds = [
+            (Style::Exact, "PORT", "PORT"),
+            (Style::AnyCase, "port", "PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "ships:port"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAXLOAD"),
+            (Style::Relaxed, "ships.maxLoad", "ships.max-load"),
+        ];
+        for (style, read, given) in finds {
+            assert!(style.same(read, given), "{style:?} {read} {given}");
+            assert_eq!(loose(read), loose(given), "{read} {given}");
+        }
+        let misses = [
+            (Style::Exact, "PORT", "port"),
+            (Style::AnyCase, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS_PORT"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAX_LOAD"),
+        ];
+        for (style, read, given) in misses {
+            assert!(!style.same(read, given), "{style:?} {read} {given}");
+        }
+    }
 }

@@ -272,7 +272,9 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
                 continue;
             }
-            let mut config = std::fs::read_to_string(path).map(|text| (format.spec().read)(&text)).unwrap_or_default();
+            // A file may start with the mark of its byte order, which is not part of the text.
+            let read = |text: String| (format.spec().read)(text.strip_prefix('\u{feff}').unwrap_or(&text));
+            let mut config = std::fs::read_to_string(path).map(read).unwrap_or_default();
             let folder = path.parent().unwrap_or(&root);
             for service in &mut config.services {
                 for place in service.build.iter_mut().chain(service.env_files.iter_mut()) {

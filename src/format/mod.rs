@@ -13,9 +13,11 @@ use crate::world::RepoId;
 
 pub mod yaml;
 
+pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod spring;
 
 /// What a format is and does
 pub struct Spec {
@@ -25,6 +27,14 @@ pub struct Spec {
     pub claims: fn(name: &str) -> bool,
     /// What one file holds. A file that turns out to be something else holds nothing.
     pub read: fn(source: &str) -> Config,
+    /// The folder of the code that the file's settings count for, from its path in the repository.
+    /// For most formats it is the file's own folder: [`folder`].
+    pub home: fn(path: &str) -> &str,
+}
+
+/// The folder of a file, as `app` for `app/.env`, and empty for a file at the top
+pub fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 macro_rules! formats {
@@ -51,9 +61,12 @@ macro_rules! formats {
 
 // The first format that claims a file reads it.
 formats! {
+    AppSettings => appsettings::SPEC,
     Compose => compose::SPEC,
     Dockerfile => dockerfile::SPEC,
     Env => env::SPEC,
+    SpringYaml => spring::YAML,
+    SpringProperties => spring::PROPERTIES,
 }
 
 impl Format {

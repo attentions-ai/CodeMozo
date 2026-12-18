@@ -112,11 +112,17 @@ a migration, or the field of the model class), `inherits`, `overrides`, `web`, `
 of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
 it for that code).
 
-A setting of a `.env` file is `.env::LOG_LEVEL`, and one of a Docker Compose service is
+A setting of a `.env` file is `.env::LOG_LEVEL`, one of a Dockerfile `Dockerfile::LOG_LEVEL`, one of Spring
+`src/main/resources/application.yml::buoy.max-depth`, one of .NET
+`src/Quay.Api/appsettings.json::Berths:Count`, and one of a Docker Compose service is
 `docker-compose.yml::lantern-app.LOG_LEVEL`. A setting counts for code by the rules of `src/settings.rs`: a
 `.env` file for the code in its folder and below it, and a Compose service for the code it is built from, the
-folder of its `dockerfile` when that is in a folder of its context. A field of a pydantic settings class
-reads the setting of its name, in any case, after the class's `env_prefix`. Config files have no marks.
+folder of its `dockerfile` when that is in a folder of its context. A field of a pydantic settings class reads
+the setting of its name, in any case, after the class's `env_prefix`. A Spring file counts for the code of the
+module around `src/main/resources`, and .NET's `appsettings.json` for the code in its folder. Spring and .NET
+find a setting by their own names: `SHIPS_MAXLOAD` is `ships.max-load` for Spring, and `Berths__Depth` is
+`Berths:Depth` for .NET. A program's settings count for the projects that its project refers to too, as
+`Quay.Clock` for `Quay.Api`. Config files have no marks.
 
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.

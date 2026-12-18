@@ -6,7 +6,7 @@ use super::{Config, Setting, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node, Parser};
 
-pub static SPEC: Spec = Spec { name: "Dockerfile", claims, read };
+pub static SPEC: Spec = Spec { name: "Dockerfile", claims, read, home: super::folder };
 
 /// `Dockerfile`, `Dockerfile.dev`, `api.Dockerfile` and the same with `Containerfile`, but not a
 /// page about one, as `Dockerfile.md`

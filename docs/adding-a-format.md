@@ -43,8 +43,8 @@ rule in the core first: ask a maintainer, and do not start them.
 | Other files of `NAME=value` lines | Ready | Settings of no service, as in `.env` |
 | Workflows of CI, as GitHub Actions (`env:`) | Not ready | A rule that a workflow's settings count for the code it runs |
 | Kubernetes, Helm | Not ready | A rule for which code a Deployment runs. Its image is only a name. |
-| `appsettings.json` (.NET) | Not ready | C# reads `Configuration["Ships:Port"]`, which no language reads yet |
-| `application.yml`, `.properties` (Spring) | Not ready | Java reads `@Value("${ships.port}")`, and Spring finds `SHIPS_PORT` too |
+| `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
+| `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
 | OpenAPI, Protobuf, GraphQL | Not ready | `Config` cannot say what a route or a message is yet |
 | Terraform | Not ready | The same |
 

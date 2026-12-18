@@ -1,0 +1,6 @@
+buoy:
+  light-color: red
+  blink-rate: 3
+  max-depth: 40
+harbor:
+  name: north

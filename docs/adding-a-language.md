@@ -79,6 +79,8 @@ If the language reads settings, as environment variables, list how in `settings`
 between the parts: `std.env.var` for Rust's `std::env::var`. Read one in your test repositories, with a `.env`
 file beside it, as `rope-app/tide.go` does. If the mark still fails, the reader may not keep the name of the
 setting, or the linker does not reach that call in your language yet: write it down for the pull request.
+Libraries that read settings in their own way have their own fields: `setting_annotations` and
+`settings_classes` for Spring in Java and Kotlin, and `setting_sections` for .NET's configuration in C#.
 
 For a language that is now at the shallow depth, its folder is already there: replace `..Spec::SHALLOW`, the
 `shallow` field and `SHALLOW`, and delete `query.scm` once your reader works. Its tests in `src/lang/shallow.rs`

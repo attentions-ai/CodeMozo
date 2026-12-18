@@ -5,7 +5,7 @@ use super::{Config, Setting, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node, Parser};
 
-pub static SPEC: Spec = Spec { name: ".env", claims, read };
+pub static SPEC: Spec = Spec { name: ".env", claims, read, home: super::folder };
 
 /// `.env`, `.env.local`, `.env.example`, `lantern.env` and Flask's `.flaskenv`
 fn claims(name: &str) -> bool {

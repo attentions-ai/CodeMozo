@@ -38,6 +38,8 @@ pub static SPEC: Spec = Spec {
     jvm: true,
     methods: Some(method),
     settings: &["System.getenv", "java.lang.System.getenv"],
+    setting_annotations: &["Value"],
+    settings_classes: &["ConfigurationProperties"],
     ..Spec::DEFAULT
 };
 
