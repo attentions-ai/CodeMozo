@@ -786,7 +786,12 @@ impl<'s> Reader<'s> {
                             "generic_type" => t.child_by_field_name("type").map(|b| self.hint(b)).unwrap_or(self.plain(t)),
                             _ => self.hint(t),
                         };
-                        return Expr { line: class.line, kind: Call(Box::new(class), self.literal(body, true)) };
+                        let (fields, items): (Vec<Arg>, Vec<Arg>) = self.literal(body, true).into_iter().partition(|a| a.name.is_some());
+                        let made = Expr { line: class.line, kind: Call(Box::new(class), items) };
+                        return match fields.is_empty() {
+                            true => made,
+                            false => Expr { line: made.line, kind: Init(Box::new(made), fields) },
+                        };
                     }
                     Some((t, "map_type")) => {
                         let pairs = self.literal(body, false).into_iter().map(|a| (None, a.value)).collect();
@@ -986,7 +991,7 @@ func Load[T any](items []T, by map[string]*Crane) (n int, err error) {
         assert!(matches!(&f.returns, Some(Expr { kind: ExprKind::Index(..), .. })));
         // Named results, then `c, err := NewCrane()`
         assert!(matches!(&f.body[2], Stmt::Assign { targets, .. } if matches!(targets[0].kind, ExprKind::Tuple(_))));
-        assert!(matches!(&f.body[3], Stmt::Assign { value: Some(Expr { kind: ExprKind::Call(_, args), .. }), .. } if args[0].name.as_deref() == Some("Rope")));
+        assert!(matches!(&f.body[3], Stmt::Assign { value: Some(Expr { kind: ExprKind::Init(_, args), .. }), .. } if args[0].name.as_deref() == Some("Rope")));
         assert!(matches!(&f.body[4], Stmt::For { over: Expr { kind: ExprKind::Call(..), .. }, .. }));
         assert!(matches!(&f.body[6], Stmt::If { test: Expr { kind: ExprKind::Call(..), .. }, .. }));
         assert!(matches!(&f.body[7], Stmt::If { test: Expr { kind: ExprKind::Other(_), .. }, .. }));

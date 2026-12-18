@@ -1549,6 +1549,21 @@ impl<'a> Linker<'a> {
                 }
                 Vec::new()
             }
+            Init(object, parts) => {
+                let val = self.expr(object, Role::Use, env);
+                for part in parts {
+                    self.expr(&part.value, Role::Use, env);
+                    let Some(name) = &part.name else { continue };
+                    for alt in &val {
+                        if let Ty::Object(class) | Ty::Class(class) = alt.ty
+                            && self.find_member(class, name).is_none()
+                        {
+                            self.use_field(class, name, alt, part.value.line, env);
+                        }
+                    }
+                }
+                val
+            }
             Cast(value, hint) => {
                 let val = self.expr(value, Role::Use, env);
                 // PowerBuilder's `parent` is an object of the class around, and names no class.

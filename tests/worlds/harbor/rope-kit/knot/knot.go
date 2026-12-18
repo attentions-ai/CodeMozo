@@ -9,5 +9,5 @@ func (k Knot) Check() error {  // => ref ::Knot
 }
 
 func Bowline() Knot {  // => ref ::Knot
-	return Knot{Name: "bowline"}  // => call ::Knot
+	return Knot{Name: "bowline"}  // => call ::Knot; field ::Knot.Name
 }

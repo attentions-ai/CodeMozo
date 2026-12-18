@@ -40,7 +40,7 @@ func main() {
 	}
 	c := new(Cleat)  // => ref ::Cleat
 	fasten(c, r)  // => call ::fasten
-	b := Bollard{name: "stern"}  // => call ::Cleat; ref ::Bollard
+	b := Bollard{name: "stern"}  // => call ::Cleat; ref ::Bollard; field ::Cleat.name
 	b.Hold(r.Splice(r))  // => call ::Cleat.Hold; call rope-kit:splice.go::Rope.Splice
 	if done, err := c.Hold(r); done {  // => call ::Cleat.Hold
 		fmt.Println(errors.Join(err))

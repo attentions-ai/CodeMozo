@@ -584,9 +584,8 @@ impl<'s> Reader<'s> {
         let call = Expr { line, kind: Call(Box::new(class.clone()), args) };
         match init {
             Some(init) => {
-                let mut parts = vec![call];
-                parts.extend(self.initializer(init));
-                Cast(Box::new(Expr { line, kind: Other(parts) }), Box::new(class))
+                let parts = self.fields_set(init);
+                Cast(Box::new(Expr { line, kind: Init(Box::new(call), parts) }), Box::new(class))
             }
             None => call.kind,
         }
@@ -1081,6 +1080,22 @@ impl<'s> Reader<'s> {
     }
 
     /// `{ Name = value, ... }` or `{ a, b }`: the values
+    /// `{ Name = x, Crew = { a } }` after `new Ship`: `Name = x` sets the field `Name`.
+    fn fields_set(&self, node: Node) -> Vec<Arg> {
+        let mut out = Vec::new();
+        for c in children(node) {
+            let left = c.child_by_field_name("left").filter(|l| c.kind() == "assignment_expression" && l.kind() == "identifier");
+            match left {
+                Some(left) => {
+                    let value = c.child_by_field_name("right").map(|r| self.expr(r)).unwrap_or(self.plain(c));
+                    out.push(Arg { name: Some(self.text(left)), spread: false, value });
+                }
+                None => out.extend(self.initializer_part(c).into_iter().map(|value| Arg { name: None, spread: false, value })),
+            }
+        }
+        out
+    }
+
     fn initializer(&self, node: Node) -> Vec<Expr> {
         children(node).into_iter().flat_map(|c| self.initializer_part(c)).collect()
     }

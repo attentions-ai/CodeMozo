@@ -44,6 +44,9 @@ pub enum ExprKind {
     Yield(Option<Box<Expr>>),
     /// `value as Type`: the value, with what the code says it is
     Cast(Box<Expr>, Box<Expr>),
+    /// An object and what is put in it, as C#'s `new Ship { Name = x }` or Go's `Ship{Name: x}`.
+    /// A part with a name sets that field.
+    Init(Box<Expr>, Vec<Arg>),
     /// A function written inside an expression, as in `items.map((x) => x.id)`
     Func(Box<Function>),
     /// `require("./x")`: the module that the text names
@@ -61,7 +64,7 @@ impl Expr {
             Cast(e, hint) => vec![e, hint],
             Func(f) => f.params.iter().filter_map(|p| p.default.as_ref()).collect(),
             Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => vec![e],
-            Call(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
+            Call(f, args) | Init(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
             Index(e, keys) => std::iter::once(&**e).chain(keys).collect(),
             Format(parts) => parts.iter().filter_map(|p| if let Part::Value(e) = p { Some(e) } else { None }).collect(),
             Slice(all) | List(all) | Tuple(all) | Other(all) => all.iter().collect(),

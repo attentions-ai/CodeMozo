@@ -45,5 +45,5 @@ type Fastener interface {
 }
 
 func New(kind Kind, length int) (*Rope, error) {  // => ref ::Kind; ref ::Rope
-	return &Rope{Spool: &Spool{length: length}, Kind: kind}, nil  // => call ::Spool; call ::Rope
+	return &Rope{Spool: &Spool{length: length}, Kind: kind}, nil  // => call ::Spool; call ::Rope; field ::Rope.Spool; field ::Rope.Kind; field ::Spool.length
 }
