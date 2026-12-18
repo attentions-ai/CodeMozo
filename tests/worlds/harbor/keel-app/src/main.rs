@@ -3,6 +3,7 @@ use keel_kit::timing::{timed, timed_ok};  // => import keel-kit:src/timing.rs::t
 use keel_kit::{Hull, Knot};  // => import keel-kit:src/hull.rs::Hull; import keel-kit:src/knot.rs::Knot
 
 mod fleet;  // => import src/fleet.rs
+mod tide;  // => import src/tide.rs
 
 #[derive(Default)]
 struct Config {

@@ -73,9 +73,12 @@ Go through every field of `Spec` in `src/lang/mod.rs`. Each has a comment that s
 the languages it holds for. Set the ones that hold for your language, and leave out the rest. Compare with the
 Spec of the language you started from.
 
-If the language reads settings, as environment variables, list how in `settings` (as Python's `os.getenv`) and
-`setting_maps` (as `os.environ`), and read one in your test repositories, with a `.env` file beside it. If the
-mark still fails, the linker does not reach that call in your language yet: write it down for the pull request.
+If the language reads settings, as environment variables, list how in `settings` (functions, as Go's
+`os.Getenv`), `setting_maps` (objects whose items are settings, as Ruby's `ENV["PORT"]`) and `setting_objects`
+(objects whose fields are settings, as `process.env.PORT`). Write each as the code writes it, with dots
+between the parts: `std.env.var` for Rust's `std::env::var`. Read one in your test repositories, with a `.env`
+file beside it, as `rope-app/tide.go` does. If the mark still fails, the reader may not keep the name of the
+setting, or the linker does not reach that call in your language yet: write it down for the pull request.
 
 For a language that is now at the shallow depth, its folder is already there: replace `..Spec::SHALLOW`, the
 `shallow` field and `SHALLOW`, and delete `query.scm` once your reader works. Its tests in `src/lang/shallow.rs`

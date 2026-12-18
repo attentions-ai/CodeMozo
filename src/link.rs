@@ -249,10 +249,10 @@ impl<'a> Linker<'a> {
             methods.insert((s.name(), is_test(id)));
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
-        let web = crate::web::follow(n, &self.traffic, answers);
         let mut reads = std::mem::take(&mut self.reads);
         reads.extend(self.settings_classes());
-        let settings = crate::settings::follow(n, &reads, n.world.files.len() + web.files.len(), n.symbols.len());
+        let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
+        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, n.world.files.len() + settings.files.len());
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
@@ -326,8 +326,8 @@ impl<'a> Linker<'a> {
                 .files
                 .iter()
                 .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty() })
-                .chain(web.files)
                 .chain(settings.files)
+                .chain(web.files)
                 .collect(),
             symbols: n
                 .symbols
@@ -1799,7 +1799,13 @@ impl<'a> Linker<'a> {
             Name(name) => self.name(name, e.line, role, env),
             Attr(base, name) => {
                 let val = self.expr(base, Role::Base, env);
-                self.attr(val, name, e.line, role, env)
+                let objects = self.n.world.files[env.file].lang.spec().setting_objects;
+                let read = if role == Role::Callee { None } else { self.read_by_name(base, &val, objects, name, e.line, env) };
+                let out = self.attr(val, name, e.line, role, env);
+                match read {
+                    Some(read) if out.is_empty() => read,
+                    _ => out,
+                }
             }
             // Rust and Kotlin: a block that runs in place gives what it returns.
             Call(function, args) if args.is_empty() && matches!(function.kind, Func(_)) => {
@@ -1812,6 +1818,13 @@ impl<'a> Linker<'a> {
                 for k in keys {
                     self.expr(k, Role::Use, env);
                 }
+                let read = match &keys[..] {
+                    [Expr { kind: Text(key), .. }] => {
+                        let maps = self.n.world.files[env.file].lang.spec().setting_maps;
+                        self.read_by_name(base, &val, maps, key, base.line, env)
+                    }
+                    _ => None,
+                };
                 let mut out = Vec::new();
                 for alt in &val {
                     // `Repository[Ship]`
@@ -1832,7 +1845,10 @@ impl<'a> Linker<'a> {
                     return self.setting(setting, None, base.line, env);
                 }
                 merge(&mut out, at(&val, key, is_slice));
-                out
+                match read {
+                    Some(read) if out.is_empty() => read,
+                    _ => out,
+                }
             }
             Text(text) => known_text(text),
             Format(parts) => {
@@ -3047,6 +3063,13 @@ impl<'a> Linker<'a> {
         let callee = self.expr(function, Role::Callee, env);
         env.calling = calling;
         let callee = self.module_default(callee, function.line, env);
+        let read = match args.first() {
+            Some(Arg { name: None, value: Expr { kind: ExprKind::Text(key), .. }, .. }) => {
+                let settings = self.n.world.files[env.file].lang.spec().settings;
+                self.read_by_name(function, &callee, settings, key, e.line, env)
+            }
+            _ => None,
+        };
         let callee = match (&function.kind, self.n.world.files[env.file].lang) {
             (ExprKind::Name(_), Lang::Kotlin) => self.by_receiver(callee, env),
             _ => callee,
@@ -3190,7 +3213,10 @@ impl<'a> Linker<'a> {
             };
             merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
         }
-        out
+        match read {
+            Some(read) if out.is_empty() => read,
+            _ => out,
+        }
     }
 
     /// Rust: what a function gives back that its caller gives it, as the result of the closure

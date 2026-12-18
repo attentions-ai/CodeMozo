@@ -7,9 +7,9 @@ use tree_sitter::{Node, Parser};
 
 pub static SPEC: Spec = Spec { name: ".env", claims, read };
 
-/// `.env`, `.env.local`, `.env.example` and `lantern.env`
+/// `.env`, `.env.local`, `.env.example`, `lantern.env` and Flask's `.flaskenv`
 fn claims(name: &str) -> bool {
-    name == ".env" || name.starts_with(".env.") || name.len() > 4 && name.ends_with(".env")
+    name == ".env" || name == ".flaskenv" || name.starts_with(".env.") || name.len() > 4 && name.ends_with(".env")
 }
 
 fn read(source: &str) -> Config {

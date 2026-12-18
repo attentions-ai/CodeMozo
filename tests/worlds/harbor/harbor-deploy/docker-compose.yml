@@ -5,6 +5,7 @@ services:
       - lantern.env
     environment:
       SIGNAL_URL: http://signal-api:8000
+      BEACON_URL: http://signal-api:8000
       LOG_LEVEL: warning
   signal-api:
     build:

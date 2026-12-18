@@ -36,6 +36,7 @@ pub static SPEC: Spec = Spec {
     space_variables: true,
     partial_classes: true,
     declares: true,
+    settings: &["os.Getenv", "os.LookupEnv"],
     ..Spec::DEFAULT
 };
 

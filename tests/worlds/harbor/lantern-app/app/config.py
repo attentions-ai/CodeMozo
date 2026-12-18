@@ -6,6 +6,8 @@ class Settings(BaseSettings):
     glow_level: int = 3  # => setting .env::GLOW_LEVEL; setting harbor-deploy:lantern.env::GLOW_LEVEL
     log_level: str = "info"  # => setting .env::LOG_LEVEL; setting harbor-deploy:docker-compose.yml::lantern-app.LOG_LEVEL
     flicker: bool = False
+    beacon_url: str  # => setting harbor-deploy:docker-compose.yml::lantern-app.BEACON_URL
+    tide_table_url: str  # => setting .env::TIDE_TABLE_URL
 
 
 class WickSettings(BaseSettings):

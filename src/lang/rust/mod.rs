@@ -39,6 +39,7 @@ pub static SPEC: Spec = Spec {
     classes_in_parts: true,
     declares: true,
     methods: Some(method),
+    settings: &["std.env.var", "env.var", "std.env.var_os", "env.var_os", "env!", "option_env!"],
     ..Spec::DEFAULT
 };
 
@@ -81,7 +82,7 @@ const MARKERS: &[&str] = &[
 
 /// Macros whose arguments are no code
 const NOT_CODE: &[&str] = &[
-    "macro_rules", "include_str", "include_bytes", "include", "env", "option_env", "concat", "stringify", "line", "file",
+    "macro_rules", "include_str", "include_bytes", "include", "concat", "stringify", "line", "file",
     "column", "module_path", "cfg", "compile_error", "concat_idents", "global_asm", "asm",
 ];
 
@@ -209,6 +210,13 @@ struct Impl {
     bounds: Vec<Option<Expr>>,
     /// The path of a type of another module, as `crate.Hull` in `impl Knot for crate::Hull`
     path: Option<String>,
+}
+
+/// `env!("PORT")`, read as a call of `env!`, which reads the setting when the code is built
+fn setting_macro(name: &str, args: Vec<Expr>, line: Line) -> Expr {
+    let function = Box::new(Expr { line, kind: ExprKind::Name(format!("{name}!")) });
+    let args = args.into_iter().map(|value| Arg { name: None, value, spread: false }).collect();
+    Expr { line, kind: ExprKind::Call(function, args) }
 }
 
 fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -1677,6 +1685,7 @@ impl<'s> Reader<'s> {
             Ok(mut args) => match name.as_str() {
                 "vec" => Expr { line, kind: ExprKind::List(args) },
                 "dbg" if args.len() == 1 => args.remove(0),
+                "env" | "option_env" => setting_macro(&name, args, line),
                 "format" => Expr { line, kind: ExprKind::Other(args) },
                 _ => Expr { line, kind: ExprKind::Other(args) },
             },
@@ -1699,6 +1708,7 @@ impl<'s> Reader<'s> {
         match self.macro_name(node).as_str() {
             "vec" => Expr { line, kind: ExprKind::List(args) },
             "dbg" if args.len() == 1 => args.remove(0),
+            name @ ("env" | "option_env") => setting_macro(name, args, line),
             _ => Expr { line, kind: ExprKind::Other(args) },
         }
     }
