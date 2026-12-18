@@ -310,7 +310,8 @@ impl<'a> Names<'a> {
         for (id, s) in self.symbols.iter().enumerate() {
             let top_level = s.parent.is_none_or(|p| self.symbols[p].kind == Kind::Module);
             let constant = s.kind == Kind::Variable && s.qual.starts_with(|c: char| c.is_ascii_uppercase());
-            if top_level && (constant || s.kind == Kind::Class) && world.files[s.file].lang == Lang::Ruby {
+            // A method written outside any class is one of every object.
+            if top_level && (constant || matches!(s.kind, Kind::Class | Kind::Function)) && world.files[s.file].lang == Lang::Ruby {
                 top.entry(s.qual.clone()).or_default().push(id);
             }
         }
