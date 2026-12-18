@@ -1497,13 +1497,12 @@ impl<'a> Names<'a> {
     }
 
     /// The database tables that a file defines. The code does not see them by name, so they are
-    /// not bound. A table that the file creates again is one.
+    /// not bound. A table that the file creates again is the first one.
     fn tables(&mut self, file: FileId, module: SymId) {
         for table in &self.world.files[file].module.table_defs {
             let again = (module..self.symbols.len())
-                .find(|&s| self.symbols[s].kind == Kind::Table && self.symbols[s].file == file && self.symbols[s].qual.eq_ignore_ascii_case(&table.name));
-            if let Some(s) = again {
-                self.symbols[s].end = self.symbols[s].end.max(table.end);
+                .any(|s| self.symbols[s].kind == Kind::Table && self.symbols[s].file == file && self.symbols[s].qual.eq_ignore_ascii_case(&table.name));
+            if again {
                 continue;
             }
             let qual = table.name.clone();
