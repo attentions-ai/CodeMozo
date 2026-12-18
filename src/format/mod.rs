@@ -14,6 +14,7 @@ use crate::world::RepoId;
 pub mod yaml;
 
 pub mod compose;
+pub mod dockerfile;
 pub mod env;
 
 /// What a format is and does
@@ -51,6 +52,7 @@ macro_rules! formats {
 // The first format that claims a file reads it.
 formats! {
     Compose => compose::SPEC,
+    Dockerfile => dockerfile::SPEC,
     Env => env::SPEC,
 }
 
@@ -133,7 +135,7 @@ mod tests {
 
     #[test]
     fn no_language_claims_a_format() {
-        for path in [".env", "deploy/.env.local", "lantern.env", "docker-compose.yml", "compose.yaml"] {
+        for path in [".env", "deploy/.env.local", "lantern.env", "docker-compose.yml", "compose.yaml", "Dockerfile", "web/api.Dockerfile"] {
             assert!(Format::of(path).is_some(), "{path}");
             assert_eq!(crate::lang::Lang::of(path), None, "{path}");
         }
