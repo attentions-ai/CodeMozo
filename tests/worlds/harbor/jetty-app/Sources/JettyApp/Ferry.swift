@@ -23,6 +23,11 @@ extension Jetty {  // => ref jetty-kit:Sources/JettyKit/Jetty.swift::Jetty
 extension String {
     /// The name of a boat, as a harbor writes it.
     var boatName: String { uppercased() }
+
+    /// Adds as many knots as a line has. Code that cannot see this module calls Swift's own `append`.
+    mutating func append(knots: Int) {
+        append(String(repeating: "o", count: knots))
+    }
 }
 
 func board(_ boats: [Boat], at jetty: Jetty) -> String {  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat; ref jetty-kit:Sources/JettyKit/Jetty.swift::Jetty

@@ -83,12 +83,21 @@ pub fn read(source: &str, module: &str) -> Result<Module> {
             spaces.push((name, module.to_string(), 0));
         }
     }
+    let exports = spaces.iter().map(|(name, ..)| name.clone()).collect();
+    // An extension is listed too, though it declares no name: then only files that import its
+    // module call its methods.
+    for stmt in &body {
+        if let Stmt::Class(c) = stmt
+            && c.decorators.iter().any(|d| is_name(d, "methods"))
+        {
+            spaces.push((c.name.clone(), module.to_string(), 0));
+        }
+    }
     let mut out = Vec::new();
     // The names of the file's own module come first: they hide those of an import.
     out.push(Stmt::From { dotted: module.to_string(), up: 0, names: Vec::new(), all: true, line: 1 });
     out.extend(imports);
     out.extend(body);
-    let exports = spaces.iter().map(|(name, ..)| name.clone()).collect();
     Ok(Module {
         doc: None,
         body: out,
@@ -1556,8 +1565,9 @@ mod tests {
         let coil = function(&part.body, "coil");
         assert!(has(coil, "extension"));
         assert!(coil.params[0].hint.as_ref().is_some_and(|h| is_name(h, "Ship")));
-        // An extension declares no name of the module.
-        assert!(m.spaces.is_empty());
+        // An extension declares no name of the module, but it is in the module.
+        assert!(m.exports.as_ref().is_some_and(|e| e.is_empty()));
+        assert!(m.spaces.iter().any(|(n, s, _)| n == "Ship" && s == "M"));
     }
 
     #[test]

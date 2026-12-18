@@ -34,7 +34,9 @@ open class Jetty {
     }
 
     open func welcome(_ boat: Boat) -> String {  // => ref Sources/JettyKit/Boat.swift::Boat
-        return "\(boat.name) ties up at \(name)"  // => field ::Jetty.name; field Sources/JettyKit/Boat.swift::Boat.name
+        var line: String = "\(boat.name) ties up at \(name)"  // => field ::Jetty.name; field Sources/JettyKit/Boat.swift::Boat.name
+        line.append("!")
+        return line
     }
 
     public class func build(posts count: Int) -> Jetty {  // => ref ::Jetty
