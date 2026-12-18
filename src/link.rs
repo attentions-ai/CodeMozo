@@ -1021,8 +1021,8 @@ impl<'a> Linker<'a> {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         // C#: the first parameter of an extension method, `this Ship ship`, is no object of the class.
         let is_static = has_decorator(f, "staticmethod") || has_decorator(f, "extension");
-        // Kotlin: an extension function's code names the members of its object without `this`.
-        layer.receiver = has_decorator(f, "extension") && self.n.world.files[env.file].lang == Lang::Kotlin;
+        // Kotlin and Dart: the code of an extension names the members of its object without `this`.
+        layer.receiver = has_decorator(f, "extension") && matches!(self.n.world.files[env.file].lang, Lang::Kotlin | Lang::Dart);
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
                 && !is_static
@@ -2150,7 +2150,7 @@ impl<'a> Linker<'a> {
         {
             return self.attr(one(Ty::Class(class)), name, line, role, env);
         }
-        if lang == Lang::Kotlin
+        if matches!(lang, Lang::Kotlin | Lang::Dart)
             && !env.typing
             && let Some(val) = self.receiver_member(name, line, role, env)
         {
