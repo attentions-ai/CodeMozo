@@ -2,6 +2,7 @@
 //! the routes of every FastAPI app. `web.rs` then finds the route for each call.
 
 use super::*;
+use crate::settings::Read;
 use crate::text::{Site, Unknown};
 use crate::web::{Ask, Entry, Mount, RouteAt};
 
@@ -219,6 +220,35 @@ impl<'a> Linker<'a> {
                 matches!(d, Def::Class(c) if c.bases.iter().any(|b| last_name(&b.value) == Some("BaseSettings")))
             })
         })
+    }
+
+    /// The settings that the settings classes of pydantic read: each field reads the setting of its
+    /// name, in any case, after the class's `env_prefix`. A class or field that names its settings
+    /// in another way that is not plain in the code reads none that the map can know.
+    pub(super) fn settings_classes(&mut self) -> Vec<Read> {
+        let n = self.n;
+        let mut out = Vec::new();
+        for class in 0..n.symbols.len() {
+            let symbol = &n.symbols[class];
+            if symbol.kind != Kind::Class || n.world.files[symbol.file].lang != Lang::Python {
+                continue;
+            }
+            let Some(Def::Class(c)) = symbol.defs.iter().find(|d| matches!(d, Def::Class(_))) else { continue };
+            if c.bases.is_empty() || !self.is_settings(class) {
+                continue;
+            }
+            let Some((prefix, any_case)) = settings_options(c) else { continue };
+            for stmt in &c.body {
+                let Stmt::Assign { targets, hint: Some(_), value } = stmt else { continue };
+                let [Expr { kind: ExprKind::Name(field), line, .. }] = &targets[..] else { continue };
+                if field.starts_with('_') || field == "model_config" || value.as_ref().is_some_and(names_itself) {
+                    continue;
+                }
+                let from = n.member(class, field).unwrap_or(class);
+                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), any_case });
+            }
+        }
+        out
     }
 
     pub(super) fn only_default(&self, val: &mut Val, targets: &[Expr], file: FileId) {
@@ -592,7 +622,7 @@ impl<'a> Linker<'a> {
         }
         // Settings that are read by name
         let setting = match name {
-            "os.getenv" | "os.environ.get" => true,
+            _ if self.n.world.files[env.file].lang.spec().settings.contains(&name) => true,
             "pydantic.Field" | "pydantic.fields.Field" | "dataclasses.field" => {
                 let default = arg(args, given, "default", (!name.starts_with("data")).then_some(0));
                 let factory = || args.iter().position(|a| a.name.as_deref() == Some("default_factory"));
@@ -628,12 +658,15 @@ impl<'a> Linker<'a> {
             Some(Ty::Text(t)) => t.as_known().filter(|t| !t.is_empty()),
             _ => None,
         });
-        Some(self.setting(key, default, env))
+        Some(self.setting(key, default, line, env))
     }
 
     /// The value of an environment variable
-    pub(super) fn setting(&self, name: &str, default: Option<String>, env: &Env<'a>) -> Val {
+    pub(super) fn setting(&mut self, name: &str, default: Option<String>, line: Line, env: &Env<'a>) -> Val {
         let repo = self.n.world.files[env.file].repo;
+        if env.emit && line > 0 {
+            self.reads.insert(Read { from: env.from, file: env.file, line, name: name.to_string(), any_case: false });
+        }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
     }
 
@@ -729,4 +762,62 @@ fn filled(text: &Text, function: SymId, bound: &HashMap<String, Vec<Text>>) -> V
         Piece::Param { function: f, name, .. } if *f == function => bound.get(name).cloned(),
         _ => None,
     })
+}
+
+/// The options of a settings class of pydantic that change the names of its settings: the
+/// `env_prefix` of its `model_config` or its inner `class Config`, and whether case counts. None
+/// when they are not plain in the code.
+fn settings_options(c: &Class) -> Option<(String, bool)> {
+    let (mut prefix, mut any_case) = (String::new(), true);
+    let mut option = |name: &str, value: &Expr| -> Option<()> {
+        match name {
+            "env_prefix" => match &value.kind {
+                ExprKind::Text(text) => prefix = text.clone(),
+                _ => return None,
+            },
+            // `True` and `False` are not told apart, so case counts either way: a setting written
+            // in another case is not linked.
+            "case_sensitive" => any_case = false,
+            "alias_generator" => return None,
+            _ => {}
+        }
+        Some(())
+    };
+    for stmt in &c.body {
+        match stmt {
+            Stmt::Assign { targets, value, .. } if matches!(&targets[..], [Expr { kind: ExprKind::Name(n), .. }] if n == "model_config") => {
+                match value.as_ref().map(|v| &v.kind) {
+                    Some(ExprKind::Call(_, args)) => {
+                        for a in args {
+                            option(a.name.as_deref()?, &a.value)?;
+                        }
+                    }
+                    Some(ExprKind::Dict(pairs)) => {
+                        for (key, value) in pairs {
+                            let Some(Expr { kind: ExprKind::Text(key), .. }) = key else { return None };
+                            option(key, value)?;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Stmt::Class(inner) if inner.name == "Config" => {
+                for stmt in &inner.body {
+                    if let Stmt::Assign { targets, value: Some(value), .. } = stmt
+                        && let [Expr { kind: ExprKind::Name(n), .. }] = &targets[..]
+                    {
+                        option(n, value)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((prefix, any_case))
+}
+
+/// `Field(alias="...")`: a field that names its own setting
+fn names_itself(value: &Expr) -> bool {
+    let ExprKind::Call(_, args) = &value.kind else { return false };
+    args.iter().any(|a| matches!(a.name.as_deref(), Some("alias" | "validation_alias" | "env")))
 }

@@ -21,6 +21,10 @@ pub enum Kind {
     /// A column of a table, as SQL or a migration defines it. A field of a model class is a
     /// variable.
     Column,
+    /// A setting that a config file gives, as `LOG_LEVEL` in a `.env` file
+    Setting,
+    /// A program that a config file runs, as a service of Docker Compose
+    Service,
 }
 
 impl Kind {
@@ -33,6 +37,8 @@ impl Kind {
             Kind::Variable => "variable",
             Kind::Table => "table",
             Kind::Column => "column",
+            Kind::Setting => "setting",
+            Kind::Service => "service",
         }
     }
 }

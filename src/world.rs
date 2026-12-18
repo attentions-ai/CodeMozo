@@ -1,6 +1,7 @@
 //! Finds the repositories and reads every file in them. Never runs or changes anything.
 
 use crate::facts::{Expr, ExprKind, Module, Stmt};
+use crate::format::{Config, Format};
 use crate::lists::{self, Entry};
 use crate::lang::powerbuilder::pbl;
 use crate::lang::{csharp, golang, java, powerbuilder, python};
@@ -29,6 +30,16 @@ pub struct World {
     pub repos: Vec<Repo>,
     pub files: Vec<File>,
     pub lists: Vec<List>,
+    /// Files of the formats that say how code runs, as `.env` and Docker Compose
+    pub configs: Vec<ConfigFile>,
+}
+
+/// A file of settings or services, and what it holds
+pub struct ConfigFile {
+    pub repo: RepoId,
+    pub path: String,
+    pub format: Format,
+    pub config: Config,
 }
 
 /// A YAML file that gives names to web addresses
@@ -180,7 +191,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             }
         }
     }
-    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new() };
+    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new() };
     let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
         .into_iter()
         .map(|(name, root)| {
@@ -213,6 +224,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let c_paths: Vec<String> = c_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let macros = crate::lang::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
     drop(c_sources);
+    // Where each repository is, to know which one a config file names
+    let homes: Vec<PathBuf> = listed.iter().map(|(_, root, _)| root.canonicalize().unwrap_or_else(|_| root.clone())).collect();
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
@@ -264,6 +277,23 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             let entries = std::fs::read_to_string(path).map(|text| lists::read(&text)).unwrap_or_default();
             if !entries.is_empty() {
                 world.lists.push(List { repo, path: inside, entries });
+            }
+        }
+        for path in &paths {
+            let inside = relative(&root, path);
+            let Some(format) = Format::of(&inside) else { continue };
+            if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
+                continue;
+            }
+            let mut config = std::fs::read_to_string(path).map(|text| (format.spec().read)(&text)).unwrap_or_default();
+            let folder = path.parent().unwrap_or(&root);
+            for service in &mut config.services {
+                for place in service.build.iter_mut().chain(service.env_files.iter_mut()) {
+                    place.found = found(&homes, folder, &place.path);
+                }
+            }
+            if config != Config::default() {
+                world.configs.push(ConfigFile { repo, path: inside, format, config });
             }
         }
         let (offers, needs) = packaging(&root, &paths, &files);
@@ -649,6 +679,14 @@ fn join_path(dir: &str, path: &str) -> String {
 /// The packages that Composer or Go copies into a repository: code of others
 fn is_vendor(dir: &Path) -> bool {
     dir.file_name().is_some_and(|n| n == "vendor") && (dir.join("autoload.php").is_file() || dir.join("modules.txt").is_file())
+}
+
+/// The repository that holds a folder or file that a config file in `folder` names, and its path
+/// there. Nothing when it is in none of the repositories read.
+fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String)> {
+    let target = folder.join(path).canonicalize().ok()?;
+    let (repo, home) = homes.iter().enumerate().filter(|(_, h)| target.starts_with(h)).max_by_key(|(_, h)| h.as_os_str().len())?;
+    Some((repo, relative(home, &target)))
 }
 
 fn relative(root: &Path, path: &Path) -> String {
