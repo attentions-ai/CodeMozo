@@ -7,7 +7,7 @@
 //! the use stays unresolved, and the repository gets a question.
 
 use crate::ask::{Answer, Answers};
-use crate::facts::{ExprKind, Line, Stmt, TableHow};
+use crate::facts::{Arg, Class, Expr, ExprKind, Line, Stmt, TableHow};
 use crate::map::{AddressUse, Link, LinkKind, Question, Unresolved};
 use crate::names::{Def, Kind, Names, Step, SymId};
 use crate::world::{FileId, Lang, RepoId};
@@ -40,28 +40,296 @@ fn split(name: &str) -> (Option<String>, String) {
     }
 }
 
-/// The table that a model class is: `__tablename__ = "berths"`, or SQLModel's `table=True`, which
-/// names it after the class.
-fn model_table(n: &Names, class: SymId) -> Option<String> {
-    let symbol = &n.symbols[class];
-    if n.world.files[symbol.file].lang != Lang::Python {
-        return None;
+/// The tables that model classes are, with each name the table can go by: a model that names its
+/// table has one, and one named after its class has the names that the usual ways of naming give.
+///
+/// - Python: SQLAlchemy's `__tablename__`, SQLModel's `table=True`, and Django's models, as
+///   `app_model` or `Meta.db_table`.
+/// - Java and Kotlin: JPA's `@Entity`, named by `@Table(name = ...)`.
+/// - TypeScript: TypeORM's `@Entity("name")` and `@ViewEntity`.
+/// - C#: Entity Framework's `[Table("name")]`, the name of a `DbSet<T>`, and `ToTable("name")` in an
+///   `IEntityTypeConfiguration<T>`. `links` say which class each of these means.
+fn model_tables(n: &Names, links: &[Link]) -> HashMap<SymId, Vec<String>> {
+    let mut out: HashMap<SymId, Vec<String>> = HashMap::new();
+    // C#: the classes that each line of a file names, to know which class `DbSet<Ship>` means
+    let mut named: HashMap<(FileId, Line), Vec<SymId>> = HashMap::new();
+    for l in links {
+        if n.symbols[l.to].kind == Kind::Class {
+            named.entry((n.symbols[l.from].file, l.line)).or_default().push(l.to);
+        }
     }
-    for def in &symbol.defs {
-        let Def::Class(c) = def else { continue };
-        for stmt in &c.body {
-            if let Stmt::Assign { targets, value: Some(value), .. } = stmt
-                && targets.iter().any(|t| matches!(&t.kind, ExprKind::Name(n) if n == "__tablename__"))
-                && let ExprKind::Text(table) = &value.kind
-            {
-                return Some(table.clone());
+    let class_at = |file: FileId, hint: &Expr| -> Option<SymId> {
+        let name = last_name(hint)?;
+        named.get(&(file, hint.line))?.iter().copied().find(|&c| n.symbols[c].name() == name.trim_end_matches("`1"))
+    };
+    let (mut sets, mut configured): (HashMap<SymId, String>, HashMap<SymId, Option<String>>) = Default::default();
+    for (id, s) in n.symbols.iter().enumerate() {
+        if s.kind != Kind::Class {
+            continue;
+        }
+        let file = s.file;
+        for def in &s.defs {
+            let Def::Class(c) = def else { continue };
+            let names = match n.world.files[file].lang {
+                Lang::Python => python_model(n, file, c),
+                Lang::Java | Lang::Kotlin => jpa_entity(c),
+                Lang::TypeScript => typeorm_entity(c),
+                Lang::CSharp => {
+                    for (set, entity) in db_sets(c) {
+                        if let Some(entity) = class_at(file, entity) {
+                            sets.entry(entity).or_insert(set);
+                        }
+                    }
+                    if let Some((entity, table)) = configuration(c)
+                        && let Some(entity) = class_at(file, entity)
+                    {
+                        configured.insert(entity, table);
+                    }
+                    table_attribute(c).into_iter().collect()
+                }
+                _ => Vec::new(),
+            };
+            if !names.is_empty() {
+                out.insert(id, names);
+                break;
             }
         }
-        if c.bases.iter().any(|a| a.name.as_deref() == Some("table") && matches!(a.value.kind, ExprKind::Plain)) {
-            return Some(c.name.to_lowercase());
+    }
+    // C#: `ToTable` before `[Table]`, and that before the name of the `DbSet`
+    for (entity, set) in sets {
+        out.entry(entity).or_insert_with(|| vec![set]);
+    }
+    for (entity, table) in configured {
+        match table {
+            Some(table) => drop(out.insert(entity, vec![table])),
+            None => drop(out.entry(entity).or_insert_with(|| vec![n.symbols[entity].name().to_string()])),
         }
     }
-    None
+    out
+}
+
+/// The last name of a name or of a dotted name, as `Table` in `jakarta.persistence.Table`
+fn last_name(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(name) | ExprKind::Attr(_, name) => Some(name),
+        ExprKind::Index(of, _) | ExprKind::Call(of, _) => last_name(of),
+        _ => None,
+    }
+}
+
+fn text(e: &Expr) -> Option<&str> {
+    if let ExprKind::Text(t) = &e.kind { Some(t) } else { None }
+}
+
+/// The table name with its schema, when it has one
+fn in_schema(name: &str, schema: Option<&str>) -> String {
+    match schema {
+        Some(schema) if !schema.is_empty() => format!("{schema}.{name}"),
+        _ => name.to_string(),
+    }
+}
+
+/// The names a table named after its class can have: `ShipType` is `ship_type` in Spring, Hibernate
+/// and TypeORM, and `shiptype` where the name is the class's.
+fn named_after(class: &str) -> Vec<String> {
+    let chars: Vec<char> = class.chars().collect();
+    let mut snake = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let before = i.checked_sub(1).map(|b| chars[b]);
+        let after = chars.get(i + 1);
+        let starts_word = c.is_uppercase()
+            && (before.is_some_and(|b| b.is_lowercase() || b.is_ascii_digit())
+                || before.is_some_and(|b| b.is_uppercase()) && after.is_some_and(|a| a.is_lowercase()));
+        if starts_word {
+            snake.push('_');
+        }
+        snake.extend(c.to_lowercase());
+    }
+    let plain = class.to_lowercase();
+    if snake == plain { vec![plain] } else { vec![snake, plain] }
+}
+
+/// The value of a named part of an annotation or a call: `name = "x"`, `{ name: "x" }` or `Schema = "x"`
+fn named<'e>(parts: &'e [Expr], args: &'e [Arg], key: &str) -> Option<&'e str> {
+    let in_dict = |e: &'e Expr| match &e.kind {
+        ExprKind::Dict(pairs) => pairs.iter().find_map(|(k, v)| {
+            let k = k.as_ref()?;
+            let name = text(k).or(if let ExprKind::Name(n) = &k.kind { Some(n.as_str()) } else { None })?;
+            (name == key).then(|| text(v)).flatten()
+        }),
+        _ => None,
+    };
+    parts.iter().find_map(in_dict).or_else(|| {
+        args.iter().find_map(|a| match a.name.as_deref() {
+            Some(name) if name == key => text(&a.value),
+            None => in_dict(&a.value),
+            _ => None,
+        })
+    })
+}
+
+/// Python: SQLAlchemy's `__tablename__ = "berths"`, SQLModel's `table=True`, which names the table
+/// after the class, and Django's models
+fn python_model(n: &Names, file: FileId, c: &Class) -> Vec<String> {
+    for stmt in &c.body {
+        if let Stmt::Assign { targets, value: Some(value), .. } = stmt
+            && targets.iter().any(|t| matches!(&t.kind, ExprKind::Name(n) if n == "__tablename__"))
+            && let Some(table) = text(value)
+        {
+            return vec![table.to_string()];
+        }
+    }
+    if c.bases.iter().any(|a| a.name.as_deref() == Some("table") && matches!(a.value.kind, ExprKind::Plain)) {
+        return vec![c.name.to_lowercase()];
+    }
+    django_model(n, file, c).into_iter().collect()
+}
+
+/// Django: a model of a file that imports Django has the table `app_model`, where the app is the
+/// folder of its `models.py` or of its `models` folder, unless its `Meta` names it with `db_table`.
+/// An abstract model and a proxy have none of their own.
+fn django_model(n: &Names, file: FileId, c: &Class) -> Option<String> {
+    let is_model = |a: &Arg| match &a.value.kind {
+        ExprKind::Attr(on, name) => name == "Model" && matches!(&on.kind, ExprKind::Name(m) if m == "models"),
+        ExprKind::Name(name) => name == "Model",
+        _ => false,
+    };
+    if !c.bases.iter().any(is_model) {
+        return None;
+    }
+    let django = n.world.files[file].module.body.iter().any(|s| match s {
+        Stmt::From { dotted, .. } | Stmt::Import { dotted, .. } => dotted == "django" || dotted.starts_with("django."),
+        _ => false,
+    });
+    if !django {
+        return None;
+    }
+    let meta = c.body.iter().find_map(|s| if let Stmt::Class(m) = s && m.name == "Meta" { Some(m) } else { None });
+    let setting = |key: &str| {
+        meta?.body.iter().find_map(|s| match s {
+            Stmt::Assign { targets, value: Some(value), .. } if targets.iter().any(|t| matches!(&t.kind, ExprKind::Name(n) if n == key)) => Some(value),
+            _ => None,
+        })
+    };
+    // `abstract = True`: the reader keeps `True` and `False` alike, and only `True` is ever written.
+    if ["abstract", "proxy"].iter().any(|key| setting(key).is_some_and(|v| matches!(v.kind, ExprKind::Plain))) {
+        return None;
+    }
+    if let Some(table) = setting("db_table").and_then(text) {
+        return Some(table.to_string());
+    }
+    let app = match setting("app_label").and_then(text) {
+        Some(app) => app.to_string(),
+        None => {
+            let path = &n.world.files[file].path;
+            let mut folders = path.split('/').rev().skip(1);
+            let folder = folders.next()?;
+            match folder == "models" {
+                true => folders.next()?.to_string(),
+                false => folder.to_string(),
+            }
+        }
+    };
+    Some(format!("{app}_{}", c.name.to_lowercase()))
+}
+
+/// JPA: `@Entity` with `@Table(name = "berths", schema = "harbor")`, or `@Entity(name = "Berth")`,
+/// or else named after the class
+fn jpa_entity(c: &Class) -> Vec<String> {
+    let annotation = |name: &str| {
+        c.decorators.iter().find_map(|d| match &d.kind {
+            ExprKind::Other(parts) if parts.first().and_then(last_name) == Some(name) => Some(&parts[1..]),
+            _ => None,
+        })
+    };
+    let Some(entity) = annotation("Entity") else { return Vec::new() };
+    if let Some(table) = annotation("Table")
+        && let Some(name) = named(table, &[], "name")
+    {
+        return vec![in_schema(name, named(table, &[], "schema"))];
+    }
+    match named(entity, &[], "name") {
+        Some(name) => vec![name.to_string()],
+        None => named_after(&c.name),
+    }
+}
+
+/// TypeORM: `@Entity("berths")`, `@Entity({ name: "berths", schema: "harbor" })` or `@Entity()`,
+/// which names it after the class; and the same for `@ViewEntity`
+fn typeorm_entity(c: &Class) -> Vec<String> {
+    for d in &c.decorators {
+        let ExprKind::Call(callee, args) = &d.kind else { continue };
+        if !matches!(last_name(callee), Some("Entity" | "ViewEntity")) {
+            continue;
+        }
+        let first = args.first().filter(|a| a.name.is_none()).and_then(|a| text(&a.value));
+        let name = first.or_else(|| named(&[], args, "name")).or_else(|| named(&[], args, "tableName"));
+        return match name {
+            Some(name) => vec![in_schema(name, named(&[], args, "schema"))],
+            None => named_after(&c.name),
+        };
+    }
+    Vec::new()
+}
+
+/// Entity Framework: `[Table("berths", Schema = "harbor")]`
+fn table_attribute(c: &Class) -> Option<String> {
+    c.decorators.iter().find_map(|d| {
+        let ExprKind::Call(callee, args) = &d.kind else { return None };
+        if !matches!(last_name(callee), Some("Table" | "TableAttribute")) {
+            return None;
+        }
+        let name = args.iter().find(|a| a.name.is_none()).and_then(|a| text(&a.value))?;
+        Some(in_schema(name, named(&[], args, "Schema")))
+    })
+}
+
+/// Entity Framework: each `DbSet<Ship> Ships` of a class, with the name, which names the table, and
+/// the type of the entity
+fn db_sets(c: &Class) -> Vec<(String, &Expr)> {
+    c.body
+        .iter()
+        .filter_map(|s| {
+            let Stmt::Assign { targets, hint: Some(hint), .. } = s else { return None };
+            let ExprKind::Index(of, types) = &hint.kind else { return None };
+            if !matches!(last_name(of), Some("DbSet`1" | "DbSet" | "IDbSet`1")) {
+                return None;
+            }
+            let [ExprKind::Name(set)] = targets.iter().map(|t| &t.kind).collect::<Vec<_>>()[..] else { return None };
+            Some((set.clone(), types.first()?))
+        })
+        .collect()
+}
+
+/// Entity Framework: a class that is `IEntityTypeConfiguration<Ship>`, with the table that its
+/// `ToTable("ships")` names, if it does
+fn configuration(c: &Class) -> Option<(&Expr, Option<String>)> {
+    let entity = c.bases.iter().find_map(|b| match &b.value.kind {
+        ExprKind::Index(of, types) if last_name(of).is_some_and(|n| n.starts_with("IEntityTypeConfiguration")) => types.first(),
+        _ => None,
+    })?;
+    let mut table = None;
+    let mut bodies: Vec<&[Stmt]> = vec![&c.body];
+    let mut exprs: Vec<&Expr> = Vec::new();
+    while let Some(body) = bodies.pop() {
+        for stmt in body {
+            let (e, b) = stmt.parts();
+            exprs.extend(e);
+            bodies.extend(b);
+        }
+    }
+    while let Some(e) = exprs.pop() {
+        if let ExprKind::Call(callee, args) = &e.kind
+            && matches!(&callee.kind, ExprKind::Attr(_, m) if m == "ToTable")
+        {
+            let mut plain = args.iter().filter(|a| a.name.is_none()).filter_map(|a| text(&a.value));
+            if let Some(name) = plain.next() {
+                table = Some(in_schema(name, plain.next().or_else(|| named(&[], args, "schema"))));
+            }
+        }
+        exprs.extend(e.parts());
+    }
+    Some((entity, table))
 }
 
 /// `links` are the links found so far: they show whose models a repository uses.
@@ -71,17 +339,20 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     // Every definition of each table, by its name in lower case
     let mut tables: HashMap<String, Vec<Table>> = HashMap::new();
     let mut model_files: HashSet<FileId> = HashSet::new();
+    let models = model_tables(n, links);
     for (id, s) in n.symbols.iter().enumerate() {
-        let name = match s.kind {
-            Kind::Table => s.qual.clone(),
-            Kind::Class => match model_table(n, id) {
-                Some(name) => name,
+        let names = match s.kind {
+            Kind::Table => vec![s.qual.clone()],
+            Kind::Class => match models.get(&id) {
+                Some(names) => names.clone(),
                 None => continue,
             },
             _ => continue,
         };
-        let (schema, bare) = split(&name);
-        tables.entry(bare).or_default().push(Table { symbol: id, repo: repo_of(id), schema });
+        for name in names {
+            let (schema, bare) = split(&name);
+            tables.entry(bare).or_default().push(Table { symbol: id, repo: repo_of(id), schema });
+        }
         model_files.insert(s.file);
     }
     let mut out = Followed::default();
