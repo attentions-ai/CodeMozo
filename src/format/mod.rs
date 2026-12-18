@@ -13,6 +13,7 @@ use crate::world::RepoId;
 
 pub mod yaml;
 
+pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
@@ -60,6 +61,7 @@ macro_rules! formats {
 
 // The first format that claims a file reads it.
 formats! {
+    AppSettings => appsettings::SPEC,
     Compose => compose::SPEC,
     Dockerfile => dockerfile::SPEC,
     Env => env::SPEC,
