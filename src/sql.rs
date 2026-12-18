@@ -988,6 +988,14 @@ public partial class Initial : Migration {
         assert_eq!(uses, [("id".to_string(), vec![vec!["docks".to_string()]], TableHow::Refers)]);
     }
 
+    /// The grammar reads a constraint before the columns as a column, and loses the columns after it.
+    /// It must at least not make a column named CONSTRAINT.
+    #[test]
+    fn a_constraint_before_the_columns_is_no_column() {
+        let module = read("CREATE TABLE berths (\n  CONSTRAINT berths_pkey PRIMARY KEY (id),\n  id int\n);").unwrap();
+        assert!(module.column_defs.iter().all(|d| !d.name.eq_ignore_ascii_case("constraint")));
+    }
+
     /// Prints the columns that a file defines and names: `SQL_FILE=x.sql`
     #[test]
     #[ignore]

@@ -213,6 +213,13 @@ impl Reader<'_> {
     }
 
     fn define(&self, table: &str, name: Node, found: &mut Found) {
+        // The grammar reads a constraint before the columns, as `CONSTRAINT pk PRIMARY KEY (id)`, as a
+        // column of that name. No column has an unquoted name that SQL keeps for itself.
+        let written = &self.source[name.byte_range()];
+        const KEPT: [&str; 7] = ["constraint", "primary", "unique", "foreign", "check", "exclude", "key"];
+        if KEPT.contains(&written.to_lowercase().as_str()) {
+            return;
+        }
         let column = ColumnDef { table: table.to_string(), name: self.text(name), line: self.line(name) };
         if !column.name.is_empty() && !found.column_defs.contains(&column) {
             found.column_defs.push(column);
