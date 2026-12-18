@@ -261,6 +261,12 @@ fn walk<'s>(node: Node, source: &'s str, first: Line, found: &mut Found, ctes: &
                 }
             }
         }
+        // In a part the grammar could not read, a table named with a word of SQL, as `language`, is
+        // read as that word. After `REFERENCES` it can only be the table.
+        kind if kind.starts_with("keyword_") && node.prev_sibling().is_some_and(|b| b.kind() == "keyword_references") => {
+            let name = source[node.byte_range()].trim_matches(['"', '`']).to_string();
+            found.uses.push(TableUse { name, line: line(node), how: TableHow::Refers });
+        }
         _ => {}
     }
     let mut cursor = node.walk();
@@ -737,6 +743,10 @@ mod tests {
         let module = read("CREATE TABLE film (\n  id int unsigned NOT NULL AUTO_INCREMENT,\n  CONSTRAINT fk FOREIGN KEY (id) REFERENCES `language` (id) ON DELETE RESTRICT\n) ENGINE=InnoDB;\n").unwrap();
         let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
         assert_eq!(used, [("language", 3, TableHow::Refers)]);
+        // `language` is a word of SQL too, and this table is not read in full.
+        let module = read("CREATE TABLE film (\n  rating ENUM('G','PG') DEFAULT 'G',\n  extras SET('a','b') DEFAULT NULL,\n  \
+                           CONSTRAINT fk FOREIGN KEY (language_id) REFERENCES language (language_id) ON DELETE RESTRICT\n) ENGINE=InnoDB;\n").unwrap();
+        assert_eq!(module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect::<Vec<_>>(), [("language", 4, TableHow::Refers)]);
         // Statements the grammar cannot read, whose first words still say what they do
         let module = read("ALTER TABLE ONLY public.berths ALTER COLLATE \"x\" ~~ weird;\n\
                            DELETE FROM bookings b USING berths ~~ x WHERE b.id = 1;\n\
@@ -760,7 +770,8 @@ mod tests {
             println!("{}{field}{}{leaf} @{}", "  ".repeat(depth), n.kind(), n.start_position().row + 1);
             let mut cursor = n.walk();
             for (i, c) in n.children(&mut cursor).enumerate() {
-                if c.is_named() {
+                // `SQL_ALL=1` shows the words that are not named too
+                if c.is_named() || std::env::var("SQL_ALL").is_ok() {
                     show(c, depth + 1, n.field_name_for_child(i as u32), source);
                 }
             }
