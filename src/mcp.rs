@@ -426,6 +426,8 @@ fn tools() -> Value {
         "description": "The file with answers about addresses. Without it: codezen.answers.toml next to the map",
     });
     let looks = json!({ "readOnlyHint": true, "openWorldHint": false });
+    // Every kind of link that the map holds, so that none is left out when a kind is added
+    let kinds: Vec<&str> = LinkKind::ALL.iter().map(|k| k.as_str()).collect();
     let writes = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false });
     json!([
         {
@@ -515,7 +517,7 @@ fn tools() -> Value {
                 "properties": {
                     "kind": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["import", "call", "ref", "relation", "inherits", "overrides", "web"] },
+                        "items": { "type": "string", "enum": kinds },
                         "description": "Only these kinds",
                     },
                     "path": { "type": "string", "description": "Only links from or to a file whose path holds this" },

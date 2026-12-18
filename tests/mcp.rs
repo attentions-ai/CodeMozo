@@ -2,6 +2,7 @@
 
 use codezen::ask::Answers;
 use codezen::breaks::{Graph, Show};
+use codezen::map::LinkKind;
 use codezen::mcp::Server;
 use codezen::{link, store, world};
 use serde_json::{Value, json};
@@ -170,6 +171,18 @@ fn links_come_a_page_at_a_time() {
 
     let (text, failed) = harbor.call("links", json!({ "kind": ["calls"] }));
     assert!(failed && text.contains("call, ref"), "{text}");
+
+    // Every kind of link can be asked for, tables and fields too.
+    let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+    let tool = reply["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "links").unwrap().clone();
+    let offered: Vec<&str> = tool["inputSchema"]["properties"]["kind"]["items"]["enum"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+    let all: Vec<&str> = LinkKind::ALL.iter().map(|k| k.as_str()).collect();
+    assert_eq!(offered, all);
+    for kind in ["table", "field"] {
+        let found = page(json!({ "kind": [kind], "limit": 3 }));
+        assert!(found["total"].as_u64().unwrap() > 0, "{kind}");
+        assert!(found["links"].as_array().unwrap().iter().all(|l| l["kind"] == kind), "{kind}");
+    }
 }
 
 #[test]
