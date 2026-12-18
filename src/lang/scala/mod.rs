@@ -62,6 +62,8 @@ pub fn read(source: &str) -> Result<Module> {
         known: RefCell::default(),
         selves: RefCell::default(),
         stars: RefCell::default(),
+        package: RefCell::default(),
+        opened: RefCell::default(),
     };
     let mut unit = Unit::default();
     reader.unit(root, String::new(), &mut unit);
@@ -126,6 +128,11 @@ struct Reader<'s> {
     /// The imports of all the names of something, written in a class or a function. The linker
     /// looks for such names only in the imports of the file, so they count in the whole file.
     stars: RefCell<Vec<Stmt>>,
+    /// The package of the code being read. An import may start with a name of it.
+    package: RefCell<String>,
+    /// The packages and objects that the file imports all of, as `a.b` for `import a.b._`. An
+    /// import may start with a name of one of them, as `import NoWhitespace._` after `import a._`.
+    opened: RefCell<Vec<String>>,
 }
 
 fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -263,6 +270,7 @@ impl<'s> Reader<'s> {
         let mut here = Vec::new();
         let mut objects = Vec::new();
         for c in children(node) {
+            *self.package.borrow_mut() = package.clone();
             match c.kind() {
                 "package_clause" => {
                     let name = c.child_by_field_name("name").map(|n| self.dotted(n)).unwrap_or_default();
@@ -373,11 +381,45 @@ impl<'s> Reader<'s> {
     /// upper case: `a.b` and `Outer.Inner`. `a.b.syntax._` may also be all of the object `syntax`
     /// of the package `a.b`, and `a.b.syntax.f` the `f` of that object: the one of the two that
     /// the code has counts.
+    ///
+    /// The import of all of a path that starts with a name that the file does not know may start in
+    /// the package of the code, or in a package or object that the file imports all of:
+    /// `import Common._` in the package `a.b` may be `a.b.Common._`. Each of them is given too. The
+    /// linker looks in such imports in order, and takes the first that has the name.
     fn import(&self, path: &[String], alias: Option<String>, all: bool, line: Line) -> Vec<Stmt> {
         let parts = self.full_path(path);
         if parts.is_empty() {
             return Vec::new();
         }
+        if !all && let Some(name) = parts.last() {
+            let known_as = alias.clone().unwrap_or_else(|| name.clone());
+            self.known.borrow_mut().insert(known_as, parts.join("."));
+        }
+        let mut out = self.import_at(&parts, alias.clone(), all, line);
+        let package = self.package.borrow().clone();
+        // `import harbor.knot._` in the package `harbor.rope` starts at the top.
+        let top = |first: &String| matches!(first.as_str(), "scala" | "java" | "javax") || package.split('.').next() == Some(first.as_str());
+        let relative = all && parts == path && path.first().is_some_and(|first| !top(first));
+        if relative {
+            let opened = self.opened.borrow().clone();
+            let mut starts: Vec<String> = opened.into_iter().rev().collect();
+            starts.insert(0, package.clone());
+            starts.retain(|s| !s.is_empty());
+            starts.dedup();
+            for start in starts {
+                let mut inner: Vec<String> = start.split('.').map(String::from).collect();
+                inner.extend(parts.iter().cloned());
+                out.extend(self.import_at(&inner, alias.clone(), all, line));
+            }
+        }
+        if all {
+            self.opened.borrow_mut().push(parts.join("."));
+        }
+        out
+    }
+
+    /// One import, by its whole path
+    fn import_at(&self, parts: &[String], alias: Option<String>, all: bool, line: Line) -> Vec<Stmt> {
         let class_at = parts.iter().position(|p| p.starts_with(char::is_uppercase));
         let (space, rest) = match class_at {
             Some(at) => (parts[..at].join("."), parts[at..].to_vec()),
@@ -403,7 +445,6 @@ impl<'s> Reader<'s> {
             false => format!("{space}\u{0}{}", around.join(".")),
         };
         let known_as = alias.unwrap_or_else(|| name.to_string());
-        self.known.borrow_mut().insert(known_as.clone(), parts.join("."));
         let from = |dotted| Stmt::From { dotted, up: 0, names: vec![Imported { name: name.to_string(), known_as: known_as.clone(), line }], all: false, line };
         if let (None, [around @ .., object, _]) = (class_at, &parts[..])
             && !around.is_empty()
@@ -1987,6 +2028,16 @@ mod tests {
             })
             .flatten()
             .collect()
+    }
+
+    #[test]
+    fn reads_imports_that_start_in_the_package() {
+        let m = read("package harbor.rope\n\nimport fastrope._\nimport Splice._\n").unwrap();
+        let stars: Vec<String> = m.body.iter().filter_map(|s| if let Stmt::From { dotted, all: true, .. } = s { Some(dotted.replace('\u{0}', "#")) } else { None }).collect();
+        // `Splice` may be an object of the package `harbor.rope`, or of the package `fastrope`.
+        assert!(stars.contains(&"harbor.rope#Splice".to_string()), "{stars:?}");
+        assert!(stars.contains(&"fastrope#Splice".to_string()), "{stars:?}");
+        assert!(stars.contains(&"harbor.rope.fastrope".to_string()), "{stars:?}");
     }
 
     #[test]
