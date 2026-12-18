@@ -110,7 +110,10 @@ fn it_sets_up_both_tools_and_a_second_time_changes_nothing() {
     assert_eq!(config["mcp_servers"]["codezen"]["command"].as_str(), Some(program));
     assert_eq!(config["mcp_servers"]["codezen"]["env_vars"][0].as_str(), Some("CODEZEN_MAP"));
     assert_eq!(config["hooks"]["PreToolUse"][0]["matcher"].as_str(), Some("apply_patch"));
-    assert!(home.get(".codex/AGENTS.md").contains("use the `codezen` skill"));
+    let pointer = home.get(".codex/AGENTS.md");
+    assert!(pointer.contains("use the `codezen` skill"));
+    // CodeZen reads many languages, so the line that sends Codex to it names none.
+    assert!(pointer.contains("in any language") && !pointer.contains("Python"), "{pointer}");
     let skill = home.get(".agents/skills/codezen/SKILL.md");
     assert!(skill.contains("In Codex the tools come from the `codezen` MCP server.") && skill.contains("`codezen_auditor`"));
     assert!(!skill.contains("mcp__codezen__") && !skill.contains("codezen-"), "{skill}");
