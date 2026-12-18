@@ -198,9 +198,10 @@ Tables in databases are followed too:
 Settings are followed too. Code that reads a setting, as `os.getenv("LOG_LEVEL")`, a field of a pydantic settings
 class, `process.env.LOG_LEVEL`, Go's `os.Getenv`, Java's `System.getenv` or the like in C#, PHP, Ruby, Rust, C and
 C++, is linked to each line that sets it for that code: in a `.env` file or a Dockerfile's `ENV` in its folder or a
-folder above, and in a Docker Compose service, in any repository, that is built from that code. A setting of the
-same name somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming
-a setting shows the files that still set the old name, and the code that no longer gets it.
+folder above, and in a Docker Compose service, in any repository, that is built from that code. Code that gives the
+name to a function of its own that reads it, as `must_env("PORT")`, reads it too. A setting of the same name
+somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming a setting
+shows the files that still set the old name, and the code that no longer gets it.
 
 Spring's `application.yml` and `application.properties` count for the code of their module, read with
 `@Value("${ships.port}")` or a class with `@ConfigurationProperties`, and .NET's `appsettings.json` counts for the
