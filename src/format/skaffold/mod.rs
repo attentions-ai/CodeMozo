@@ -22,7 +22,7 @@ fn read(source: &str) -> Config {
         }
         // The build of the file, and the build of each profile
         let profiles = document.get("profiles").map(Node::items).unwrap_or_default();
-        let builds = document.get("build").into_iter().chain(profiles.into_iter().filter_map(|p| p.get("build")));
+        let builds = document.get("build").into_iter().chain(profiles.iter().filter_map(|p| p.get("build")));
         for artifact in builds.flat_map(|b| b.get("artifacts").map(Node::items).unwrap_or_default()) {
             let Some((image, line)) = artifact.get("image").and_then(Node::text) else { continue };
             let (context, at) = artifact.get("context").and_then(Node::text).unwrap_or((".", line));
