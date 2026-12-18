@@ -9,7 +9,7 @@ use crate::text::{Piece, Text};
 use crate::types::*;
 use crate::web::{Send, Traffic};
 use crate::world::{FileId, Lang, World};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 mod sending;
@@ -166,6 +166,8 @@ struct Linker<'a> {
     passing: Passed,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
     traffic: Traffic,
+    /// Code that reads a setting by its name
+    reads: BTreeSet<crate::settings::Read>,
     /// C#: the type that each extension method extends
     receivers: HashMap<SymId, Val>,
     /// Rust: the traits that a type outside the code has, each with the names of those types: as
@@ -201,6 +203,7 @@ impl<'a> Linker<'a> {
             sends: HashMap::new(),
             receivers: HashMap::new(),
             traffic: Traffic::default(),
+            reads: BTreeSet::new(),
             outside_traits: HashMap::new(),
         };
         let methods = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"));
@@ -247,6 +250,9 @@ impl<'a> Linker<'a> {
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
         let web = crate::web::follow(n, &self.traffic, answers);
+        let mut reads = std::mem::take(&mut self.reads);
+        reads.extend(self.settings_classes());
+        let settings = crate::settings::follow(n, &reads, n.world.files.len() + web.files.len(), n.symbols.len());
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
@@ -288,6 +294,7 @@ impl<'a> Linker<'a> {
         links.extend(fields);
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);
+        links.extend(settings.links);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
@@ -320,6 +327,7 @@ impl<'a> Linker<'a> {
                 .iter()
                 .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty() })
                 .chain(web.files)
+                .chain(settings.files)
                 .collect(),
             symbols: n
                 .symbols
@@ -334,6 +342,7 @@ impl<'a> Linker<'a> {
                     parent: s.parent.map(real),
                     part_of: part_of.get(&id).copied(),
                 })
+                .chain(settings.symbols)
                 .collect(),
             links,
             unresolved,
@@ -1818,9 +1827,9 @@ impl<'a> Linker<'a> {
                 };
                 let is_slice = matches!(&keys[..], [Expr { kind: Slice(_), .. }]);
                 if let (Some(Ty::Outside(n)), [Expr { kind: Text(setting), .. }]) = (val.first().map(|a| &a.ty), &keys[..])
-                    && n == "os.environ"
+                    && self.n.world.files[env.file].lang.spec().setting_maps.contains(&n.as_str())
                 {
-                    return self.setting(setting, None, env);
+                    return self.setting(setting, None, base.line, env);
                 }
                 merge(&mut out, at(&val, key, is_slice));
                 out
@@ -2698,7 +2707,8 @@ impl<'a> Linker<'a> {
                         }
                         merge(&mut out, val);
                     }
-                    Kind::Module | Kind::Table | Kind::Column => {}
+                    // Settings and services are no names of the code.
+                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),

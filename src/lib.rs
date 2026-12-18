@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod breaks;
 pub mod facts;
+pub mod format;
 pub mod hook;
 pub mod install;
 pub mod lang;
@@ -13,6 +14,7 @@ pub mod mcp;
 pub mod names;
 pub mod responses;
 pub mod score;
+pub mod settings;
 pub mod store;
 pub mod tables;
 pub mod text;

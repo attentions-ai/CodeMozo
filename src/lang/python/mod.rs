@@ -14,6 +14,8 @@ pub static SPEC: Spec = Spec {
     // `from a import *` passes on no name that starts with `_`.
     hides: |name, _| name.starts_with('_'),
     loose_fields: true,
+    settings: &["os.getenv", "os.environ.get"],
+    setting_maps: &["os.environ"],
     ..Spec::DEFAULT
 };
 

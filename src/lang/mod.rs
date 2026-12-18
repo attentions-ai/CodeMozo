@@ -183,6 +183,11 @@ pub struct Spec {
     /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
     /// methods that most languages share give
     pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
+    /// Outside functions that read a setting named by their first argument, as Python's
+    /// `os.getenv("PORT")`
+    pub settings: &'static [&'static str],
+    /// Outside objects whose items are settings, as Python's `os.environ["PORT"]`
+    pub setting_maps: &'static [&'static str],
 }
 
 /// How an import names the code it brings in
@@ -229,6 +234,8 @@ impl Spec {
         java_types: false,
         jvm: false,
         methods: None,
+        settings: &[],
+        setting_maps: &[],
     };
 
     /// A language read at the shallow depth, which follows no import of everything

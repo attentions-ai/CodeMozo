@@ -195,7 +195,14 @@ Tables in databases are followed too:
   of one around it. When the column is in more than one of the tables, CodeZen says so and does not
   choose. `breaks berths.depth` asks for a column by its table.
 
-Not yet: a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs,
+Settings are followed too. Code that reads a setting, as `os.getenv("LOG_LEVEL")` or a field of a pydantic
+settings class, is linked to each line that sets it for that code: in a `.env` file in its folder or a folder
+above, and in a Docker Compose service, in any repository, that is built from that code. A setting of the same
+name somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming
+a setting shows the files that still set the old name, and the code that no longer gets it.
+
+Not yet: settings in Kubernetes, Helm, `appsettings.json` and Spring's files, settings read by languages other
+than Python, a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs,
 web calls made through a generated client, and web calls from the other languages.
 
 [The design](docs/design.md) explains the rules.

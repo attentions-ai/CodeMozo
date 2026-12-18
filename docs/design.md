@@ -6,7 +6,8 @@
 |---|---|
 | Reader | Turns each source file into plain facts: definitions, imports, calls, text. The only part that knows a language's syntax. Uses tree-sitter. |
 | Spec | Says, for each language, which files are its own and which of the linker's rules hold for it. Each language keeps its reader and its Spec in its own folder, `src/lang/<language>/`. |
-| Linker | Turns facts into links: inside a repository, across repositories, then web calls. |
+| Format | Reads a file that is not code, as `.env` or Docker Compose, into the settings and services it holds. Each format keeps its reader and its Spec in its own folder, `src/format/<format>/`. |
+| Linker | Turns facts into links: inside a repository, across repositories, then web calls, tables and settings. |
 | Questions | Lists addresses that are not in the code, with likely answers, and keeps what the user says. |
 | Store | Keeps the map in one SQLite file. |
 | Answer | Walks links backwards and prints text or JSON. |
