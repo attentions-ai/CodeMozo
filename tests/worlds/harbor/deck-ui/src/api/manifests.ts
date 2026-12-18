@@ -4,19 +4,19 @@ import axios from 'axios';
 const manifestApi = axios.create({ baseURL: import.meta.env.VITE_MANIFEST_API_URL });
 
 export interface Stamp {
-  by: string;
+  by: string;  // => field manifest-api:app/main.py::Stamp.by
 }
 
 export interface Manifest {
-  manifestId: number;
-  status: string;
-  stamp: Stamp;  // => ref ::Stamp
+  manifestId: number;  // => field manifest-api:app/main.py::ManifestOut.manifest_id
+  status: string;  // => field manifest-api:app/main.py::ManifestOut.status
+  stamp: Stamp;  // => field manifest-api:app/main.py::ManifestOut.stamp; ref ::Stamp
   // The answer has no such field.
   seen?: boolean;
 }
 
 export interface Hold {
-  holdId: number;
+  holdId: number;  // ??
 }
 
 export async function getManifest(id: number): Promise<Manifest> {  // => ref ::Manifest

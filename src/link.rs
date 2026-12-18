@@ -275,6 +275,8 @@ impl<'a> Linker<'a> {
         let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
+        let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved);
+        links.extend(fields);
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
@@ -296,6 +298,7 @@ impl<'a> Linker<'a> {
             .into_iter()
             .filter(|u| u.why.starts_with("import") || crate::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
+            .chain(maybe_fields)
             .chain(tables.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));

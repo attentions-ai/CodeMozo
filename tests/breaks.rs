@@ -139,6 +139,17 @@ fn a_column_is_found_by_its_table_and_sql_that_names_it_uses_it() {
 }
 
 #[test]
+fn a_field_of_what_a_route_answers_reaches_the_page_that_reads_it() {
+    let harbor = harbor("answer");
+    let answer = harbor.breaks("ManifestOut.status");
+    assert_eq!(direct(&answer), set(&["deck-ui Manifest.status field 12"]));
+    assert_eq!(indirect(&answer), set(&["deck-ui isOpen 2", "deck-ui load 3"]));
+    // The route reaches the page too, through the function that calls it.
+    let route = harbor.breaks("read_manifest");
+    assert!(indirect(&route).contains("deck-ui load 2"));
+}
+
+#[test]
 fn a_class_is_everything_in_it() {
     let harbor = harbor("class");
     let answer = harbor.breaks("Winch");
