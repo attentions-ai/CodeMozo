@@ -405,18 +405,27 @@ impl<'a> Names<'a> {
             }
         }
         let stem = |path: &str| path.rsplit('/').next().unwrap_or(path).rsplit_once('.').map_or(String::new(), |(s, _)| s.to_string());
+        let mut homes = Vec::new();
         for d in declared {
             let decl = &self.symbols[d];
             let there = &self.world.files[decl.file];
-            let all: Vec<SymId> = self
-                .c_defined
-                .get(&decl.qual)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|s| self.world.files[self.symbols[*s].file].repo == there.repo)
-                .filter(|s| !c_is_static(&self.symbols[*s]) || self.symbols[*s].file == decl.file)
-                .collect();
+            let defined = |repo: &dyn Fn(RepoId) -> bool| -> Vec<SymId> {
+                self.c_defined
+                    .get(&decl.qual)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|s| repo(self.world.files[self.symbols[*s].file].repo))
+                    .filter(|s| !c_is_static(&self.symbols[*s]) || self.symbols[*s].file == decl.file)
+                    .collect()
+            };
+            // `extern int splice(rope *r);` in a file of the app declares a function of a library
+            // whose headers the file includes.
+            let mut all = defined(&|r| r == there.repo);
+            if all.is_empty() {
+                let reach = self.c_repos(decl.file);
+                all = defined(&|r| reach.contains(&r));
+            }
             let home = match &all[..] {
                 [one] => Some(*one),
                 _ => {
@@ -429,9 +438,10 @@ impl<'a> Names<'a> {
                 }
             };
             if let Some(home) = home {
-                self.c_homes.insert(d, home);
+                homes.push((d, home));
             }
         }
+        self.c_homes.extend(homes);
     }
 
     /// C: each declaration, with the function that defines it
