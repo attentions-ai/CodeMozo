@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -75,6 +75,13 @@ A few rules:
   `name`, and `alias_method :weigh, :size` a method `weigh` that calls `size`. `Ship.new` calls the
   class, and `initialize` when it is written in the code. A method written outside any class can be
   called from any code. The code in `Class.new(Hull) do ... end` runs on a new kind of hull.
+- In C, `#include` imports the header beside the file, or else the one of that name in the repository,
+  or else in another repository. A function declared in a header, or with `extern` in a file, is the
+  function that defines it with code; a `static` one only its own file sees. A function that no header
+  declares is the one of the repository, or of a library whose headers the file includes. A macro that
+  takes arguments is a function and one that does not a variable, and one that stands for words of C,
+  as `#define local static`, is read through. `typedef struct hawser { ... } hawser_t` makes `hawser_t`
+  another name of the class `hawser`, whose fields are its members, and a pointer is what it points to.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
