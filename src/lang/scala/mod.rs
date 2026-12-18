@@ -371,7 +371,8 @@ impl<'s> Reader<'s> {
 
     /// One import, by its path. A package is written in lower case and a class or an object in
     /// upper case: `a.b` and `Outer.Inner`. `a.b.syntax._` may also be all of the object `syntax`
-    /// of the package `a.b`: the one of the two that the code has counts.
+    /// of the package `a.b`, and `a.b.syntax.f` the `f` of that object: the one of the two that
+    /// the code has counts.
     fn import(&self, path: &[String], alias: Option<String>, all: bool, line: Line) -> Vec<Stmt> {
         let parts = self.full_path(path);
         if parts.is_empty() {
@@ -403,7 +404,13 @@ impl<'s> Reader<'s> {
         };
         let known_as = alias.unwrap_or_else(|| name.to_string());
         self.known.borrow_mut().insert(known_as.clone(), parts.join("."));
-        vec![Stmt::From { dotted, up: 0, names: vec![Imported { name: name.to_string(), known_as, line }], all: false, line }]
+        let from = |dotted| Stmt::From { dotted, up: 0, names: vec![Imported { name: name.to_string(), known_as: known_as.clone(), line }], all: false, line };
+        if let (None, [around @ .., object, _]) = (class_at, &parts[..])
+            && !around.is_empty()
+        {
+            return vec![from(dotted), from(format!("{}\u{0}{object}", around.join(".")))];
+        }
+        vec![from(dotted)]
     }
 
     /// The whole path of an import: `_root_.a.b` is `a.b`, and `Ship._` is the path of the `Ship`
