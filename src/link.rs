@@ -2223,6 +2223,15 @@ impl<'a> Linker<'a> {
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
         }
+        // Dart and Kotlin: in an extension, a name that no code around declares can be another
+        // extension of the same object, as `log` in `extension Words on Subject<String>`.
+        if found.is_empty()
+            && matches!(lang, Lang::Kotlin | Lang::Dart)
+            && !env.typing
+            && let Some(val) = self.receiver_extension(name, line, role, env)
+        {
+            return val;
+        }
         // C#: a name that no code read declares comes from .NET or a package.
         if found.is_empty() && sharp {
             return outside(plain_name(name));
@@ -2393,6 +2402,30 @@ impl<'a> Linker<'a> {
         None
     }
 
+    /// Dart and Kotlin: an extension of the nearest receiver that has one of this name
+    fn receiver_extension(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let receivers: Vec<Val> = env
+            .layers
+            .iter()
+            .rev()
+            .filter(|l| l.receiver)
+            .filter_map(|l| match l.slots.get("this") {
+                Some(Slot::Value(v)) => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        for val in receivers {
+            let mut out = Vec::new();
+            for alt in &val {
+                out.extend(self.extension(alt, name, line, role, env).unwrap_or_default());
+            }
+            if !out.is_empty() {
+                return Some(out);
+            }
+        }
+        None
+    }
+
     /// C#: `items.Where(...)` calls an extension method, a static method of another class that
     /// takes the object as its first parameter. It counts only when that parameter's type fits the
     /// object and the file sees its namespace.
@@ -2432,6 +2465,12 @@ impl<'a> Linker<'a> {
         let likely = alt.likely || found.len() > 1 && found.iter().any(|f| self.n.symbols[*f].qual != self.n.symbols[found[0]].qual);
         let mut out = Vec::new();
         for method in found {
+            // A property gives its value, as the property of a class does.
+            if self.n.symbols[method].defs.iter().any(|d| matches!(d, Def::Function(f) if is_property(f))) {
+                self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
+                out.extend(self.returned(method, object).into_iter().map(|a| Alt { likely: a.likely || likely, ..a }));
+                continue;
+            }
             if role != Role::Callee {
                 self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
             }
