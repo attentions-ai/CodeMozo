@@ -149,6 +149,9 @@ fn mend(source: &str) -> Option<String> {
         let ending = &line[body.len()..];
         if let Some(at) = endless_body(body) {
             let (head, rest) = body.split_at(at);
+            // A comment at the end stays after the bracket.
+            let (rest, comment) = rest.split_at(comment_at(rest).unwrap_or(rest.len()));
+            let ending = &format!("{comment}{ending}");
             let rest = rest.trim();
             let call = rest.split_once(' ').is_some_and(|(word, _)| {
                 word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '?' | '!')) && word.starts_with(|c: char| c.is_ascii_lowercase())
@@ -183,6 +186,21 @@ fn endless_body(line: &str) -> Option<usize> {
                 return None;
             }
             '#' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where a comment starts on a line of code, outside any string
+fn comment_at(text: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => return Some(i),
             _ => {}
         }
     }
