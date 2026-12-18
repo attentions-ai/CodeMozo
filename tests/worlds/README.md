@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C, C++ and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -82,6 +82,13 @@ A few rules:
   takes arguments is a function and one that does not a variable, and one that stands for words of C,
   as `#define local static`, is read through. `typedef struct hawser { ... } hawser_t` makes `hawser_t`
   another name of the class `hawser`, whose fields are its members, and a pointer is what it points to.
+- In C++, a name is looked up in the namespaces around it, innermost first, then through the
+  `#include`s and `using namespace` directives of the file, and `a::b::f` is `f` in namespace `a::b`. A
+  member function written outside its class, as `int Drum::haul()`, is where its class's declaration
+  of it leads, and the one that overrides. Making an object calls its constructor; when that is
+  written in another file than the class, the class is only named. `Drum::make()` calls the
+  function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
+  `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
