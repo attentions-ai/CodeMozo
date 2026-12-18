@@ -1,0 +1,19 @@
+# Skaffold builds the image "lantern" from this repository's code, and a profile builds it again
+# with another Dockerfile in the same folder.
+apiVersion: skaffold/v4beta6
+kind: Config
+build:
+  artifacts:
+    - image: lantern
+      context: .
+profiles:
+  - name: debug
+    build:
+      artifacts:
+        - image: lantern
+          context: .
+          docker:
+            dockerfile: Dockerfile.debug
+manifests:
+  rawYaml:
+    - k8s/lantern.yaml

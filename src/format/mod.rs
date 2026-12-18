@@ -18,6 +18,7 @@ pub mod compose;
 pub mod dockerfile;
 pub mod env;
 pub mod kubernetes;
+pub mod skaffold;
 pub mod spring;
 
 /// What a format is and does
@@ -68,6 +69,7 @@ formats! {
     Env => env::SPEC,
     SpringYaml => spring::YAML,
     SpringProperties => spring::PROPERTIES,
+    Skaffold => skaffold::SPEC,
     // Last: it looks at every YAML file that no other format reads.
     Kubernetes => kubernetes::SPEC,
 }
