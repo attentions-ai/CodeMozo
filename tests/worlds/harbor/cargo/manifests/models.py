@@ -5,6 +5,10 @@ from django.db import models
 class Crate(models.Model):
     weight = models.IntegerField()
 
+    def heavier(self):
+        # Its own table: no use of another, here or in sql/old_manifests.sql
+        return models.RawSQL("SELECT count(*) FROM manifests_crate WHERE weight > %s", [self.weight])  # => field ::Crate.weight
+
 
 class Hold(models.Model):
     class Meta:

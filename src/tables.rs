@@ -380,7 +380,13 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
             let (schema, bare) = split(&used.name);
             let Some(defs) = tables.get(&bare) else { continue };
             let from = holder(n, &by_file[file], file, used.line);
-            let fits = |t: &&Table| t.symbol != from && (schema.is_none() || t.schema.is_none() || t.schema == schema);
+            // SQL inside the definition of its own table, as a model's query of its own table or a
+            // table's key to itself, is no use of another.
+            let inside = |t: &Table| std::iter::successors(Some(from), |&s| n.symbols[s].parent).any(|s| s == t.symbol);
+            if defs.iter().any(inside) {
+                continue;
+            }
+            let fits = |t: &&Table| schema.is_none() || t.schema.is_none() || t.schema == schema;
             let fit: Vec<&Table> = defs.iter().filter(fits).collect();
             if fit.is_empty() {
                 continue;
