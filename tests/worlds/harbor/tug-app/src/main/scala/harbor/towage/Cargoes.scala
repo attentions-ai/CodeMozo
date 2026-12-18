@@ -14,5 +14,7 @@ object Cargoes {
     case _ => 0
   }
 
+  def rig(line: Towline[Int]): Line = line.longer(spareLine.knots)  // => call tug-kit:src/main/scala/harbor/tug/Line.scala::Line.longer; field tug-kit:src/main/scala/harbor/tug/Line.scala::Line.knots; ref tug-kit:src/main/scala/harbor/tug/Line.scala::Line; ref tug-kit:src/main/scala/harbor/tug/package.scala::Towline; ref tug-kit:src/main/scala/harbor/tug/package.scala::spareLine
+
   def rising(tide: Tide): Boolean = tide == Tide.High || Fleet.tide().strong  // => call tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.tide; field tug-kit:src/main/scala/harbor/tug/Line.scala::Tide.High; ref tug-kit:src/main/scala/harbor/tug/Line.scala::Tide; ref tug-kit:src/main/scala/harbor/tug/Line.scala::Tide.strong
 }

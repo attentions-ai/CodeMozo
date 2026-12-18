@@ -68,7 +68,9 @@ A few rules:
   that `t` is a Tug, and `Crate(w)` names the class `Crate`. An `extension (t: Tug)` adds its methods to
   `Tug`, and so does an `implicit class Towing(val tug: Tug)`, whose methods still read the field `tug`.
   An anonymous class, as `new Vessel { }`, is named after its parent and its line: `Vessel$14`. The code
-  in the body of an `object` that has no parameters runs in `initializer`.
+  in the body of an `object` that has no parameters runs in `initializer`. A `package object tug` adds
+  its members to the package `harbor.tug`, its `val` and `type` names too: with `type Towline[+T] = Line`,
+  a `Towline[Int]` is a `Line`. An operator is a method, as `a ++ b` calls `Line.++`.
 - In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
   holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
   pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its

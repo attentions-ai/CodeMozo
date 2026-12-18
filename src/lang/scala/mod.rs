@@ -37,6 +37,7 @@ pub static SPEC: Spec = Spec {
     // A file's imports count in that file only.
     hides: |_, outside| outside,
     spaces: true,
+    space_variables: true,
     members_bare: true,
     extensions: true,
     declares: true,
@@ -1741,6 +1742,14 @@ impl<'s> Reader<'s> {
                     _ if own && is_map(&last) => name_expr("Map", base.line),
                     _ => base,
                 };
+                // The linker reads the type arguments only of lists, maps and the like. Without
+                // them, it also follows a type name set in the code: `P[Int]`, with
+                // `type P[+T] = Run[T]`, is a `Run`.
+                let last = plain_type(&base);
+                let listed = matches!(last.as_str(), "List" | "Map") || crate::lang::java::is_collection(&last) || crate::lang::java::is_map(&last);
+                if !listed {
+                    return base;
+                }
                 Index(Box::new(base), keys)
             }
             "projected_type" => {
