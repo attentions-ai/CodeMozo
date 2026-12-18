@@ -2,7 +2,7 @@ import JettyCore
 
 /// A jetty: its posts, and the boats tied to them.
 open class Jetty {
-    public static let main = Jetty(name: "main")  // => call ::Jetty; call ::Jetty.constructor
+    public static let main = Jetty(name: "main")  // => call ::Jetty.constructor
 
     public let name: String
     public var posts: [Post] = []  // => ref Sources/JettyKit/Bollard.swift::Post

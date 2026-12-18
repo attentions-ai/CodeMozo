@@ -11,12 +11,12 @@ final class Ferry: Bollard {  // => inherits jetty-kit:Sources/JettyKit/Bollard.
     }
 }
 
-extension Jetty {
+extension Jetty {  // => ref jetty-kit:Sources/JettyKit/Jetty.swift::Jetty
     /// Ties the boats that a ferry brings, and says how many posts are left.
     func ferry(_ boats: [Boat]) -> Int {  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat
         let ferry = Ferry()  // => call ::Ferry
         boats.forEach { _ = ferry.tie($0.lines) }  // => call ::Ferry.tie; field jetty-kit:Sources/JettyKit/Boat.swift::Boat.lines
-        return free  // => field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.free
+        return free  // => ref jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.free
     }
 }
 
@@ -26,7 +26,7 @@ extension String {
 }
 
 func board(_ boats: [Boat], at jetty: Jetty) -> String {  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat; ref jetty-kit:Sources/JettyKit/Jetty.swift::Jetty
-    let names = boats.map { boat in boat.name.boatName }  // => field ::String.boatName; field jetty-kit:Sources/JettyKit/Boat.swift::Boat.name
+    let names = boats.map { boat in boat.name.boatName }  // => ref ::String.boatName; field jetty-kit:Sources/JettyKit/Boat.swift::Boat.name
     _ = jetty.ferry(boats)  // => call ::Jetty.ferry
     return names.joined(separator: ", ")
 }

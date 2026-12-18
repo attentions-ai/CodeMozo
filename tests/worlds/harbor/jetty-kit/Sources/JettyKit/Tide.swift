@@ -13,6 +13,6 @@ public enum Tide: Int {
     }
 
     public static func at(hour: Int) -> Tide {  // => ref ::Tide
-        return hour < 6 ? .low : .high  // => field ::Tide.high; field ::Tide.low
+        return hour < 6 ? .low : .high  // => field ::Tide.high; field ::Tide.low; ref ::Tide
     }
 }

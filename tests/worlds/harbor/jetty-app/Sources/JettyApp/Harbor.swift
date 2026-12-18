@@ -13,7 +13,7 @@ final class Harbor: Jetty {  // => inherits jetty-kit:Sources/JettyKit/Jetty.swi
 
     override func welcome(_ boat: Boat) -> String {  // => overrides jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.welcome; ref jetty-kit:Sources/JettyKit/Boat.swift::Boat
         let base = super.welcome(boat)  // => call jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.welcome
-        return boat.weight > 10 ? base + "!" : base  // => field jetty-kit:Sources/JettyKit/Boat.swift::Boat.weight
+        return boat.weight > 10 ? base + "!" : base  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat.weight
     }
 
     func berth(_ boat: Boat) {  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat
@@ -38,7 +38,7 @@ final class Harbor: Jetty {  // => inherits jetty-kit:Sources/JettyKit/Jetty.swi
         case .low:  // => field jetty-kit:Sources/JettyKit/Tide.swift::Tide.low
             return 1
         default:
-            return tide.depth  // => field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.tide; field jetty-kit:Sources/JettyKit/Tide.swift::Tide.depth
+            return tide.depth  // => field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.tide; ref jetty-kit:Sources/JettyKit/Tide.swift::Tide.depth
         }
     }
 }
