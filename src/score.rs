@@ -161,7 +161,7 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
             let marker = match crate::world::Lang::of(&inside) {
                 // Razor: `<!-- => call ::Ship -->`, and C# comments in its code
                 Some(_) if view => "  <!-- ",
-                Some(crate::world::Lang::Python) => "  # ",
+                Some(crate::world::Lang::Python | crate::world::Lang::Ruby) => "  # ",
                 Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go | crate::world::Lang::PowerBuilder | crate::world::Lang::Kotlin | crate::world::Lang::Rust) => "  // ",
                 None => continue,
             };

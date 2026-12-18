@@ -40,6 +40,7 @@ pub enum Lang {
     PowerBuilder,
     Kotlin,
     Rust,
+    Ruby,
 }
 
 impl Lang {
@@ -58,6 +59,7 @@ impl Lang {
             "go" => Some(Lang::Go),
             "kt" => Some(Lang::Kotlin),
             "rs" => Some(Lang::Rust),
+            "rb" | "rake" => Some(Lang::Ruby),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => None,
         }
@@ -256,6 +258,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
                     Lang::Python | Lang::Java | Lang::Php | Lang::Kotlin => false,
+                    // Gems that Bundler installs into the project
+                    Lang::Ruby => path.split('/').rev().skip(1).any(|d| d == "vendor" || d == ".bundle"),
                     // What Cargo builds
                     Lang::Rust => path.split('/').rev().skip(1).any(|d| d == "target"),
                     // A `.cls` file of LaTeX
@@ -283,6 +287,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
                     Lang::Kotlin => crate::kotlin::read(source)?,
+                    Lang::Ruby => crate::ruby::read(source)?,
                     Lang::Rust => unreachable!("read above"),
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
@@ -707,10 +712,12 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn is_test(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e") || d.ends_with("Tests") || d.ends_with(".Test"))
+    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e" | "spec") || d.ends_with("Tests") || d.ends_with(".Test"))
         || name == "conftest.py"
         || name.starts_with("test_")
         || name.ends_with("_test.py")
+        || name.ends_with("_spec.rb")
+        || name.ends_with("_test.rb")
         || [".spec.", ".test.", ".e2e-spec."].iter().any(|t| name.contains(t))
 }
 

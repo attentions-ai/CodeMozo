@@ -1152,6 +1152,7 @@ impl<'a> Names<'a> {
             Lang::Go => crate::golang::BUILTINS.contains(&name),
             Lang::Kotlin => crate::kotlin::BUILTINS.contains(&name),
             Lang::Rust => crate::rust::BUILTINS.contains(&name),
+            Lang::Ruby => crate::ruby::BUILTINS.contains(&name.trim_start_matches(crate::ruby::ROOT)),
             Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
@@ -1268,7 +1269,7 @@ impl<'a> Names<'a> {
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
-            Lang::Rust => false,
+            Lang::Rust | Lang::Ruby => false,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
