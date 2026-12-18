@@ -838,6 +838,8 @@ impl<'a> Linker<'a> {
                 return Some(self.made_client(OPENAPI_QUERY, args, given, &[], env));
             }
             "@oazapfts/runtime.runtime" => return Some(self.made_client(OAZAPFTS, args, given, &["baseUrl"], env)),
+            // The query string that oazapfts puts after the path. It is empty when nothing is in it.
+            "@oazapfts/runtime/query.query" => return Some(known_text("?")),
             _ if name.starts_with("@hey-api/client-") && (name.ends_with(".createClient") || name.ends_with(".createConfig")) => {
                 return Some(self.made_client(HEY_API, args, given, &["baseUrl", "baseURL"], env));
             }

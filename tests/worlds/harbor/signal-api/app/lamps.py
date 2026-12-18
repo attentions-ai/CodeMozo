@@ -10,6 +10,11 @@ def read_lamp(lamp_id: int):
     return {"id": lamp_id}
 
 
+@router.get("/")  # => ref ::router
+def list_lamps(room: str | None = None):
+    return []
+
+
 @router.post("/{lamp_id}/dim")  # => ref ::router
 def dim_lamp(lamp_id: int):
     return {"id": lamp_id}
