@@ -22,6 +22,7 @@ pub mod score;
 pub mod shallow;
 pub mod sql;
 pub mod store;
+pub mod tables;
 pub mod text;
 pub mod types;
 pub mod typescript;

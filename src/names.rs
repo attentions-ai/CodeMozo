@@ -15,6 +15,8 @@ pub enum Kind {
     Function,
     Method,
     Variable,
+    /// A database table or view
+    Table,
 }
 
 impl Kind {
@@ -25,6 +27,7 @@ impl Kind {
             Kind::Function => "function",
             Kind::Method => "method",
             Kind::Variable => "variable",
+            Kind::Table => "table",
         }
     }
 }
@@ -54,6 +57,8 @@ pub enum Def<'a> {
     Function(&'a Function),
     Class(&'a Class),
     Value { hint: Option<&'a Expr>, value: Option<&'a Expr> },
+    /// A database table, as a `.sql` file or a migration defines it
+    Table,
 }
 
 /// One place that a proof goes through.
@@ -305,6 +310,7 @@ impl<'a> Names<'a> {
             names.modules.push(symbol);
             names.scopes.insert(symbol, Scope::default());
             names.define(&file.module.body, id, symbol);
+            names.tables(id, symbol);
         }
         names.c_file_names();
         names.namespaces();
@@ -1488,6 +1494,21 @@ impl<'a> Names<'a> {
         self.symbols.push(Symbol { file, qual, kind, line, end, parent: Some(inside), defs: vec![def] });
         self.bind(inside, name, Binding::Symbol(id), after);
         id
+    }
+
+    /// The database tables that a file defines. The code does not see them by name, so they are
+    /// not bound. A table that the file creates again is one.
+    fn tables(&mut self, file: FileId, module: SymId) {
+        for table in &self.world.files[file].module.table_defs {
+            let again = (module..self.symbols.len())
+                .find(|&s| self.symbols[s].kind == Kind::Table && self.symbols[s].file == file && self.symbols[s].qual.eq_ignore_ascii_case(&table.name));
+            if let Some(s) = again {
+                self.symbols[s].end = self.symbols[s].end.max(table.end);
+                continue;
+            }
+            let qual = table.name.clone();
+            self.symbols.push(Symbol { file, qual, kind: Kind::Table, line: table.line, end: table.end, parent: Some(module), defs: vec![Def::Table] });
+        }
     }
 
     fn bind(&mut self, inside: SymId, name: &'a str, binding: Binding<'a>, after: Line) {

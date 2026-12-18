@@ -274,6 +274,8 @@ impl<'a> Linker<'a> {
         let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
+        let tables = crate::tables::follow(n, &links, answers);
+        links.extend(tables.links);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
@@ -293,6 +295,7 @@ impl<'a> Linker<'a> {
             .into_iter()
             .filter(|u| u.why.starts_with("import") || crate::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
+            .chain(tables.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
@@ -321,7 +324,7 @@ impl<'a> Linker<'a> {
                 .collect(),
             links,
             unresolved,
-            questions: web.questions,
+            questions: web.questions.into_iter().chain(tables.questions).collect(),
         }
     }
 
@@ -2682,7 +2685,7 @@ impl<'a> Linker<'a> {
                         }
                         merge(&mut out, val);
                     }
-                    Kind::Module => {}
+                    Kind::Module | Kind::Table => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),

@@ -16,10 +16,12 @@ pub enum LinkKind {
     Inherits,
     Overrides,
     Web,
+    /// SQL that reads, writes or changes a database table
+    Table,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 8] = [
+    pub const ALL: [LinkKind; 9] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -28,6 +30,7 @@ impl LinkKind {
         LinkKind::Inherits,
         LinkKind::Overrides,
         LinkKind::Web,
+        LinkKind::Table,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -40,6 +43,7 @@ impl LinkKind {
             LinkKind::Inherits => "inherits",
             LinkKind::Overrides => "overrides",
             LinkKind::Web => "web",
+            LinkKind::Table => "table",
         }
     }
 
