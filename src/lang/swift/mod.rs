@@ -255,7 +255,8 @@ impl<'s> Reader<'s> {
             "typealias_declaration" => out.extend(self.typealias(node)),
             "import_declaration" | "directive" | "diagnostic" | "operator_declaration" | "precedence_group_declaration"
             | "associatedtype_declaration" => {}
-            _ if place != Place::Type => self.statement(node, out),
+            // A declaration that the reader does not know, as a macro's, says nothing to the linker.
+            kind if place != Place::Type && !kind.ends_with("_declaration") => self.statement(node, out),
             _ => {}
         }
     }
@@ -1610,6 +1611,12 @@ mod tests {
         assert!(matches!(&rest.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Attr(_, n) if n == "rest")));
         let g = m.body.iter().find_map(|s| if let Stmt::Assign { value: Some(v), .. } = s { Some(v) } else { None }).unwrap();
         assert!(matches!(&g.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Attr(_, n) if n == "ok")));
+    }
+
+    #[test]
+    fn a_declaration_it_does_not_know_is_left_out() {
+        let m = read("init() {}\nmacro tied() = #externalMacro(module: \"M\", type: \"T\")\nfunc f() { deinit {} }\n", "M").unwrap();
+        assert!(m.body.iter().any(|s| matches!(s, Stmt::Function(f) if f.name == "f")));
     }
 
     /// `SWIFT_FILE=x.swift cargo test print_tree -- --ignored --nocapture` shows the syntax tree.
