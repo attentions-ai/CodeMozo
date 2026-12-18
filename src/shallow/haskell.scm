@@ -16,4 +16,7 @@
 
 ; `import A.B as M` names the module `M`; an import that is not `qualified` brings its names in bare.
 (import module: (module) @import alias: (module) @alias)
-(import "qualified"? @not module: (module) @open)
+; `import M (f, g)` brings only those in, and `import M hiding (f)` all but those.
+(import "qualified"? @not module: (module) @open !names)
+(import "qualified"? @not module: (module) @open "hiding")
+(import "qualified"? @not module: (module) @of "hiding"? @not names: (import_list (import_name variable: (variable) @exposed)))

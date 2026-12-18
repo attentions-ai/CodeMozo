@@ -299,6 +299,9 @@ pub enum How {
     /// A name that the file gives an import or a module, as `rope` in
     /// `local rope = require("lib.rope")`: the name is the name, and this what it names
     Alias(String),
+    /// A name that an import brings in bare, as `map` in Elm's `import List exposing (map)`: the
+    /// name is the name, and this the module it comes from
+    Expose(String),
     /// A parameter or a local variable, which hides a definition of the same name
     Local,
 }

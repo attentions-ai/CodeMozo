@@ -565,7 +565,11 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                     _ => None,
                 };
                 if let Some((name, at)) = alias {
-                    uses.push((Use { name, line: line(get("of").or(get("import")).unwrap_or(m.captures()[0].node)), how: How::Alias(of), args: None }, at));
+                    uses.push((Use { name, line: line(get("of").or(get("import")).unwrap_or(m.captures()[0].node)), how: How::Alias(of.clone()), args: None }, at));
+                }
+                // A name that the import brings in bare, unless it is `qualified` or `hiding` it
+                if let Some(name) = get("exposed").filter(|_| get("not").is_none()) {
+                    uses.push((Use { name: clean(&text(name)), line: line(name), how: How::Expose(of), args: None }, name.start_byte()));
                 }
             }
             if let Some(open) = get("open").filter(|_| get("not").is_none()) {
@@ -581,7 +585,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     // A name that a definition is given is no use, but OCaml's `module R = Rope` is both.
     let mut uses: Vec<(Use, usize)> = uses
         .into_iter()
-        .filter(|(u, at)| matches!(u.how, How::Alias(_)) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
+        .filter(|(u, at)| matches!(u.how, How::Alias(_) | How::Expose(_)) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
         .collect();
     // Two patterns that match one import are one.
     uses.sort_by_key(|(_, at)| *at);
@@ -867,6 +871,7 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     // What each file names and opens: its names for imports and modules, and the modules whose
     // names it uses bare
     let mut aliases: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::new();
+    let mut exposed: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::new();
     let mut opens: HashMap<FileId, Vec<SymId>> = HashMap::new();
     let mut included_by: HashMap<FileId, Vec<FileId>> = HashMap::new();
     for &file in &shallow {
@@ -874,6 +879,9 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
             match &u.how {
                 How::Alias(of) => {
                     aliases.entry(file).or_default().insert(key_in(file, &u.name), modules(file, of));
+                }
+                How::Expose(of) => {
+                    exposed.entry(file).or_default().entry(key_in(file, &u.name)).or_default().extend(modules(file, of));
                 }
                 How::Open | How::Include => {
                     let found = modules(file, &u.name);
@@ -958,7 +966,7 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
             let proof = vec![Step { file, line: u.line, what: "used here" }];
             let mut call = |to: SymId, likely: bool| links.push(Link { from, to, kind: LinkKind::Call, line: u.line, likely, proof: proof.clone() });
             let found: Seen = match &u.how {
-                How::Local | How::Alias(_) | How::Open => continue,
+                How::Local | How::Alias(_) | How::Expose(_) | How::Open => continue,
                 How::Import | How::Include => {
                     match import(n, file, &u.name, spec, &by_name) {
                         Ok(Some(to)) => links.push(Link { from, to: n.modules[to], kind: LinkKind::Import, line: u.line, likely: true, proof }),
@@ -968,6 +976,8 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
                     continue;
                 }
                 How::Call => match find(from, &u.name, u.line, u.args) {
+                    // A name that an import brings in by name
+                    Seen::Not if let Some(from) = exposed.get(&file).and_then(|e| e.get(&key(&u.name))) => one_of(from, &u.name, u.args),
                     // A name of a module that the file opens or includes, or in a language where all
                     // files of a program see each other, the one definition at the top of a file
                     Seen::Not => match one_of(opened, &u.name, u.args) {
@@ -1125,6 +1135,7 @@ mod tests {
                     How::Include => "include".to_string(),
                     How::Open => "open".to_string(),
                     How::Alias(of) => format!("alias {of} as"),
+                    How::Expose(of) => format!("from {of}"),
                     How::Local => "local".to_string(),
                 };
                 let args = u.args.map(|k| format!("/{k}")).unwrap_or_default();
