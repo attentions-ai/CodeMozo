@@ -736,8 +736,19 @@ impl<'a> Linker<'a> {
             ExprKind::Attr(base, name) => {
                 // Java and Kotlin keep fields apart from methods: `this.size = n` beside `size()`
                 let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin | Lang::Rust);
+                // C++: `PowerDrum() : Drum(1)` makes the part of the object that its parent class
+                // is, as a class's own name is in its scope. It sets no field.
+                let this = matches!(&base.kind, ExprKind::Name(n) if n == "this") && self.n.world.files[env.file].lang == Lang::Cpp;
+                let mut parent = false;
                 for alt in self.expr(base, Role::Base, env) {
                     if let Ty::Object(class) | Ty::Class(class) = alt.ty
+                        && this
+                        && self.field(class, name).is_none()
+                        && let Some(p) = self.order(class).classes.iter().copied().find(|c| self.n.symbols[*c].name() == name)
+                    {
+                        self.made(p, &alt, target.line, env);
+                        parent = true;
+                    } else if let Ty::Object(class) | Ty::Class(class) = alt.ty
                         && (self.find_member(class, name).is_none() || apart && self.field(class, name).is_some())
                     {
                         self.use_field(class, name, &alt, target.line, env);
@@ -745,6 +756,7 @@ impl<'a> Linker<'a> {
                 }
                 if let ExprKind::Name(n) = &base.kind
                     && Some(n.as_str()) == env.self_name
+                    && !parent
                 {
                     merge(env.attrs.entry(name.clone()).or_default(), val);
                 }
@@ -904,6 +916,10 @@ impl<'a> Linker<'a> {
     fn overrides(&mut self, class: SymId, id: SymId, f: &Function, env: &Env<'a>) {
         // A constructor is called on its own class, never through the parent.
         if matches!(f.name.as_str(), "__init__" | "__new__" | "__post_init__" | "__init_subclass__" | "constructor") {
+            return;
+        }
+        // C++: a member function that its class only declares overrides from where it is written.
+        if self.n.c_home(id).is_some_and(|home| home != id) {
             return;
         }
         // Ruby: a method of the class itself is one of a parent class, never of a module it includes.
@@ -1248,6 +1264,21 @@ impl<'a> Linker<'a> {
     }
 
     /// `__init__` in Python, `constructor` in TypeScript
+    /// Links the making of an object of the class, and gives its constructor. C++: a constructor
+    /// written in another file than its class is what the code calls there, and the class is
+    /// only named.
+    fn made(&mut self, class: SymId, alt: &Alt, line: Line, env: &Env<'a>) -> Option<SymId> {
+        let init = self.constructor(class);
+        let cpp = self.n.world.files[self.n.symbols[class].file].lang == Lang::Cpp;
+        let own = init.and_then(|i| self.n.c_home(i)).filter(|_| cpp);
+        let apart = own.is_some_and(|h| self.n.symbols[h].file != self.n.symbols[class].file);
+        self.emit(env, class, if apart { LinkKind::Ref } else { LinkKind::Call }, line, alt.likely, &alt.why);
+        if let Some(init) = init {
+            self.emit(env, init, LinkKind::Call, line, alt.likely, &alt.why);
+        }
+        init
+    }
+
     fn constructor(&mut self, class: SymId) -> Option<SymId> {
         if self.n.world.files[self.n.symbols[class].file].lang == Lang::Ruby {
             return self.find_member(class, "initialize");
@@ -3082,17 +3113,11 @@ impl<'a> Linker<'a> {
                     }
                 }
                 Ty::Class(c) => {
-                    // C++: a constructor written in another file than its class is what the code
-                    // calls there, and the class is only named.
-                    let init = self.constructor(*c);
-                    let own = init.and_then(|i| self.n.c_home(i)).filter(|_| self.n.world.files[self.n.symbols[*c].file].lang == Lang::Cpp);
-                    let apart = own.is_some_and(|h| self.n.symbols[h].file != self.n.symbols[*c].file);
-                    self.emit(env, *c, if apart { LinkKind::Ref } else { LinkKind::Call }, e.line, likely, &alt.why);
-                    if let Some(init) = init {
-                        self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
+                    let alt = Alt { likely, ..alt.clone() };
+                    if let Some(init) = self.made(*c, &alt, e.line, env) {
                         self.pass(init, true, args, &given, env);
                         let call = Passing { function: init, object: Some(*c), line: e.line, args, given: &given };
-                        self.sent_inside(&call, alt, env);
+                        self.sent_inside(&call, &alt, env);
                     }
                     let step = self.step(env, e.line, "created here");
                     because(one(Ty::Object(*c)), step, false)
