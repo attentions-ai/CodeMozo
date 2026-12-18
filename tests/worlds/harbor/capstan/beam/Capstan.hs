@@ -1,0 +1,14 @@
+module Harbor.Capstan (wind) where
+
+import Data.Maybe (fromMaybe)
+
+data Capstan = Capstan { bars :: Int }
+
+wind :: Int -> Int
+wind turns = clamp turns + spin 1  -- => call ::clamp; call ::wind.spin
+  where spin n = n * 2
+
+clamp :: Int -> Int
+clamp n = max n 0
+
+walk clamp = clamp 2

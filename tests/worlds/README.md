@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C, C++ and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Ruby, Bash, R, PowerShell and Elixir files the mark is a `#` comment too, in Lua and Haskell a `--` comment, and in OCaml `(* => ... *)`. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C, C++, PowerBuilder, Swift and Scala files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -89,6 +89,12 @@ A few rules:
   written in another file than the class, the class is only named. `Drum::make()` calls the
   function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
   `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
+- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell) links a call only to a
+  definition of the same file that the code there sees: one around it or at the top of the file, unless
+  a parameter or local name hides it. Code in a class or module names its members without `self` in
+  Swift, Scala, Elixir and OCaml. `self.f()` is a member of the class around, and `M.f()` one of the class
+  or module `M` of the file. Any other call of a name that the code defines is unresolved. An import
+  is the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class

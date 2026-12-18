@@ -1,0 +1,1 @@
+function Write-Capstan { "capstan" }
