@@ -2,7 +2,7 @@
 //! the routes of every FastAPI app. `web.rs` then finds the route for each call.
 
 use super::*;
-use crate::settings::Read;
+use crate::settings::{Read, Style};
 use crate::text::{Site, Unknown};
 use crate::web::{Ask, Entry, Mount, RouteAt};
 
@@ -248,7 +248,7 @@ impl<'a> Linker<'a> {
             if c.bases.is_empty() || !self.is_settings(class) {
                 continue;
             }
-            let Some((prefix, any_case)) = settings_options(c) else { continue };
+            let Some((prefix, style)) = settings_options(c) else { continue };
             for stmt in &c.body {
                 let Stmt::Assign { targets, hint: Some(_), value } = stmt else { continue };
                 let [Expr { kind: ExprKind::Name(field), line, .. }] = &targets[..] else { continue };
@@ -256,7 +256,7 @@ impl<'a> Linker<'a> {
                     continue;
                 }
                 let from = n.member(class, field).unwrap_or(class);
-                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), any_case });
+                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), style });
             }
         }
         out
@@ -677,7 +677,7 @@ impl<'a> Linker<'a> {
         let repo = self.n.world.files[env.file].repo;
         if env.emit && line > 0 {
             let (name, known_as) = (name.to_string(), name.to_string());
-            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, any_case: false });
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Exact });
         }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
     }
@@ -779,8 +779,8 @@ fn filled(text: &Text, function: SymId, bound: &HashMap<String, Vec<Text>>) -> V
 /// The options of a settings class of pydantic that change the names of its settings: the
 /// `env_prefix` of its `model_config` or its inner `class Config`, and whether case counts. None
 /// when they are not plain in the code.
-fn settings_options(c: &Class) -> Option<(String, bool)> {
-    let (mut prefix, mut any_case) = (String::new(), true);
+fn settings_options(c: &Class) -> Option<(String, Style)> {
+    let (mut prefix, mut style) = (String::new(), Style::AnyCase);
     let mut option = |name: &str, value: &Expr| -> Option<()> {
         match name {
             "env_prefix" => match &value.kind {
@@ -789,7 +789,7 @@ fn settings_options(c: &Class) -> Option<(String, bool)> {
             },
             // `True` and `False` are not told apart, so case counts either way: a setting written
             // in another case is not linked.
-            "case_sensitive" => any_case = false,
+            "case_sensitive" => style = Style::Exact,
             "alias_generator" => return None,
             _ => {}
         }
@@ -825,7 +825,7 @@ fn settings_options(c: &Class) -> Option<(String, bool)> {
             _ => {}
         }
     }
-    Some((prefix, any_case))
+    Some((prefix, style))
 }
 
 /// The dotted name of an expression, as `os.Getenv` or `process.env`

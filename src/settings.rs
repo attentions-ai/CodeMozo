@@ -30,8 +30,51 @@ pub struct Read {
     /// The name the code knows it by: the setting's own, or the field of a settings class, as
     /// `beacon_url` for `BEACON_URL`
     pub known_as: String,
-    /// The name may be written in any case, as with the settings classes of pydantic
-    pub any_case: bool,
+    /// How the name is matched with the names that files give
+    pub style: Style,
+}
+
+/// How code finds a setting by its name. Each way is the one of the library that reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Style {
+    /// The very same name, as `os.getenv("PORT")` needs
+    #[default]
+    Exact,
+    /// The same name in any case, as the settings classes of pydantic read it
+    AnyCase,
+    /// .NET: any case, and `Ships__Port` is `Ships:Port`
+    Sections,
+    /// Spring: any case, and `ships.max-load`, `ships.maxLoad` and `SHIPS_MAXLOAD` are one name
+    Relaxed,
+}
+
+impl Style {
+    /// Whether code that reads `read` in this way gets the setting `given`
+    pub fn same(self, read: &str, given: &str) -> bool {
+        match self {
+            Style::Exact => read == given,
+            Style::AnyCase => read.eq_ignore_ascii_case(given),
+            Style::Sections => read.replace("__", ":").eq_ignore_ascii_case(&given.replace("__", ":")),
+            Style::Relaxed => relaxed(read) == relaxed(given),
+        }
+    }
+}
+
+/// A name as Spring compares it: `SHIPS_MAX-LOAD` and `ships.maxLoad` are both `ships.maxload`
+fn relaxed(name: &str) -> String {
+    name.chars().filter(|c| *c != '-').map(|c| if c == '_' { '.' } else { c.to_ascii_lowercase() }).collect()
+}
+
+/// The key under which names that some style may find the same are kept together
+fn loose(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| *c != '-') {
+        let c = if matches!(c, '_' | ':') { '.' } else { c.to_ascii_lowercase() };
+        if !(c == '.' && out.ends_with('.')) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// An address that a setting gives to code, as `http://signal-api:8000`
@@ -132,7 +175,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
     let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
         let (name, value) = (s.name.clone(), s.value.clone());
-        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name, under, why, value, compose });
+        given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
     };
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
@@ -165,9 +208,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     }
     for read in reads {
         let code = &n.world.files[read.file];
-        let Some(all) = given.get(&(code.repo, read.name.to_lowercase())) else { continue };
+        let Some(all) = given.get(&(code.repo, loose(&read.name))) else { continue };
         for g in all {
-            if !read.any_case && g.name != read.name {
+            if !read.style.same(&read.name, &g.name) {
                 continue;
             }
             if g.under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
@@ -184,4 +227,34 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_style_finds_its_own_names() {
+        let finds = [
+            (Style::Exact, "PORT", "PORT"),
+            (Style::AnyCase, "port", "PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "ships:port"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAXLOAD"),
+            (Style::Relaxed, "ships.maxLoad", "ships.max-load"),
+        ];
+        for (style, read, given) in finds {
+            assert!(style.same(read, given), "{style:?} {read} {given}");
+            assert_eq!(loose(read), loose(given), "{read} {given}");
+        }
+        let misses = [
+            (Style::Exact, "PORT", "port"),
+            (Style::AnyCase, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS_PORT"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAX_LOAD"),
+        ];
+        for (style, read, given) in misses {
+            assert!(!style.same(read, given), "{style:?} {read} {given}");
+        }
+    }
 }
