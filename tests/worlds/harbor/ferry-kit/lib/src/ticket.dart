@@ -23,3 +23,10 @@ class PaperStub implements Stub {  // => inherits ::Stub
   @override
   int compareTo(Stub other) => 0;  // => ref ::Stub
 }
+
+/// Tickets sold together, as to a family
+class Bundle<T> {
+  final List<T> tickets;
+
+  Bundle.of(this.tickets);  // => field ::Bundle.tickets
+}

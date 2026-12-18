@@ -33,7 +33,7 @@ class Ferry extends Vessel with Logged implements Bookable {  // => inherits lib
   final List<Deck> decks;  // => ref ::Deck
   Weather weather = Weather.calm;  // => field lib/src/vessel.dart::Weather.calm; ref lib/src/vessel.dart::Weather
 
-  Ferry(super.name, {this.decks = const []});  // => call lib/src/vessel.dart::Vessel.constructor; field ::Ferry.decks
+  Ferry(super.name, {this.decks = const []});  // => call lib/src/vessel.dart::Vessel; call lib/src/vessel.dart::Vessel.constructor; field ::Ferry.decks
 
   Ferry.small(String name) : this(name, decks: [Deck(1)]);  // => call ::Deck; call ::Deck.constructor; call ::Ferry.constructor
 

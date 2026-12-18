@@ -50,3 +50,6 @@ enum Weather {
 
   static Weather forForce(int force) => force > 6 ? gale : calm;  // => field ::Weather.calm; field ::Weather.gale; ref ::Weather
 }
+
+/// Sounds the horn of the harbor. Its code is not written in Dart.
+external void soundHorn(int blasts);

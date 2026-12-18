@@ -4,7 +4,7 @@ import 'package:ferry_kit/ferry_kit.dart' show Ferry, Deck, Weather;  // => impo
 class NightFerry extends Ferry {  // => inherits ferry-kit:lib/src/ferry.dart::Ferry
   int lights = 2;
 
-  NightFerry(String name) : super(name, decks: [Deck(1), Deck.empty()]);  // => call ferry-kit:lib/src/ferry.dart::Deck; call ferry-kit:lib/src/ferry.dart::Deck.constructor; call ferry-kit:lib/src/ferry.dart::Deck.empty; call ferry-kit:lib/src/ferry.dart::Ferry.constructor
+  NightFerry(String name) : super(name, decks: [Deck(1), Deck.empty()]);  // => call ferry-kit:lib/src/ferry.dart::Deck; call ferry-kit:lib/src/ferry.dart::Deck.constructor; call ferry-kit:lib/src/ferry.dart::Deck.empty; call ferry-kit:lib/src/ferry.dart::Ferry; call ferry-kit:lib/src/ferry.dart::Ferry.constructor
 
   String lamp() => lights > 0 ? 'lit' : 'dark';  // => field ::NightFerry.lights
 

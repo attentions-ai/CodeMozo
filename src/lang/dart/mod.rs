@@ -107,6 +107,8 @@ struct Reader<'s> {
 struct Owner {
     /// It extends another class, whose constructor its own call.
     has_parent: bool,
+    /// The type that it extends
+    parent: Option<Expr>,
     /// An extension: the type it extends
     on: Option<Expr>,
     /// How many constructors it writes
@@ -166,11 +168,28 @@ fn is_signature(kind: &str) -> bool {
     )
 }
 
-/// `super().name(args)`
-fn super_call(name: &str, args: Vec<Arg>, line: Line) -> Stmt {
-    let parent = Expr { line, kind: ExprKind::Call(Box::new(name_expr("super", line)), Vec::new()) };
-    let callee = Expr { line, kind: ExprKind::Attr(Box::new(parent), name.to_string()) };
+/// The call of a parent's constructor: `Boat(args)` or `Boat.named(args)` for `class Ship extends Boat<T>`,
+/// so that a parent which writes no constructor is called too. `super().name(args)` when the parent is not known.
+fn super_call(parent: Option<&Expr>, name: &str, args: Vec<Arg>, line: Line) -> Stmt {
+    let callee = match parent.and_then(|p| class_at(p, line)) {
+        Some(class) if name == "constructor" => class,
+        Some(class) => Expr { line, kind: ExprKind::Attr(Box::new(class), name.to_string()) },
+        None => {
+            let parent = Expr { line, kind: ExprKind::Call(Box::new(name_expr("super", line)), Vec::new()) };
+            Expr { line, kind: ExprKind::Attr(Box::new(parent), name.to_string()) }
+        }
+    };
     Stmt::Expr(Expr { line, kind: ExprKind::Call(Box::new(callee), args) })
+}
+
+/// The class that a type names, without its type arguments, written on `line`
+fn class_at(t: &Expr, line: Line) -> Option<Expr> {
+    match &t.kind {
+        ExprKind::Name(n) => Some(name_expr(n, line)),
+        ExprKind::Attr(base, n) => Some(Expr { line, kind: ExprKind::Attr(Box::new(class_at(base, line)?), n.clone()) }),
+        ExprKind::Index(base, _) => class_at(base, line),
+        _ => None,
+    }
 }
 
 /// What a constructor's parameters say besides themselves
@@ -236,7 +255,9 @@ impl<'s> Reader<'s> {
                 }
             }
             kind if is_type(kind) => body.extend(self.type_declaration(node).map(Stmt::Class)),
-            "function_declaration" | "getter_declaration" | "setter_declaration" => {
+            // `external int f();` has its code in another language.
+            "function_declaration" | "getter_declaration" | "setter_declaration" | "external_function_declaration" | "external_getter_declaration"
+            | "external_setter_declaration" => {
                 let decorators = self.annotations(node);
                 if let Some(sig) = node.child_by_field_name("signature") {
                     body.extend(self.function_of(sig, node.child_by_field_name("body"), decorators, None, false).map(Stmt::Function));
@@ -427,12 +448,16 @@ impl<'s> Reader<'s> {
         let mut bases = Vec::new();
         let mut body = Vec::new();
         let mut on = None;
+        let mut parent = None;
         for (field, part) in fields(node) {
             match (field, part.kind()) {
                 (_, "superclass") => {
                     for t in children(part) {
                         match t.kind() {
-                            "type" => self.base(t, &mut bases),
+                            "type" => {
+                                self.base(t, &mut bases);
+                                parent = bases.last().map(|b| b.value.clone());
+                            }
                             "mixins" => self.bases_in(t, &mut bases),
                             _ => {}
                         }
@@ -467,7 +492,7 @@ impl<'s> Reader<'s> {
                 _ => None,
             })
             .collect();
-        let owner = Owner { has_parent: children(node).iter().any(|p| p.kind() == "superclass"), on, constructors: Cell::new(0), fields };
+        let owner = Owner { has_parent: children(node).iter().any(|p| p.kind() == "superclass"), parent, on, constructors: Cell::new(0), fields };
         // `extension type Meters(int value)`: a field, and a constructor that sets it
         if let Some(rep) = node.child_by_field_name("representation")
             && let Some(field) = rep.child_by_field_name("name")
@@ -508,7 +533,7 @@ impl<'s> Reader<'s> {
                 params: vec![this_param(at, None)],
                 returns: None,
                 decorators: Vec::new(),
-                body: vec![super_call("constructor", Vec::new(), at)],
+                body: vec![super_call(owner.parent.as_ref(), "constructor", Vec::new(), at)],
                 doc: None,
             }));
         }
@@ -674,7 +699,7 @@ impl<'s> Reader<'s> {
             match e.kind() {
                 "initializers" => {
                     for entry in children(*e) {
-                        self.initializer(entry, &mut passes, &mut calls_other, &mut body);
+                        self.initializer(entry, owner, &mut passes, &mut calls_other, &mut body);
                     }
                 }
                 // `: this(...)` and `: this.named(...)`
@@ -691,7 +716,7 @@ impl<'s> Reader<'s> {
         }
         // A constructor that calls no other calls the parent's unnamed one.
         if !calls_other && owner.has_parent {
-            body.insert(0, super_call("constructor", passes.take().unwrap_or_default(), at));
+            body.insert(0, super_call(owner.parent.as_ref(), "constructor", passes.take().unwrap_or_default(), at));
         }
         if let Some(code) = code {
             body.extend(self.function_body(code));
@@ -713,14 +738,14 @@ impl<'s> Reader<'s> {
     }
 
     /// One entry of `: x = 1, super(y), assert(z)`
-    fn initializer(&self, entry: Node, passes: &mut Option<Vec<Arg>>, calls_other: &mut bool, body: &mut Vec<Stmt>) {
+    fn initializer(&self, entry: Node, owner: &Owner, passes: &mut Option<Vec<Arg>>, calls_other: &mut bool, body: &mut Vec<Stmt>) {
         let line = self.line(entry);
         if has_word(entry, "super") {
             let ctor = children(entry).into_iter().find(|n| n.kind() == "identifier").map_or("constructor".to_string(), |n| self.text(n));
             // What `super.x` parameters give comes first.
             let mut args = passes.take().unwrap_or_default();
             args.extend(children(entry).into_iter().find(|n| n.kind() == "arguments").map(|a| self.args(a)).unwrap_or_default());
-            body.push(super_call(&ctor, args, line));
+            body.push(super_call(owner.parent.as_ref(), &ctor, args, line));
             *calls_other = true;
             return;
         }
@@ -1378,6 +1403,21 @@ impl<'s> Reader<'s> {
                 let args = field("arguments").or_else(|| children(node).into_iter().find(|n| n.kind() == "arguments")).map(|a| self.args(a)).unwrap_or_default();
                 return Expr { line: callee.line, kind: Call(Box::new(callee), args) };
             }
+            // `Box<int>.of(1)` and `p.Box<int>.of(1)`, a named constructor of a class with its types
+            "constructor_invocation" => {
+                let parts = children(node);
+                let names: Vec<Node> = parts.iter().filter(|n| n.kind() == "type_identifier").copied().collect();
+                let (Some(first), Some(ctor)) = (names.first(), field("constructor")) else { return Expr { line, kind: Other(parts.into_iter().map(|e| self.expr(e)).collect()) } };
+                let class = names[1..].iter().fold(name_expr(&self.text(*first), self.line(*first)), |base, n| Expr { line: self.line(*n), kind: Attr(Box::new(base), self.text(*n)) });
+                let types: Vec<Expr> = parts.iter().filter(|n| n.kind() == "type_arguments").flat_map(|a| children(*a)).map(|t| self.hint(t).unwrap_or(self.plain(t))).collect();
+                let class = match types.is_empty() {
+                    true => class,
+                    false => Expr { line: class.line, kind: Index(Box::new(class), types) },
+                };
+                let callee = Expr { line: self.line(ctor), kind: Attr(Box::new(class), self.text(ctor)) };
+                let args = field("arguments").map(|a| self.args(a)).unwrap_or_default();
+                return Expr { line: callee.line, kind: Call(Box::new(callee), args) };
+            }
             // `Ship.new` and `Ship.named`, a constructor not called
             "constructor_tearoff" => {
                 let parts = children(node);
@@ -1692,9 +1732,9 @@ mod tests {
         let names: Vec<&str> = functions(&ship.body).iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["constructor", "small", "fromJson", "speed", "speed", "make", "sail"]);
         let fs = functions(&ship.body);
-        // `super.hull` is given to the parent, and `this.name` sets the field.
+        // `super.hull` is given to the parent's constructor, called by its class, and `this.name` sets the field.
         let text = format!("{:?}", fs[0].body);
-        assert!(text.contains("\"super\"") && text.contains("Attr(Expr { line: 5, kind: Name(\"this\") }, \"name\")"), "{text}");
+        assert!(text.contains("Call(Expr { line: 5, kind: Name(\"Boat\") }, [Arg { name: None, spread: false, value: Expr { line: 5, kind: Name(\"hull\") } }])") && text.contains("Attr(Expr { line: 5, kind: Name(\"this\") }, \"name\")"), "{text}");
         // A named constructor gives back the object.
         assert!(matches!(fs[1].body.last(), Some(Stmt::Return(Some(Expr { kind: ExprKind::Name(n), .. }), _)) if n == "this"));
         assert!(has(fs[2], "classmethod") && has(fs[3], "property") && has(fs[5], "classmethod"));
@@ -1776,4 +1816,5 @@ mod tests {
         let source = std::fs::read_to_string(std::env::var("DART_FILE").unwrap()).unwrap();
         println!("{:#?}", read(&source).unwrap().body);
     }
+
 }

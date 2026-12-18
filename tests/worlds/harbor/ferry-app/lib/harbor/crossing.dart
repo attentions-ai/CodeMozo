@@ -38,6 +38,8 @@ class Crossing {
     ferry  // => field ::Crossing.ferry
       ..depart()  // => call ferry-kit:lib/src/ferry.dart::Ferry.depart
       ..moor();  // => call ferry-kit:lib/src/ferry.dart::Ferry.moor
+    soundHorn(2);  // => call ferry-kit:lib/src/vessel.dart::soundHorn
+    print(Bundle<Ticket>.of(tickets));  // => call ferry-kit:lib/src/ticket.dart::Bundle.of; field ::Crossing.tickets; ref ferry-kit:lib/src/ticket.dart::Bundle; ref ferry-kit:lib/src/ticket.dart::Ticket
     Ferry.fromJson({'name': 'Gull'}).lowest.load(3);  // => call ferry-kit:lib/src/ferry.dart::Deck.load; call ferry-kit:lib/src/ferry.dart::Ferry.fromJson; ref ferry-kit:lib/src/ferry.dart::Ferry.lowest
   }
 
@@ -72,10 +74,23 @@ class Crossing {
 }
 
 /// A lounge kept quiet for those who sleep on the crossing
-class QuietLounge extends Lounge {  // => call ferry-kit:lib/src/ferry.dart::Lounge.constructor; inherits ferry-kit:lib/src/ferry.dart::Lounge
+class QuietLounge extends Lounge {  // => call ferry-kit:lib/src/ferry.dart::Lounge; call ferry-kit:lib/src/ferry.dart::Lounge.constructor; inherits ferry-kit:lib/src/ferry.dart::Lounge
   @override
   void open() {  // => overrides ferry-kit:lib/src/ferry.dart::Lounge.open
     super.open();  // => call ferry-kit:lib/src/ferry.dart::Lounge.open
     seats -= 10;  // => field ferry-kit:lib/src/ferry.dart::Lounge.seats
   }
+}
+
+/// What a crossing leaves behind for the harbor master
+abstract class Record {}
+
+/// A record with nothing of its own: its constructor calls the one of Record, which the compiler wrote.
+class BlankRecord extends Record {}  // => call ::Record; inherits ::Record
+
+/// A record that says what happened
+class LogRecord extends Record {  // => inherits ::Record
+  final String text;
+
+  LogRecord(this.text);  // => call ::Record; field ::LogRecord.text
 }
