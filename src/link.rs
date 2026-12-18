@@ -89,6 +89,14 @@ struct Layer {
 /// Calls that say how two tables belong together. They name the other class, but do not run it.
 const RELATIONS: [&str; 3] = ["sqlmodel.Relationship", "sqlalchemy.orm.relationship", "sqlalchemy.orm.Relationship"];
 
+/// A setting that a function reads by the name one of its parameters brings: the parameter, and
+/// where the name is read, from this function inward
+#[derive(Debug, Clone)]
+struct ParamRead {
+    param: String,
+    at: Vec<(FileId, Line)>,
+}
+
 #[derive(Clone)]
 struct Env<'a> {
     file: FileId,
@@ -122,6 +130,8 @@ struct Env<'a> {
     relation: bool,
     /// Web calls that only the callers of this function complete
     sends: Vec<Send>,
+    /// Settings that this function reads by the name a parameter brings, and where
+    setting_params: Vec<ParamRead>,
     /// C#: what the parameters of the next function written in an argument get, as `i` in
     /// `items.Where(i => i.Ok)`
     lambda: Vec<Val>,
@@ -165,6 +175,8 @@ struct Linker<'a> {
     passed: Passed,
     passing: Passed,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
+    /// For each function, the settings it reads by the name a parameter brings
+    setting_params: HashMap<SymId, Rc<Vec<ParamRead>>>,
     traffic: Traffic,
     /// Code that reads a setting by its name
     reads: BTreeSet<crate::settings::Read>,
@@ -201,6 +213,7 @@ impl<'a> Linker<'a> {
             passed,
             passing: HashMap::new(),
             sends: HashMap::new(),
+            setting_params: HashMap::new(),
             receivers: HashMap::new(),
             traffic: Traffic::default(),
             reads: BTreeSet::new(),
@@ -377,6 +390,7 @@ impl<'a> Linker<'a> {
             follows_web: false,
             relation: false,
             sends: Vec::new(),
+            setting_params: Vec::new(),
             lambda: Vec::new(),
             receiver: None,
             typing: false,
@@ -1831,10 +1845,12 @@ impl<'a> Linker<'a> {
                 for k in keys {
                     self.expr(k, Role::Use, env);
                 }
+                let maps = self.n.world.files[env.file].lang.spec().setting_maps;
                 let read = match &keys[..] {
-                    [Expr { kind: Text(key), .. }] => {
-                        let maps = self.n.world.files[env.file].lang.spec().setting_maps;
-                        self.read_by_name(base, &val, maps, key, base.line, env)
+                    [Expr { kind: Text(key), .. }] => self.read_by_name(base, &val, maps, key, base.line, env),
+                    [Expr { kind: Name(param), .. }] => {
+                        self.read_by_param(base, &val, maps, param, base.line, env);
+                        None
                     }
                     _ => None,
                 };
@@ -3109,10 +3125,14 @@ impl<'a> Linker<'a> {
         let callee = self.expr(function, Role::Callee, env);
         env.calling = calling;
         let callee = self.module_default(callee, function.line, env);
+        let settings = self.n.world.files[env.file].lang.spec().settings;
         let read = match args.first() {
             Some(Arg { name: None, value: Expr { kind: ExprKind::Text(key), .. }, .. }) => {
-                let settings = self.n.world.files[env.file].lang.spec().settings;
                 self.read_by_name(function, &callee, settings, key, e.line, env)
+            }
+            Some(Arg { name: None, value: Expr { kind: ExprKind::Name(param), .. }, .. }) => {
+                self.read_by_param(function, &callee, settings, param, e.line, env);
+                None
             }
             _ => None,
         };

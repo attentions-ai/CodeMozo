@@ -233,12 +233,59 @@ impl<'a> Linker<'a> {
         Some(self.setting(name, None, line, env))
     }
 
+    /// A setting that code reads by the name that a parameter of its function brings, as
+    /// `os.Getenv(key)` in `func mustEnv(key string)`. The callers that give the name read it.
+    pub(super) fn read_by_param(&mut self, what: &Expr, val: &Val, list: &[&str], param: &str, line: Line, env: &mut Env<'a>) {
+        if list.is_empty() || is_ours(val) || !dotted(what).is_some_and(|d| list.contains(&d.as_str())) {
+            return;
+        }
+        if self.is_param(env.from, param) {
+            env.setting_params.push(ParamRead { param: param.to_string(), at: vec![(env.file, line)] });
+        }
+    }
+
+    /// Whether the name is one of the parameters of the function
+    fn is_param(&self, function: SymId, name: &str) -> bool {
+        let Some(Def::Function(f)) = self.n.symbols[function].defs.last() else { return false };
+        f.params.iter().any(|p| p.name == name && !p.spread)
+    }
+
+    /// A call of a function that reads a setting by the name a parameter brings: when the call
+    /// gives the name, the caller reads that setting, and when it passes on its own parameter,
+    /// its own callers do.
+    fn read_through(&mut self, call: &Passing<'_>, env: &mut Env<'a>) {
+        let Some(params) = self.setting_params.get(&call.function).cloned() else { return };
+        if params.is_empty() {
+            return;
+        }
+        let symbol = &self.n.symbols[call.function];
+        let Some(Def::Function(f)) = symbol.defs.last() else { return };
+        let is_method = call.object.is_some() && symbol.kind == Kind::Method;
+        let skip = usize::from(is_method && !has_decorator(f, "staticmethod"));
+        for (param, i) in given_to(f, skip, call.args) {
+            for read in params.iter().filter(|r| r.param == param.name) {
+                match &call.args[i].value.kind {
+                    ExprKind::Text(name) if env.emit && call.line > 0 && !name.is_empty() => {
+                        let (name, known_as, through) = (name.clone(), name.clone(), read.at.clone());
+                        let (from, file, line) = (env.from, env.file, call.line);
+                        self.reads.insert(Read { from, file, line, name, known_as, style: Style::Exact, through });
+                    }
+                    ExprKind::Name(own) if self.is_param(env.from, own) => {
+                        let at = std::iter::once((env.file, call.line)).chain(read.at.iter().copied()).collect();
+                        env.setting_params.push(ParamRead { param: own.clone(), at });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// .NET: reads a setting by its full name, as `Ships:Port`, and gives its value
     pub(super) fn section_read(&mut self, name: &str, line: Line, env: &Env<'a>) -> Val {
         let repo = self.n.world.files[env.file].repo;
         if env.emit && line > 0 && !name.is_empty() {
             let (name, known_as) = (name.to_string(), name.to_string());
-            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Sections });
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Sections, through: Vec::new() });
         }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default: None })])))
     }
@@ -274,7 +321,7 @@ impl<'a> Linker<'a> {
         }
         for name in placeholder_names(text) {
             let known_as = name.clone();
-            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Relaxed });
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Relaxed, through: Vec::new() });
         }
     }
 
@@ -335,7 +382,7 @@ impl<'a> Linker<'a> {
             for (field, line) in fields.into_iter().filter(|(f, _)| seen.insert(f.as_str())) {
                 let from = n.member(class, field).unwrap_or(class);
                 let name = if prefix.is_empty() { field.clone() } else { format!("{prefix}.{field}") };
-                out.push(Read { from, file: symbol.file, line, name, known_as: field.clone(), style: Style::Relaxed });
+                out.push(Read { from, file: symbol.file, line, name, known_as: field.clone(), style: Style::Relaxed, through: Vec::new() });
             }
         }
         out
@@ -364,7 +411,7 @@ impl<'a> Linker<'a> {
                     continue;
                 }
                 let from = n.member(class, field).unwrap_or(class);
-                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), style });
+                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), style, through: Vec::new() });
             }
         }
         out
@@ -503,6 +550,8 @@ impl<'a> Linker<'a> {
             env.object = object.or(env.class);
             env.follows_web = true;
             self.function_body(f, &mut env);
+            let params = std::mem::take(&mut env.setting_params);
+            self.setting_params.entry(function).or_insert_with(|| Rc::new(params));
             for send in env.sends {
                 if send.waits_for().contains(&function) && !sends.contains(&send) && sends.len() < MOST_SENDS {
                     sends.push(send);
@@ -536,6 +585,7 @@ impl<'a> Linker<'a> {
         }
         let object = call.object.filter(|_| symbol.kind == Kind::Method);
         let sends = self.sends_of(call.function, object);
+        self.read_through(call, env);
         if sends.is_empty() {
             return;
         }
@@ -785,7 +835,7 @@ impl<'a> Linker<'a> {
         let repo = self.n.world.files[env.file].repo;
         if env.emit && line > 0 {
             let (name, known_as) = (name.to_string(), name.to_string());
-            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Exact });
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Exact, through: Vec::new() });
         }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
     }
