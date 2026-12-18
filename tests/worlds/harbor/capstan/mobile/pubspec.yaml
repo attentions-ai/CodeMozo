@@ -1,0 +1,6 @@
+name: capstan
+description: The app on the phone of the crew at the capstan.
+publish_to: none
+
+environment:
+  sdk: ^3.4.0

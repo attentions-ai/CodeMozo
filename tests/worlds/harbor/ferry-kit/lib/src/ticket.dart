@@ -1,0 +1,17 @@
+import 'route.dart';  // => import lib/src/route.dart
+
+part 'ticket_fare.dart';  // => import lib/src/ticket_fare.dart
+
+/// What a buyer does with a ticket once it is sold
+typedef Boarding = void Function(Ticket ticket);  // => ref ::Ticket
+
+class Ticket {
+  static const int fee = 5;
+
+  final Route route;  // => ref lib/src/route.dart::Route
+  final int seat;
+
+  Ticket(this.route, this.seat);  // => field ::Ticket.route; field ::Ticket.seat
+
+  int get price => _fare(route);  // => call lib/src/ticket_fare.dart::_fare; field ::Ticket.route
+}
