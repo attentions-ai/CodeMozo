@@ -3,6 +3,7 @@
 (class_interface . (identifier) @name) @def.class
 (method_definition (method_type) . (identifier) @name) @def.function
 (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
+(function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @def.function
 
 (call_expression function: (identifier) @name) @call
 (message_expression receiver: (_) @receiver method: (identifier) @name) @call
