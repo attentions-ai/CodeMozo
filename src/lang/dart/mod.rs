@@ -40,6 +40,7 @@ pub static SPEC: Spec = Spec {
     declares: true,
     java_types: true,
     methods: Some(method),
+    passes_items: Some(passes_items),
     ..Spec::DEFAULT
 };
 
@@ -1595,7 +1596,7 @@ impl<'s> Reader<'s> {
 
 /// What a method of a Dart list or map gives back, when it is one of its things or the list
 pub fn method(container: &crate::types::Ty, name: &str) -> Option<crate::types::Val> {
-    use crate::types::{Ty, each, one};
+    use crate::types::{Ty, one};
     Some(match (container, name) {
         (
             Ty::Each(_),
@@ -1603,10 +1604,26 @@ pub fn method(container: &crate::types::Ty, name: &str) -> Option<crate::types::
         ) => one(container.clone()),
         (Ty::Each(v), "firstWhere" | "lastWhere" | "singleWhere" | "elementAt" | "removeAt" | "removeLast" | "reduce") => v.clone(),
         (Ty::Dict(_, v), "putIfAbsent" | "remove" | "update") => v.clone(),
-        (Ty::Dict(k, _), "keys") => each(k.clone()),
-        (Ty::Dict(_, v), "values") => each(v.clone()),
         _ => return None,
     })
+}
+
+/// The methods of a Dart list or map whose function argument gets its things: for a map, the key
+/// and the value. `fold` gives what it has so far first.
+pub fn passes_items(container: &crate::types::Ty, name: &str) -> Option<Vec<crate::types::Val>> {
+    use crate::types::Ty;
+    match (container, name) {
+        (
+            Ty::Each(v),
+            "where" | "any" | "every" | "firstWhere" | "lastWhere" | "singleWhere" | "indexWhere" | "lastIndexWhere" | "expand"
+            | "removeWhere" | "retainWhere" | "forEach" | "map" | "takeWhile" | "skipWhile",
+        ) => Some(vec![v.clone()]),
+        (Ty::Each(v), "sort" | "reduce") => Some(vec![v.clone(), v.clone()]),
+        (Ty::Each(v), "fold") => Some(vec![Vec::new(), v.clone()]),
+        (Ty::Dict(k, v), "forEach" | "map" | "removeWhere" | "updateAll") => Some(vec![k.clone(), v.clone()]),
+        (Ty::Dict(_, v), "update") => Some(vec![v.clone()]),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
