@@ -1206,19 +1206,17 @@ impl<'s> Reader<'s> {
     }
 
     /// `.low` as a member of `expected`, the type or the value that the code says is there. With
-    /// none, it is a member of what is not known.
+    /// none, it is a member of what is not known. In `self = .init(...)` it is the type itself.
     fn implicit(&self, node: Node, expected: Option<&Expr>) -> Expr {
         let line = self.line(node);
         let name = node.child_by_field_name("target").map(|t| self.text(t)).unwrap_or_default();
         let base = match expected.map(unplaced) {
-            Some(e) if is_name(&e, "Self") => self.own_type().unwrap_or(e),
+            Some(e) if is_name(&e, "Self") || is_name(&e, "this") => self.own_type().unwrap_or(e),
             Some(e) => e,
             None => Expr { line: 0, kind: ExprKind::Other(Vec::new()) },
         };
-        // `.init(...)` makes an object of the type.
-        if name == "init" {
-            return base;
-        }
+        // `.init(...)` calls a constructor of the type, as `self.init(...)` does.
+        let name = if name == "init" { "constructor".to_string() } else { name };
         Expr { line, kind: ExprKind::Attr(Box::new(base), name) }
     }
 
