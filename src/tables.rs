@@ -551,20 +551,26 @@ impl Columns {
         out.into_iter().collect()
     }
 
-    /// Whether the columns of a table are known
-    fn known(&self, t: &Table, table: &str) -> bool {
-        let has = |list: Option<&Vec<(String, SymId)>>| list.is_some_and(|l| !l.is_empty());
-        has(self.of.get(&t.symbol)) || has(self.added.get(&(t.repo, split(table).1)))
+    /// Whether the columns of a table are known to SQL in `file`
+    fn known(&self, n: &Names, file: FileId, t: &Table, table: &str) -> bool {
+        let files = &n.world.files;
+        let seen = |c: &SymId| files[file].is_test || !files[n.symbols[*c].file].is_test;
+        self.of.get(&t.symbol).is_some_and(|l| !l.is_empty())
+            || self.added.get(&(t.repo, split(table).1)).is_some_and(|l| l.iter().any(|(_, c)| seen(c)))
     }
 
     /// The columns of that name in a definition of a table, as SQL in `file` names the table
-    fn in_table(&self, n: &Names, t: &Table, table: &str, column: &str) -> Vec<SymId> {
+    fn in_table(&self, n: &Names, file: FileId, t: &Table, table: &str, column: &str) -> Vec<SymId> {
         let named = |list: &Vec<(String, SymId)>| list.iter().filter(|(c, _)| c == column).map(|(_, s)| *s).collect::<Vec<_>>();
         let own = self.of.get(&t.symbol).map(named).unwrap_or_default();
         if !own.is_empty() || n.symbols[t.symbol].kind == Kind::Class {
             return own;
         }
-        self.added.get(&(t.repo, split(table).1)).map(named).unwrap_or_default()
+        // A column that only a test adds is not one that the code outside tests uses.
+        let files = &n.world.files;
+        let mut added = self.added.get(&(t.repo, split(table).1)).map(named).unwrap_or_default();
+        added.retain(|c| files[file].is_test || !files[n.symbols[*c].file].is_test);
+        added
     }
 
     /// Links a column that SQL names to its table's column. A column named without its table is
@@ -590,8 +596,8 @@ impl Columns {
                 for (t, through) in chosen {
                     // A table whose columns are not known, as one that `CREATE TABLE ... AS SELECT`
                     // makes, or a view, may have the column.
-                    unknown |= !self.known(t, name);
-                    for c in self.in_table(n, t, name, &column) {
+                    unknown |= !self.known(n, file, t, name);
+                    for c in self.in_table(n, file, t, name, &column) {
                         found.push((name, c, through.clone()));
                     }
                 }
