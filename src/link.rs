@@ -99,6 +99,9 @@ struct Env<'a> {
     object: Option<SymId>,
     /// Set while reading statements directly inside a class
     class_body: Option<SymId>,
+    /// Ruby: set inside a block written in the code of a class, as `it "sails" do ... end`.
+    /// The block may run on the class or on an object of it.
+    ruby_block: Option<SymId>,
     self_name: Option<&'a str>,
     layers: Vec<Layer>,
     /// This code runs while the file is being loaded, so a name means what it got further up.
@@ -325,6 +328,7 @@ impl<'a> Linker<'a> {
             class: None,
             object: None,
             class_body: None,
+            ruby_block: None,
             self_name: None,
             layers: Vec::new(),
             // A TypeScript file defines its functions before any of its code runs.
@@ -850,7 +854,10 @@ impl<'a> Linker<'a> {
             if let Some(hint) = &p.hint {
                 self.type_use(hint, env);
             }
-            if let Some(default) = &p.default {
+            // Ruby works out a default value inside the method, where `self` is the object.
+            if let Some(default) = &p.default
+                && self.n.world.files[env.file].lang != Lang::Ruby
+            {
                 self.expr(default, Role::Use, env);
             }
             if let Some(fixture) = self.fixture(f, p, env.file, env.class_body) {
@@ -995,9 +1002,15 @@ impl<'a> Linker<'a> {
             layer.slots.insert(p.name.clone(), Slot::Value(val));
         }
         env.class_body = None;
+        env.ruby_block = None;
         env.loading = false;
         env.ever = layer.slots.clone();
         env.layers.push(layer);
+        if self.n.world.files[env.file].lang == Lang::Ruby {
+            for default in f.params.iter().filter_map(|p| p.default.as_ref()) {
+                self.expr(default, Role::Use, env);
+            }
+        }
         self.hoist(&f.body, env);
         self.block(&f.body, env);
         if let Some(layer) = env.layers.last_mut() {
@@ -1305,6 +1318,23 @@ impl<'a> Linker<'a> {
         all.into_iter().map(|s| Found { target: Target::Symbol(s), likely, steps: Vec::new() }).collect()
     }
 
+    /// Ruby: a method written outside any class, which is a method of every object
+    fn ruby_object_method(&mut self, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Option<Val> {
+        if crate::ruby::is_constant(name) {
+            return None;
+        }
+        let mut found = self.ruby_top(env, name);
+        found.retain(|f| matches!(f.target, Target::Symbol(s) if matches!(self.n.symbols[s].kind, Kind::Function | Kind::Method)));
+        if found.is_empty() {
+            return None;
+        }
+        for f in &mut found {
+            f.likely |= alt.likely;
+            f.steps.splice(0..0, alt.why.iter().cloned());
+        }
+        Some(self.found(found, role, line, env))
+    }
+
     /// Ruby: `Ship::Crane`, a constant of a class or of its parents; `Ship.make`, a method of
     /// the class itself or of a module it extends; and `Ship.new`, which makes a ship
     fn ruby_class_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
@@ -1322,11 +1352,23 @@ impl<'a> Linker<'a> {
         if let Some((m, on)) = self.ruby_class_method(class, name) {
             return self.use_members(m, on, alt, role, line, env);
         }
-        match name {
+        if name == "new" {
             // `Ship.new` is the class, which the call makes an object of.
-            "new" => one(Ty::Class(class)),
-            _ => outside(&format!("builtins.Class.{name}")),
+            return one(Ty::Class(class));
         }
+        // A block in the code of a class, as `it "sails" do ... end`, may run on an object of
+        // it: a method of the objects, if there is one, is likely the one it calls.
+        if env.ruby_block == Some(class)
+            && let Some(m) = self.find_member(class, name)
+            && n.symbols[m].kind == Kind::Method
+        {
+            let likely = Alt { likely: true, ..alt.clone() };
+            return self.use_members(m, class, &likely, role, line, env);
+        }
+        if let Some(got) = self.ruby_object_method(name, alt, role, line, env) {
+            return got;
+        }
+        outside(&format!("builtins.Class.{name}"))
     }
 
     /// Ruby: a method of the class itself, as `def self.make`, of a parent class, or of a module
@@ -1958,6 +2000,10 @@ impl<'a> Linker<'a> {
         let yielded = std::mem::take(&mut env.yielded);
         let loading = std::mem::replace(&mut env.loading, false);
         let class_body = env.class_body.take();
+        let ruby_block = env.ruby_block;
+        if self.n.world.files[env.file].lang == Lang::Ruby && class_body.is_some() {
+            env.ruby_block = class_body;
+        }
         let waiting = std::mem::take(&mut env.waiting);
         env.layers.push(layer);
         self.hoist(&f.body, env);
@@ -1975,6 +2021,7 @@ impl<'a> Linker<'a> {
         env.yielded = yielded;
         env.loading = loading;
         env.class_body = class_body;
+        env.ruby_block = ruby_block;
         returned
     }
 
@@ -2034,11 +2081,19 @@ impl<'a> Linker<'a> {
         // Ruby: `self` in the code of a class is the class, and a constant is looked up the way
         // Ruby does.
         if lang == Lang::Ruby && name == crate::ruby::SELF {
-            return env.class_body.map(|c| one(Ty::Class(c))).unwrap_or_default();
+            return env.class_body.or(env.ruby_block).map(|c| one(Ty::Class(c))).unwrap_or_default();
         }
         if lang == Lang::Ruby && crate::ruby::is_constant(name) {
             let found = self.ruby_const(env, name);
             return self.found(found, role, line, env);
+        }
+        // Ruby: in a block that runs on a class, as `Class.new(Ship) do ... end`, a name that is
+        // no variable is a method of the class.
+        if lang == Lang::Ruby
+            && let Some(class) = env.ruby_block
+            && (self.ruby_class_method(class, name).is_some() || self.find_member(class, name).is_some())
+        {
+            return self.attr(one(Ty::Class(class)), name, line, role, env);
         }
         if lang == Lang::Kotlin
             && !env.typing
@@ -2099,6 +2154,10 @@ impl<'a> Linker<'a> {
             if found.is_empty() && functions {
                 found = self.n.lookup_class(env.file, name);
             }
+        }
+        // Ruby: a method written outside any class can be called from any code.
+        if found.is_empty() && lang == Lang::Ruby {
+            found = self.ruby_top(env, name);
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
@@ -2650,6 +2709,15 @@ impl<'a> Linker<'a> {
                 merge(&mut out, vec![Alt { ty: Ty::Class(class), ..alt.clone() }]);
                 continue;
             }
+            // Ruby: a method written outside any class is one of every object.
+            if lang == Lang::Ruby
+                && let Ty::Object(class) = alt.ty
+                && self.find_member(class, name).is_none()
+                && let Some(got) = self.ruby_object_method(name, &alt, role, line, env)
+            {
+                merge(&mut out, got);
+                continue;
+            }
             // Ruby: a method that every object has, as `is_a?` or `raise`
             if lang == Lang::Ruby
                 && let Ty::Object(class) = alt.ty
@@ -2924,7 +2992,23 @@ impl<'a> Linker<'a> {
                     env.receiver = self.lambda_receiver(function, &callee, i, a, through, &given);
                 }
             }
+            // Ruby: the block of `Class.new(Ship) do ... end` is the code of a new kind of ship.
+            let parent = match (&function.kind, &a.value.kind, given.first()) {
+                (ExprKind::Attr(class, new), ExprKind::Func(_), Some(first))
+                    if new == "new"
+                        && matches!(&class.kind, ExprKind::Name(c) if c == "Class" || c == "::Class")
+                        && self.n.world.files[env.file].lang == Lang::Ruby =>
+                {
+                    first.iter().find_map(|a| if let Ty::Class(p) = a.ty { Some(p) } else { None })
+                }
+                _ => None,
+            };
+            let class_body = env.class_body;
+            if parent.is_some() {
+                env.class_body = parent;
+            }
             given.push(self.expr(&a.value, Role::Use, env));
+            env.class_body = class_body;
             env.lambda.clear();
             env.receiver = None;
         }
@@ -2936,6 +3020,18 @@ impl<'a> Linker<'a> {
         }
         self.named_in_text(function, &callee, args, &given, env);
 
+        // Ruby: `Class.new(Ship)` makes a new kind of ship.
+        if let ExprKind::Attr(class, new) = &function.kind
+            && new == "new"
+            && matches!(&class.kind, ExprKind::Name(c) if c == "Class" || c == "::Class")
+            && self.n.world.files[env.file].lang == Lang::Ruby
+            && let Some(first) = given.first()
+        {
+            let parents: Val = first.iter().filter(|a| matches!(a.ty, Ty::Class(_))).cloned().collect();
+            if !parents.is_empty() {
+                return parents;
+            }
+        }
         let known = callee.iter().filter(|a| matches!(a.ty, Ty::Function(..) | Ty::Class(_) | Ty::Object(_))).count();
         let mut out = Vec::new();
         for alt in &callee {
