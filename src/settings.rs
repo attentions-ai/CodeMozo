@@ -32,6 +32,9 @@ pub struct Read {
     pub known_as: String,
     /// How the name is matched with the names that files give
     pub style: Style,
+    /// When the code gives the name to a function that reads the setting, as
+    /// `must_env("PORT")`: where each function in between reads it, outermost first
+    pub through: Vec<(FileId, Line)>,
 }
 
 /// How code finds a setting by its name. Each way is the one of the library that reads it.
@@ -306,6 +309,8 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 continue;
             }
             let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
+            let inside = |&(file, line): &(FileId, Line)| Step { file, line, what: "the function reads the setting it is given here" };
+            proof.extend(read.through.iter().map(inside));
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
             if let Some(value) = g.value.as_ref().filter(|v| v.contains("://")) {

@@ -37,7 +37,18 @@ pub static SPEC: Spec = Spec {
     java_types: true,
     jvm: true,
     methods: Some(|container, name| method(container, name).or_else(|| crate::lang::java::method(container, name))),
-    settings: &["System.getenv", "java.lang.System.getenv"],
+    settings: &[
+        "System.getenv",
+        "java.lang.System.getenv",
+        // All the settings, as a map
+        "System.getenv().get",
+        "System.getenv().getOrDefault",
+        "System.getenv().containsKey",
+        "java.lang.System.getenv().get",
+        "java.lang.System.getenv().getOrDefault",
+        "java.lang.System.getenv().containsKey",
+    ],
+    setting_maps: &["System.getenv()", "java.lang.System.getenv()"],
     setting_annotations: &["Value"],
     settings_classes: &["ConfigurationProperties"],
     ..Spec::DEFAULT
