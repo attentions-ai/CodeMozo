@@ -151,6 +151,10 @@ struct Linker<'a> {
     values: HashMap<SymId, Option<Val>>,
     attrs: HashMap<SymId, Rc<HashMap<String, Val>>>,
     orders: HashMap<SymId, Rc<Order>>,
+    /// Ruby: the modules that each class extends
+    extends: HashMap<SymId, Rc<Vec<SymId>>>,
+    /// Ruby: the parent class of each class
+    superclasses: HashMap<SymId, Option<SymId>>,
     children: HashMap<SymId, Vec<SymId>>,
     aliases: HashSet<SymId>,
     /// What the round before found
@@ -184,6 +188,8 @@ impl<'a> Linker<'a> {
             values: HashMap::new(),
             attrs: HashMap::new(),
             orders: HashMap::new(),
+            extends: HashMap::new(),
+            superclasses: HashMap::new(),
             children: HashMap::new(),
             aliases: HashSet::new(),
             passed,
@@ -891,6 +897,16 @@ impl<'a> Linker<'a> {
         if matches!(f.name.as_str(), "__init__" | "__new__" | "__post_init__" | "__init_subclass__" | "constructor") {
             return;
         }
+        // Ruby: a method of the class itself is one of a parent class, never of a module it includes.
+        if let Some(name) = f.name.strip_prefix(crate::ruby::OWN)
+            && self.n.world.files[env.file].lang == Lang::Ruby
+        {
+            let above = self.superclass(class).and_then(|p| self.ruby_class_method(p, name));
+            if let Some((m, _)) = above.filter(|(m, _)| *m != id) {
+                self.emit(env, m, LinkKind::Overrides, f.line, false, &[]);
+            }
+            return;
+        }
         let parents = self.order(class);
         // The other parts of a class are the class: a method there is no parent's.
         let group: Vec<SymId> = std::iter::once(class).chain(self.n.parts_of(class).iter().copied()).collect();
@@ -1099,6 +1115,10 @@ impl<'a> Linker<'a> {
             if n.world.files[n.symbols[part].file].lang.has_spaces() {
                 env.class = n.symbols[part].parent.filter(|p| n.symbols[*p].kind == Kind::Class);
             }
+            // Ruby: a parent is a constant of the classes around, as the code of the class sees it.
+            if n.world.files[n.symbols[part].file].lang == Lang::Ruby {
+                env.class = Some(part);
+            }
             for base in c.bases.iter().filter(|b| b.name.is_none()) {
                 let parent = match &base.value.kind {
                     ExprKind::Index(parent, _) => parent,
@@ -1214,7 +1234,181 @@ impl<'a> Linker<'a> {
 
     /// `__init__` in Python, `constructor` in TypeScript
     fn constructor(&mut self, class: SymId) -> Option<SymId> {
+        if self.n.world.files[self.n.symbols[class].file].lang == Lang::Ruby {
+            return self.find_member(class, "initialize");
+        }
         self.find_member(class, "__init__").or_else(|| self.find_member(class, "constructor"))
+    }
+
+    /// Ruby: a constant, looked up in the classes around the code, nearest first, then in the
+    /// parents of the nearest one, then at the top
+    fn ruby_const(&mut self, env: &Env<'a>, name: &str) -> Vec<Found> {
+        let n = self.n;
+        let constant = |s: &SymId| matches!(n.symbols[*s].kind, Kind::Class | Kind::Variable);
+        let file = env.file;
+        let found = |s: SymId| match n.ruby_seen(s, file) {
+            Some(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
+            None => Vec::new(),
+        };
+        if let Some(top) = name.strip_prefix(crate::ruby::ROOT) {
+            return self.ruby_top(env, top);
+        }
+        let is_path = |c: SymId| n.symbols[c].defs.iter().all(|d| matches!(d, Def::Class(k) if crate::ruby::has_decorator(k, crate::ruby::PATH)));
+        let mut around = Vec::new();
+        let mut at = env.class_body.or(env.class);
+        while let Some(c) = at {
+            if n.symbols[c].kind == Kind::Class && !is_path(c) {
+                around.push(c);
+            }
+            at = n.symbols[c].parent;
+        }
+        for &c in &around {
+            if let Some(m) = n.member(c, name).filter(constant)
+                && let got @ [_, ..] = &found(m)[..]
+            {
+                return got.to_vec();
+            }
+        }
+        if let Some(&first) = around.first() {
+            for c in self.order(first).classes.clone() {
+                if let Some(m) = n.member(c, name).filter(constant)
+                    && let got @ [_, ..] = &found(m)[..]
+                {
+                    return got.to_vec();
+                }
+            }
+        }
+        self.ruby_top(env, name)
+    }
+
+    /// Ruby: a constant at the top. Ruby's own come after the code's.
+    fn ruby_top(&self, env: &Env<'a>, name: &str) -> Vec<Found> {
+        let mut all: Vec<SymId> = Vec::new();
+        for s in self.n.ruby_top(name).iter().filter_map(|s| self.n.ruby_seen(*s, env.file)) {
+            if !all.contains(&s) {
+                all.push(s);
+            }
+        }
+        if all.is_empty() && self.n.is_builtin(env.file, name) {
+            return vec![Found { target: Target::Outside(format!("builtins.{name}")), likely: false, steps: Vec::new() }];
+        }
+        let likely = all.len() > 1;
+        all.into_iter().map(|s| Found { target: Target::Symbol(s), likely, steps: Vec::new() }).collect()
+    }
+
+    /// Ruby: `Ship::Crane`, a constant of a class or of its parents; `Ship.make`, a method of
+    /// the class itself or of a module it extends; and `Ship.new`, which makes a ship
+    fn ruby_class_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        let n = self.n;
+        if crate::ruby::is_constant(name) && role != Role::Callee {
+            let member = self.find_member(class, name).filter(|m| matches!(n.symbols[*m].kind, Kind::Class | Kind::Variable));
+            return match member.and_then(|m| n.ruby_seen(m, env.file)) {
+                Some(m) => {
+                    let found = vec![Found { target: Target::Symbol(m), likely: alt.likely, steps: alt.why.clone() }];
+                    self.found(found, role, line, env)
+                }
+                None => Vec::new(),
+            };
+        }
+        if let Some((m, on)) = self.ruby_class_method(class, name) {
+            return self.use_members(m, on, alt, role, line, env);
+        }
+        match name {
+            // `Ship.new` is the class, which the call makes an object of.
+            "new" => one(Ty::Class(class)),
+            _ => outside(&format!("builtins.Class.{name}")),
+        }
+    }
+
+    /// Ruby: a method of the class itself, as `def self.make`, of a parent class, or of a module
+    /// that one of them extends, with the class or module that has it. A module that a class
+    /// includes gives it no such method.
+    fn ruby_class_method(&mut self, class: SymId, name: &str) -> Option<(SymId, SymId)> {
+        let own = format!("{}{name}", crate::ruby::OWN);
+        let mut seen = Vec::new();
+        let mut at = Some(class);
+        while let Some(c) = at.filter(|c| !seen.contains(c)) {
+            seen.push(c);
+            if let Some(m) = self.n.member(c, &own) {
+                return Some((m, c));
+            }
+            for &module in self.extended(c).iter() {
+                if let Some(m) = self.find_member(module, name) {
+                    return Some((m, module));
+                }
+            }
+            at = self.superclass(c);
+        }
+        None
+    }
+
+    /// Ruby: the parent class of a class, which is the one of its parents that is no module
+    fn superclass(&mut self, class: SymId) -> Option<SymId> {
+        if let Some(known) = self.superclasses.get(&class) {
+            return *known;
+        }
+        self.superclasses.insert(class, None);
+        let n = self.n;
+        let is_module = |s: SymId| {
+            std::iter::once(s)
+                .chain(n.parts_of(s).iter().copied())
+                .any(|p| n.symbols[p].defs.iter().any(|d| matches!(d, Def::Class(c) if crate::ruby::has_decorator(c, "module"))))
+        };
+        let mut found = None;
+        'parts: for part in std::iter::once(class).chain(n.parts_of(class).iter().copied()) {
+            for def in &n.symbols[part].defs {
+                let Def::Class(c) = def else { continue };
+                if crate::ruby::has_decorator(c, "module") {
+                    break 'parts;
+                }
+                let mut env = self.env(n.symbols[part].file, part);
+                env.class = Some(part);
+                for base in c.bases.iter().filter(|b| b.name.is_none()) {
+                    for f in self.place(&base.value, &env) {
+                        if let Target::Symbol(s) = f.target
+                            && n.symbols[s].kind == Kind::Class
+                            && !is_module(s)
+                        {
+                            found = Some(s);
+                            break 'parts;
+                        }
+                    }
+                }
+            }
+        }
+        self.superclasses.insert(class, found);
+        found
+    }
+
+    /// Ruby: the modules that a class extends, in any of its parts
+    fn extended(&mut self, class: SymId) -> Rc<Vec<SymId>> {
+        if let Some(known) = self.extends.get(&class) {
+            return known.clone();
+        }
+        self.extends.insert(class, Rc::new(Vec::new()));
+        let n = self.n;
+        let mut out = Vec::new();
+        for part in std::iter::once(class).chain(n.parts_of(class).iter().copied()) {
+            for def in &n.symbols[part].defs {
+                let Def::Class(c) = def else { continue };
+                let env = self.env(n.symbols[part].file, part);
+                let mut env = env;
+                env.class = Some(part);
+                for base in c.bases.iter().filter(|b| b.name.as_deref() == Some(crate::ruby::EXTEND)) {
+                    for f in self.place(&base.value, &env) {
+                        if let Target::Symbol(s) = f.target
+                            && n.symbols[s].kind == Kind::Class
+                            && !out.contains(&s)
+                        {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        let out = Rc::new(out);
+        self.extends.insert(class, out.clone());
+        out
     }
 
     fn find_member(&mut self, class: SymId, name: &str) -> Option<SymId> {
@@ -1815,6 +2009,15 @@ impl<'a> Linker<'a> {
         // In PHP a method is always called through `$this` or the class, and in Go through its
         // receiver. In PowerBuilder a type can be a structure of the object.
         let lang = self.n.world.files[env.file].lang;
+        // Ruby: `self` in the code of a class is the class, and a constant is looked up the way
+        // Ruby does.
+        if lang == Lang::Ruby && name == crate::ruby::SELF {
+            return env.class_body.map(|c| one(Ty::Class(c))).unwrap_or_default();
+        }
+        if lang == Lang::Ruby && crate::ruby::is_constant(name) {
+            let found = self.ruby_const(env, name);
+            return self.found(found, role, line, env);
+        }
         if lang == Lang::Kotlin
             && !env.typing
             && let Some(val) = self.receiver_member(name, line, role, env)
@@ -2410,6 +2613,30 @@ impl<'a> Linker<'a> {
                 merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
                 continue;
             }
+            if lang == Lang::Ruby
+                && let Ty::Class(class) = alt.ty
+            {
+                let got = self.ruby_class_attr(class, name, &alt, role, line, env);
+                merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                continue;
+            }
+            // Ruby: `ship.class` is the class of the ship.
+            if lang == Lang::Ruby
+                && let Ty::Object(class) = alt.ty
+                && name == "class"
+            {
+                merge(&mut out, vec![Alt { ty: Ty::Class(class), ..alt.clone() }]);
+                continue;
+            }
+            // Ruby: a method that every object has, as `is_a?` or `raise`
+            if lang == Lang::Ruby
+                && let Ty::Object(class) = alt.ty
+                && crate::ruby::is_object_method(name)
+                && self.find_member(class, name).is_none()
+            {
+                merge(&mut out, outside(&format!("builtins.Object.{name}")));
+                continue;
+            }
             let got = match &alt.ty {
                 Ty::Space(space) => {
                     let mut found = self.n.space_attr(env.file, space, name);
@@ -2947,6 +3174,9 @@ impl<'a> Linker<'a> {
     /// What a name or `a.b` in a type hint points to, without recording anything
     fn place(&mut self, e: &Expr, env: &Env<'a>) -> Vec<Found> {
         match &e.kind {
+            ExprKind::Name(name) if self.n.world.files[env.file].lang == Lang::Ruby && crate::ruby::is_constant(name) => {
+                self.ruby_const(env, name)
+            }
             ExprKind::Name(name) => {
                 let sharp = self.n.world.files[env.file].lang.has_spaces();
                 let symbols = &self.n.symbols;
