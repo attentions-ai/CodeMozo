@@ -5,11 +5,11 @@ public class Beacon {
     private int flashes;
 
     public Beacon(String label) {
-        this.label = label;
+        this.label = label;  // => field ::Beacon.label
     }
 
     public Beacon flash() {  // => ref ::Beacon
-        flashes++;
+        flashes++;  // => field ::Beacon.flashes
         return this;
     }
 
@@ -18,7 +18,7 @@ public class Beacon {
     }
 
     public Signal signal() {  // => ref src/main/java/harbor/buoy/Signal.java::Signal
-        return new Signal(Color.RED, label);  // => call src/main/java/harbor/buoy/Signal.java::Signal; call src/main/java/harbor/buoy/Signal.java::Signal.constructor; ref src/main/java/harbor/buoy/Color.java::Color
+        return new Signal(Color.RED, label);  // => call src/main/java/harbor/buoy/Signal.java::Signal; call src/main/java/harbor/buoy/Signal.java::Signal.constructor; ref src/main/java/harbor/buoy/Color.java::Color; field ::Beacon.label; field src/main/java/harbor/buoy/Color.java::Color.RED
     }
 
     public static class Lens {

@@ -5,7 +5,7 @@ export class BerthService {
   constructor(private readonly lift: Lift) {}  // => ref pier-kit:src/cranes.ts::Crane
 
   dock(ship: Vessel): Voyage {  // => ref pier-kit:src/ships.ts::Vessel; ref pier-kit:src/ships.ts::Voyage
-    this.lift.raise(ship);  // => call pier-kit:src/cranes.ts::Crane.raise
+    this.lift.raise(ship);  // => call pier-kit:src/cranes.ts::Crane.raise; field ::BerthService.lift
     return ship.sail();  // => call pier-kit:src/ships.ts::Vessel.sail
   }
 

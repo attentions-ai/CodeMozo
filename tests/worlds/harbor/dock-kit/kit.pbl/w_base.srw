@@ -28,7 +28,7 @@ forward prototypes
 public function integer of_open ()
 end prototypes
 
-public function integer of_open ();return inv_berth.of_moor(1)  // => call kit.pbl/n_berth.sru::n_berth.of_moor
+public function integer of_open ();return inv_berth.of_moor(1)  // => call kit.pbl/n_berth.sru::n_berth.of_moor; field ::w_base.inv_berth
 end function
 
 type cb_ok from commandbutton within w_base

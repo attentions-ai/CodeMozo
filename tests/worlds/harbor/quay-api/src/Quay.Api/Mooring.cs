@@ -17,15 +17,15 @@ public class Mooring : IMooring  // => inherits quay-core:src/IMooring.cs::IMoor
     public Barge Find(string name)  // => ref quay-core:src/Barge.cs::Barge; overrides quay-core:src/IMooring.cs::IMooring.Find
     {
         NotNull(name);  // => call quay-core:src/Guard.cs::Guard.NotNull
-        return barges.Where(b => b.Ready).First(b => b.Name == name).Moor();  // => call quay-core:src/Hosting/QuayExtensions.cs::QuayExtensions.Moor
+        return barges.Where(b => b.Ready).First(b => b.Name == name).Moor();  // => call quay-core:src/Hosting/QuayExtensions.cs::QuayExtensions.Moor; field ::Mooring.barges; field quay-core:src/Barge.cs::Barge.Ready; field quay-core:src/Hull.cs::Hull.Name
     }
 
     public Tide Leave(Hull hull)  // => ref quay-core:src/Tide.cs::Tide; ref quay-core:src/Hull.cs::Hull
     {
         if (hull is Barge barge)  // => ref quay-core:src/Barge.cs::Barge
         {
-            hoist.Raise(barge);  // => call quay-core:src/Hoist.cs::Hoist.Raise
-            log.Add(barge);  // => call quay-core:src/Logbook.cs::Logbook.Add
+            hoist.Raise(barge);  // => call quay-core:src/Hoist.cs::Hoist.Raise; field ::Mooring.hoist
+            log.Add(barge);  // => call quay-core:src/Logbook.cs::Logbook.Add; field ::Mooring.log
             return barge.Sail();  // => call quay-core:src/Barge.cs::Barge.Sail
         }
         Book.Empty();  // => call quay-core:src/Logbook.cs::Logbook.Empty

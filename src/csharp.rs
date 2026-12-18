@@ -48,6 +48,14 @@ pub fn read(source: &str) -> Result<Module> {
         body.push(Stmt::From { dotted: space, up: 0, names: Vec::new(), all: true, line });
     }
     body.extend(reader.uses.take());
+    // A variable of top-level statements is declared once: it needs no mark.
+    for stmt in &mut types {
+        if let Stmt::Assign { hint: hint @ Some(_), .. } = stmt
+            && matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::golang::DECLARES)
+        {
+            *hint = None;
+        }
+    }
     body.extend(types);
     let exports = spaces.iter().map(|(name, ..)| name.clone()).collect();
     Ok(Module {
@@ -544,8 +552,12 @@ impl<'s> Reader<'s> {
         node.child_by_field_name(name).map(|b| self.block(b)).unwrap_or_default()
     }
 
+    /// `T x = value` or `var x = value`. `var` is marked as Go marks `:=`: the name is declared here.
     fn variables(&self, declaration: Node, out: &mut Vec<Stmt>) {
-        let hint = declaration.child_by_field_name("type").filter(|t| t.kind() != "implicit_type").map(|t| self.hint(t));
+        let hint = declaration.child_by_field_name("type").map(|t| match t.kind() {
+            "implicit_type" => name_expr(crate::golang::DECLARES, self.line(t)),
+            _ => self.hint(t),
+        });
         for d in children(declaration).into_iter().filter(|n| n.kind() == "variable_declarator") {
             let Some(name) = d.child_by_field_name("name") else { continue };
             let value = children(d).into_iter().rfind(|n| *n != name && n.kind() != "bracketed_argument_list");
@@ -760,7 +772,9 @@ impl<'s> Reader<'s> {
             };
             let operator = node.child_by_field_name("operator").map(|o| self.text(o)).unwrap_or_else(|| "=".into());
             if operator == "=" {
-                out.push(Stmt::Assign { targets: vec![self.target(left)], hint: None, value: Some(self.expr(right)) });
+                // `var (a, b) = pair` declares `a` and `b`.
+                let hint = (left.kind() == "declaration_expression").then(|| name_expr(crate::golang::DECLARES, self.line(left)));
+                out.push(Stmt::Assign { targets: vec![self.target(left)], hint, value: Some(self.expr(right)) });
             } else {
                 out.push(Stmt::Change(self.expr(left), self.expr(right)));
             }
@@ -839,7 +853,20 @@ impl<'s> Reader<'s> {
                 let name = a.child_by_field_name("name").map(|n| self.text(n));
                 let value = children(a).into_iter().rfind(|n| Some(*n) != a.child_by_field_name("name"))?;
                 let value = match value.kind() {
-                    "declaration_expression" => self.target(value),
+                    // `out var x` and `out Ship x` declare `x`.
+                    "declaration_expression" => {
+                        let target = self.target(value);
+                        let line = target.line;
+                        let ty = value.child_by_field_name("type").filter(|t| t.kind() != "implicit_type");
+                        let held = match ty {
+                            Some(t) => Expr { line, kind: ExprKind::Cast(Box::new(self.plain(value)), Box::new(self.hint(t))) },
+                            None => self.plain(value),
+                        };
+                        match target.kind {
+                            ExprKind::Name(n) => Expr { line, kind: ExprKind::Named(n, Box::new(held)) },
+                            _ => target,
+                        }
+                    }
                     _ => self.expr(value),
                 };
                 Some(Arg { name, spread: false, value })

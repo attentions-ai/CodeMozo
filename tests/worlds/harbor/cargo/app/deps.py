@@ -12,7 +12,7 @@ _service: ItemService | None = None  # => ref app/service/item_service.py::ItemS
 def get_service() -> ItemService:  # => ref app/service/item_service.py::ItemService
     global _service
     if _service is None:  # => ref ::_service
-        client = BerthClient(settings.berths_url)  # => call harbor-kit:harbor_kit/clients/berth_client.py::BerthClient; call harbor-kit:harbor_kit/clients/base_client.py::BaseClient.__init__; ref app/config.py::settings
+        client = BerthClient(settings.berths_url)  # => call harbor-kit:harbor_kit/clients/berth_client.py::BerthClient; call harbor-kit:harbor_kit/clients/base_client.py::BaseClient.__init__; ref app/config.py::settings; field app/config.py::Settings.berths_url
         _service = ItemService(berths=client)  # => call app/service/item_service.py::ItemService; call app/service/item_service.py::ItemService.__init__; ref ::_service
     return _service  # => ref ::_service
 

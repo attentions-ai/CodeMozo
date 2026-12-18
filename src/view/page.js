@@ -83,6 +83,7 @@ function active(kind, what) {
   switch (kind) {
     case "import": return ["imports ", ...what];
     case "call": return ["calls ", ...what];
+    case "field": return ["uses the field ", ...what];
     case "inherits": return ["is built on ", ...what];
     case "overrides": return ["replaces ", ...what];
     case "web": return ["calls ", ...what, " over the web"];

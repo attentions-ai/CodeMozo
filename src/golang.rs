@@ -371,8 +371,9 @@ impl<'s> Reader<'s> {
         let line = self.line(name_node);
         let ty = spec.child_by_field_name("type");
         if spec.kind() == "type_alias" {
+            // `type Alias = Kind` declares `Alias`.
             let value = ty.map(|t| self.hint(t));
-            return Some(Stmt::Assign { targets: vec![name_expr(&name, line)], hint: None, value });
+            return Some(Stmt::Assign { targets: vec![name_expr(&name, line)], hint: Some(name_expr(DECLARES, line)), value });
         }
         let own = self.type_params(spec);
         let count = own.len();

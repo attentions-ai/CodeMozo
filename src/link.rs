@@ -76,6 +76,8 @@ struct Layer {
     locals: Rc<HashSet<String>>,
     /// What TypeScript code declares a name to be, as in `let app: App`. A later value does not change it.
     declared: HashMap<String, Val>,
+    /// C#, Java and Go: what the function set a field or an outer name to. A later read there gets it.
+    narrowed: HashMap<String, Val>,
 }
 
 /// Calls that say how two tables belong together. They name the other class, but do not run it.
@@ -628,8 +630,18 @@ impl<'a> Linker<'a> {
                         other => *other = Slot::Value(val),
                     }
                 } else if !env.layers.is_empty() {
-                    // A global name
+                    // Go: `_` names nothing.
+                    if go && name == "_" {
+                        return;
+                    }
+                    // A global name, or in C#, Java and Go a field or a name around the function
                     self.expr(target, Role::Use, env);
+                    if self.declares(env.file)
+                        && env.class_body.is_none()
+                        && let Some(layer) = env.layers.last_mut()
+                    {
+                        layer.narrowed.insert(name.clone(), val);
+                    }
                 }
             }
             ExprKind::Tuple(targets) | ExprKind::List(targets) => {
@@ -650,7 +662,13 @@ impl<'a> Linker<'a> {
                 }
             }
             ExprKind::Attr(base, name) => {
-                self.expr(base, Role::Base, env);
+                for alt in self.expr(base, Role::Base, env) {
+                    if let Ty::Object(class) | Ty::Class(class) = alt.ty
+                        && self.find_member(class, name).is_none()
+                    {
+                        self.use_field(class, name, &alt, target.line, env);
+                    }
+                }
                 if let ExprKind::Name(n) = &base.kind
                     && Some(n.as_str()) == env.self_name
                 {
@@ -867,7 +885,7 @@ impl<'a> Linker<'a> {
 
     /// Reads the body of a function. `env` has its class and the layers around it.
     fn function_body(&mut self, f: &'a Function, env: &mut Env<'a>) {
-        let mut layer = Layer { locals: Rc::new(locals(f)), ..Layer::default() };
+        let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         let is_static = has_decorator(f, "staticmethod");
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
@@ -1128,6 +1146,38 @@ impl<'a> Linker<'a> {
 
     fn find_member(&mut self, class: SymId, name: &str) -> Option<SymId> {
         self.order(class).classes.iter().find_map(|c| self.n.member(*c, name))
+    }
+
+    /// Whether a name used inside the class is its field: the class has no method of that name, or
+    /// in Java, which keeps the two apart, the name is not called.
+    fn names_field(&mut self, class: SymId, name: &str, role: Role, env: &Env<'a>) -> bool {
+        match self.find_member(class, name) {
+            None => true,
+            Some(_) => {
+                role != Role::Callee && self.n.world.files[env.file].lang.is_java_like() && self.field(class, name).is_some()
+            }
+        }
+    }
+
+    /// Whether a function's names are the ones it declares, and not all that it sets
+    fn declares(&self, file: FileId) -> bool {
+        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go)
+    }
+
+    /// The field of the class or of a parent with this name
+    fn field(&mut self, class: SymId, name: &str) -> Option<SymId> {
+        let n = self.n;
+        self.order(class).classes.iter().find_map(|c| n.fields.get(c)?.get(name).copied())
+    }
+
+    /// A read or a write of a field, when the class has one of this name and no method. The place
+    /// that sets it first is where it is, and no use of it.
+    fn use_field(&mut self, class: SymId, name: &str, alt: &Alt, line: Line, env: &mut Env<'a>) {
+        if let Some(f) = self.field(class, name)
+            && (self.n.symbols[f].file, self.n.symbols[f].line) != (env.file, line)
+        {
+            self.emit(env, f, LinkKind::Field, line, alt.likely, &alt.why);
+        }
     }
 
     fn find_attr(&mut self, class: SymId, name: &str) -> Val {
@@ -1525,7 +1575,7 @@ impl<'a> Linker<'a> {
     /// A function written inside an expression. It sees the names around it, and its `return`
     /// belongs to it alone.
     fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
-        let mut layer = Layer { locals: Rc::new(locals(f)), ..Layer::default() };
+        let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         let mut known = std::mem::take(&mut env.lambda).into_iter();
         for p in &f.params {
             let mut val = known.next().unwrap_or_default();
@@ -1619,7 +1669,15 @@ impl<'a> Linker<'a> {
             && let Some(class) = env.class_body.or(env.class)
             && let Some(val) = self.implicit_member(class, name, line, role, env)
         {
-            return val;
+            // What this function set the field to, when it did. A method of the same name is no field.
+            let set = match role {
+                Role::Callee => None,
+                _ => env.layers.last().and_then(|l| l.narrowed.get(name)).filter(|v| !v.is_empty()).cloned(),
+            };
+            return match set {
+                Some(set) if self.names_field(class, name, role, env) => set,
+                _ => val,
+            };
         }
         if let Some(class) = env.class_body.filter(|_| self.n.world.files[env.file].lang == Lang::Python) {
             if let Some(member) = self.n.member(class, name) {
@@ -1661,9 +1719,24 @@ impl<'a> Linker<'a> {
                         _ => None,
                     });
                     let base = this.filter(|v| !v.is_empty()).unwrap_or_else(|| one(Ty::Class(c)));
+                    // A field of the class itself, without `this`: the code does not name the class.
+                    if let [Alt { ty: Ty::Class(_), .. }] = &base[..]
+                        && self.names_field(c, name, role, env)
+                        && self.inner_control(c, name).is_none()
+                    {
+                        let alt = base[0].clone();
+                        self.use_field(c, name, &alt, line, env);
+                        let val = self.find_attr(c, name);
+                        let outside = val.is_empty() && self.order(c).outside;
+                        return Some(if outside { one(Ty::Result("a parent class".into())) } else { val });
+                    }
                     return Some(self.attr(base, name, line, role, env));
                 }
+                // Java: an anonymous or local class sees the members of the class around its method.
                 around = self.n.symbols[c].parent;
+                while let Some(f) = around.filter(|f| matches!(self.n.symbols[*f].kind, Kind::Function | Kind::Method)) {
+                    around = self.n.symbols[f].parent;
+                }
             }
         }
         None
@@ -1931,6 +2004,7 @@ impl<'a> Linker<'a> {
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
+                            self.use_field(class, name, &alt, line, env);
                             let val = self.find_attr(class, name);
                             if val.is_empty() && self.order(class).outside {
                                 one(Ty::Result("a parent class".into()))
@@ -2058,6 +2132,7 @@ impl<'a> Linker<'a> {
 
     /// An attribute that is no method of the class itself
     fn object_attr(&mut self, class: SymId, name: &str, alt: &Alt, role: Role, line: Line, env: &mut Env<'a>) -> Val {
+        self.use_field(class, name, alt, line, env);
         let val = self.find_attr(class, name);
         if !val.is_empty() {
             return val;
@@ -2780,21 +2855,22 @@ fn has_yield(body: &[Stmt]) -> bool {
     })
 }
 
-/// Every name that belongs to the function itself
-fn locals(f: &Function) -> HashSet<String> {
+/// Every name that belongs to the function itself. Where names are `declared`, as in C#, Java and
+/// Go, setting a name that the function does not declare sets a field or a name around it.
+fn locals(f: &Function, declared: bool) -> HashSet<String> {
     let mut names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
     let mut globals = HashSet::new();
-    collect_locals(&f.body, &mut names, &mut globals);
+    collect_locals(&f.body, &mut names, &mut globals, declared);
     names.retain(|n| !globals.contains(n));
     names
 }
 
-fn collect_locals(body: &[Stmt], names: &mut HashSet<String>, globals: &mut HashSet<String>) {
+fn collect_locals(body: &[Stmt], names: &mut HashSet<String>, globals: &mut HashSet<String>, declared: bool) {
     let mut add = |target: &Expr| names.extend(target_names(target).into_iter().map(|(n, _)| n.to_string()));
     for stmt in body {
         match stmt {
-            Stmt::Assign { targets, .. } => targets.iter().for_each(&mut add),
-            Stmt::Change(target, _) => add(target),
+            Stmt::Assign { targets, hint, .. } if !declared || hint.is_some() => targets.iter().for_each(&mut add),
+            Stmt::Change(target, _) if !declared => add(target),
             Stmt::For { target, .. } => add(target),
             Stmt::With { items, .. } => items.iter().filter_map(|(_, t)| t.as_ref()).for_each(&mut add),
             _ => {}
@@ -2816,11 +2892,11 @@ fn collect_locals(body: &[Stmt], names: &mut HashSet<String>, globals: &mut Hash
             }
             Stmt::Try { catches, .. } => names.extend(catches.iter().filter_map(|c| c.known_as.clone())),
             Stmt::If { test, .. } | Stmt::While { test, .. } => named(test, names),
-            Stmt::Expr(e) | Stmt::Return(Some(e), _) => named(e, names),
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Assign { value: Some(e), .. } => named(e, names),
             _ => {}
         }
         for inner in inner_blocks(stmt) {
-            collect_locals(inner, names, globals);
+            collect_locals(inner, names, globals, declared);
         }
     }
 }

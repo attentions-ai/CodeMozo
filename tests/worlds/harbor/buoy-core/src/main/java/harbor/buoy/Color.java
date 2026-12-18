@@ -7,6 +7,6 @@ public enum Color {
     private final String letter;
 
     Color(String letter) {
-        this.letter = letter;
+        this.letter = letter;  // => field ::Color.letter
     }
 }

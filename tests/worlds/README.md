@@ -51,7 +51,12 @@ A few rules:
   the one declared. A library sees the libraries of the targets (`.pbt`, `.pbproj`) that list it.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
-that says how two database tables belong together), `inherits`, `overrides`, `web`.
+that says how two database tables belong together), `inherits`, `overrides`, `web`, `field` (a read or a
+write of a field of a class, or of a property in C#).
+
+A field is where its class declares it. In Python, TypeScript, JavaScript and PHP, a method that sets
+`self.x` or `this.x` declares `x` too, if the class does not, and that first place is no use of it. In C#,
+Java and Go a function sets only the names it declares: `Name = x` in a constructor sets the field.
 
 `harbor.answers.toml` holds what a user could answer about addresses that are not in the code. The tests
 score the links without it, and then check what changes with it.

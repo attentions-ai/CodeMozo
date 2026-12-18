@@ -32,7 +32,7 @@ public function integer of_moor (long al_berth);return of_moor(al_berth, "")
 end function
 
 public function integer of_moor (long al_berth, string as_name);os_slot lstr_slot  // => ref ::n_berth.os_slot
-lstr_slot.depth = al_berth
+lstr_slot.depth = al_berth  // => field ::n_berth.os_slot.depth
 return 1
 end function
 

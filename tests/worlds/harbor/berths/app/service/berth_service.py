@@ -17,7 +17,7 @@ class BerthService:
         self.repository = repository
 
     async def get(self, berth_id: str) -> Berth:  # => ref app/models.py::Berth
-        berth = await self.repository.get(berth_id)  # => call app/repository/base.py::BerthRepository.get
+        berth = await self.repository.get(berth_id)  # => call app/repository/base.py::BerthRepository.get; field ::BerthService.repository
         if berth is None:
             raise NotFound(berth_id)  # => call harbor-kit:harbor_kit/errors/not_found.py::NotFound; call harbor-kit:harbor_kit/errors/not_found.py::NotFound.__init__
         return berth
@@ -25,11 +25,11 @@ class BerthService:
     async def book(self, berth_id: str, ship: str) -> Berth:  # => ref app/models.py::Berth
         berth = await self.get(berth_id)  # => call ::BerthService.get
         if berth.is_free():  # => call app/models.py::Berth.is_free
-            berth.ship = ship
+            berth.ship = ship  # => field app/models.py::Berth.ship
         return berth
 
     async def free(self) -> list[Berth]:  # => ref app/models.py::Berth
-        found = await self.repository.free()  # => call app/repository/base.py::BerthRepository.free
+        found = await self.repository.free()  # => call app/repository/base.py::BerthRepository.free; field ::BerthService.repository
         for berth in found:
             berth.is_free()  # => call app/models.py::Berth.is_free
         return found

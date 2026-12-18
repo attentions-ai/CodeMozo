@@ -7,7 +7,7 @@ class Item(BaseModel):
 
     @property
     def is_heavy(self) -> bool:
-        return self.weight > 10
+        return self.weight > 10  # => field ::Item.weight
 
 
 class Crate(Item):  # => inherits ::Item

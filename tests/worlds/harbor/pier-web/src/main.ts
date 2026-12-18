@@ -5,7 +5,7 @@ const tools = {
   count(ships: Vessel[]): number {  // => ref pier-kit:src/ships.ts::Vessel
     const tally = new Tally();  // => call pier-kit:src/legacy/tally.js::Tally; call pier-kit:src/legacy/tally.js::Tally.constructor
     ships.forEach(() => tally.add());  // => call pier-kit:src/legacy/tally.js::Tally.add
-    return tally.count;
+    return tally.count;  // => field pier-kit:src/legacy/tally.js::Tally.count
   },
 };
 

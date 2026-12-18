@@ -3,7 +3,7 @@ function Tally() {
 }
 
 Tally.prototype.add = Tally.prototype.plus = function add() {
-  this.count += 1;
+  this.count += 1;  // => field ::Tally.count
   return this;
 };
 

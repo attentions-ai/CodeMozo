@@ -9,6 +9,8 @@ pub enum LinkKind {
     Import,
     Call,
     Ref,
+    /// A read or a write of a field of a class
+    Field,
     /// A field that only says how two database tables belong together
     Relation,
     Inherits,
@@ -17,10 +19,11 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 7] = [
+    pub const ALL: [LinkKind; 8] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
+        LinkKind::Field,
         LinkKind::Relation,
         LinkKind::Inherits,
         LinkKind::Overrides,
@@ -32,6 +35,7 @@ impl LinkKind {
             LinkKind::Import => "import",
             LinkKind::Call => "call",
             LinkKind::Ref => "ref",
+            LinkKind::Field => "field",
             LinkKind::Relation => "relation",
             LinkKind::Inherits => "inherits",
             LinkKind::Overrides => "overrides",

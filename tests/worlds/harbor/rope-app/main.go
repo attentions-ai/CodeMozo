@@ -13,7 +13,7 @@ type Cleat struct {
 }
 
 func (c *Cleat) Hold(r *rope.Rope) (bool, error) {  // => ref ::Cleat; ref rope-kit:rope.go::Rope
-	return r.Kind == rope.Wire, nil  // => ref rope-kit:rope.go::Wire
+	return r.Kind == rope.Wire, nil  // => ref rope-kit:rope.go::Wire; field rope-kit:rope.go::Rope.Kind
 }
 
 type Bollard = Cleat  // => ref ::Cleat
@@ -34,8 +34,8 @@ func main() {
 	}
 	r.Tie(knot.Bowline())  // => call rope-kit:knot/knot.go::Bowline; call rope-kit:splice.go::Rope.Tie
 	r.Pay(3)  // => call rope-kit:rope.go::Spool.Pay
-	fmt.Println(r.Kind.Label())  // => call rope-kit:rope.go::Kind.Label
-	for _, k := range r.Knots {
+	fmt.Println(r.Kind.Label())  // => call rope-kit:rope.go::Kind.Label; field rope-kit:rope.go::Rope.Kind
+	for _, k := range r.Knots {  // => field rope-kit:rope.go::Rope.Knots
 		k.Check()  // => call rope-kit:knot/knot.go::Knot.Check
 	}
 	c := new(Cleat)  // => ref ::Cleat

@@ -15,9 +15,9 @@ public class Watch {
         Beacon beacon = beacon("north");  // => call ::Watch.beacon; ref buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon
         beacon.flash().signal().urgent();  // => call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.flash; call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.signal; call buoy-core:src/main/java/harbor/buoy/Signal.java::Signal.urgent
         bright("south").flash(2, "fog");  // => call buoy-core:src/main/java/harbor/buoy/Lamps.java::Lamps.bright; call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.flash
-        beacons.forEach(b -> b.flash());  // => call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.flash
+        beacons.forEach(b -> b.flash());  // => call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.flash; field ::Watch.beacons
         Consumer<Beacon> each = b -> b.signal();  // => ref buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon; call buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.signal
-        beacons.stream().map(Beacon::signal).filter(Signal::urgent).count();  // => ref buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.signal; ref buoy-core:src/main/java/harbor/buoy/Signal.java::Signal.urgent
+        beacons.stream().map(Beacon::signal).filter(Signal::urgent).count();  // => ref buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon.signal; ref buoy-core:src/main/java/harbor/buoy/Signal.java::Signal.urgent; field ::Watch.beacons
         new Keeper() {  // => call buoy-core:src/main/java/harbor/buoy/Keeper.java::Keeper; inherits buoy-core:src/main/java/harbor/buoy/Keeper.java::Keeper; ref ::Watch.run.Keeper$21
             @Override
             public void watch(Beacon seen) {  // => overrides buoy-core:src/main/java/harbor/buoy/Keeper.java::Keeper.watch; ref buoy-core:src/main/java/harbor/buoy/Beacon.java::Beacon

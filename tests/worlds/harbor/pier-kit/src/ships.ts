@@ -6,7 +6,7 @@ export class Vessel {
   constructor(public readonly name: string) {}
 
   sail(): Voyage {  // => ref ::Voyage
-    return { log: () => this.name };
+    return { log: () => this.name };  // => field ::Vessel.name
   }
 
   static make(name: string): Vessel {  // => ref ::Vessel

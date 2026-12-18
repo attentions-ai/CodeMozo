@@ -149,6 +149,9 @@ pub struct Names<'a> {
     space_names: HashSet<String>,
     /// C#: extension methods by name
     pub extensions: HashMap<String, Vec<SymId>>,
+    /// The fields of each class: what its body sets, and what its methods set on the object. They
+    /// are kept apart from the methods, which are found first.
+    pub fields: HashMap<SymId, HashMap<&'a str, SymId>>,
     /// C#: the other parts of a partial class
     parts: HashMap<SymId, Vec<SymId>>,
     /// C#: the project that holds each file, as its place in `build_projects`
@@ -180,6 +183,7 @@ impl<'a> Names<'a> {
             spaces: HashMap::new(),
             space_names: HashSet::new(),
             extensions: HashMap::new(),
+            fields: HashMap::new(),
             parts: HashMap::new(),
             projects: HashMap::new(),
             reaches: HashMap::new(),
@@ -490,6 +494,14 @@ impl<'a> Names<'a> {
                             known.push(id);
                         }
                     }
+                    // Python, JavaScript and PHP may set a field that the class does not declare.
+                    let loose = matches!(self.world.files[file].lang, Lang::Python | Lang::TypeScript | Lang::Php);
+                    if kind == Kind::Method
+                        && loose
+                        && let Some(this) = object_param(f)
+                    {
+                        self.fields_set_on(&f.body, this, file, inside);
+                    }
                     self.define(&f.body, file, id);
                 }
                 Stmt::Class(c) => {
@@ -523,6 +535,18 @@ impl<'a> Names<'a> {
                     }
                     if *all && let Some(scope) = self.scopes.get_mut(&inside) {
                         scope.stars.push((*up, dotted, *line));
+                    }
+                }
+                Stmt::Assign { targets, hint, value } if self.symbols[inside].kind == Kind::Class => {
+                    // PowerBuilder: a control inside a control is a class, not a field.
+                    if is_control(value.as_ref()) {
+                        continue;
+                    }
+                    for target in targets {
+                        if let ExprKind::Name(name) = &target.kind {
+                            let def = Def::Value { hint: hint.as_ref(), value: value.as_ref() };
+                            self.add_field(file, inside, name, target.line, def);
+                        }
                     }
                 }
                 Stmt::Assign { targets, hint, value } => {
@@ -629,6 +653,61 @@ impl<'a> Names<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// A field of a class. The first place that sets it is where it is.
+    fn add_field(&mut self, file: FileId, class: SymId, name: &'a str, line: Line, def: Def<'a>) {
+        if self.fields.get(&class).is_some_and(|f| f.contains_key(name)) {
+            return;
+        }
+        let id = self.add_hidden(file, class, name, Kind::Variable, line, line, def);
+        self.fields.entry(class).or_default().insert(name, id);
+    }
+
+    /// The fields that a method sets on its object, as `self.name = value`
+    fn fields_set_on(&mut self, body: &'a [Stmt], this: &str, file: FileId, class: SymId) {
+        for stmt in body {
+            match stmt {
+                Stmt::Assign { targets, hint, value } => {
+                    for target in targets {
+                        let single = matches!(target.kind, ExprKind::Attr(..));
+                        for t in std::iter::once(target).chain(match &target.kind {
+                            ExprKind::Tuple(all) | ExprKind::List(all) => all.iter().collect(),
+                            _ => Vec::new(),
+                        }) {
+                            if let ExprKind::Attr(base, name) = &t.kind
+                                && matches!(&base.kind, ExprKind::Name(n) if n == this)
+                            {
+                                let def = match single {
+                                    true => Def::Value { hint: hint.as_ref(), value: value.as_ref() },
+                                    false => Def::Value { hint: None, value: None },
+                                };
+                                self.add_field(file, class, name, t.line, def);
+                            }
+                        }
+                    }
+                }
+                Stmt::If { body, other, .. } | Stmt::While { body, other, .. } | Stmt::For { body, other, .. } => {
+                    self.fields_set_on(body, this, file, class);
+                    self.fields_set_on(other, this, file, class);
+                }
+                Stmt::With { body, .. } => self.fields_set_on(body, this, file, class),
+                Stmt::Try { body, catches, other, last } => {
+                    self.fields_set_on(body, this, file, class);
+                    for c in catches {
+                        self.fields_set_on(&c.body, this, file, class);
+                    }
+                    self.fields_set_on(other, this, file, class);
+                    self.fields_set_on(last, this, file, class);
+                }
+                Stmt::Match { cases, .. } => {
+                    for (_, body) in cases {
+                        self.fields_set_on(body, this, file, class);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn add_hidden(&mut self, file: FileId, inside: SymId, name: &str, kind: Kind, line: Line, end: Line, def: Def<'a>) -> SymId {
         let parent = &self.symbols[inside];
         let qual = if parent.qual.is_empty() { name.to_string() } else { format!("{}.{name}", parent.qual) };
@@ -1347,4 +1426,19 @@ pub fn target_names(target: &Expr) -> Vec<(&str, Line)> {
         ExprKind::Dict(pairs) => pairs.iter().flat_map(|(_, v)| target_names(v)).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The parameter that a method gets its object in: `self` in Python, `this` in the others. None for
+/// a static method.
+fn object_param(f: &Function) -> Option<&str> {
+    let named = |d: &Expr, n: &str| matches!(&d.kind, ExprKind::Name(x) if x == n);
+    if f.decorators.iter().any(|d| named(d, "staticmethod") || named(d, "classmethod") || named(d, "extension")) {
+        return None;
+    }
+    f.params.first().filter(|p| !p.spread).map(|p| p.name.as_str())
+}
+
+/// PowerBuilder: `tabpage_1 tabpage_1` inside a control names the control's class.
+pub fn is_control(value: Option<&Expr>) -> bool {
+    matches!(value, Some(Expr { kind: ExprKind::Cast(inner, _), .. }) if matches!(&inner.kind, ExprKind::Other(parts) if parts.is_empty()))
 }

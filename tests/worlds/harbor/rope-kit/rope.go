@@ -28,8 +28,8 @@ type Spool struct {
 }
 
 func (s *Spool) Pay(n int) int {  // => ref ::Spool
-	s.length -= n
-	return s.length
+	s.length -= n  // => field ::Spool.length
+	return s.length  // => field ::Spool.length
 }
 
 // Rope is a length of line with knots in it.

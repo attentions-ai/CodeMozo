@@ -7,4 +7,4 @@ class CargoState(str, Enum):
 
     @property
     def is_final(self) -> bool:
-        return self is CargoState.LOADED  # => ref ::CargoState
+        return self is CargoState.LOADED  # => ref ::CargoState; field ::CargoState.LOADED

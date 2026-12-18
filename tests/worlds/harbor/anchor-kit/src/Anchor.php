@@ -19,7 +19,7 @@ class Anchor implements Chain  // => inherits src/Chain.php::Chain
 
     public function shackle(): Shackle  // => ref src/Gear/Shackle.php::Shackle
     {
-        return $this->shackle;
+        return $this->shackle;  // => field ::Anchor.$shackle
     }
 
     public function trim(string $text): string

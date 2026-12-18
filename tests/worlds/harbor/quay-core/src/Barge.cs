@@ -13,5 +13,5 @@ public class Barge : Hull  // => inherits src/Hull.cs::Hull
         return new Tide(this);  // => call src/Tide.cs::Tide; call src/Tide.cs::Tide.constructor
     }
 
-    public override string Describe() => Name;  // => overrides src/Hull.cs::Hull.Describe
+    public override string Describe() => Name;  // => overrides src/Hull.cs::Hull.Describe; field src/Hull.cs::Hull.Name
 }

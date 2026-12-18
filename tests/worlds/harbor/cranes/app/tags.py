@@ -3,13 +3,13 @@ class Tags:
         self.held = {}
 
     def __getitem__(self, name: str) -> int:
-        return self.held.get(name, 0)
+        return self.held.get(name, 0)  # => field ::Tags.held
 
     def __setitem__(self, name: str, weight: int) -> None:
-        self.held[name] = weight
+        self.held[name] = weight  # => field ::Tags.held
 
     def __delitem__(self, name: str) -> None:
-        self.held.pop(name, None)
+        self.held.pop(name, None)  # => field ::Tags.held
 
 
 def sort_tags(tags: Tags) -> int:  # => ref ::Tags

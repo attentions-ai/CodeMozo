@@ -14,11 +14,11 @@ class Deck
     public function rig(): void
     {
         $anchor = Anchor::drop('stern');  // => call anchor-kit:src/Anchor.php::Anchor.drop
-        $this->anchors[] = $anchor;
+        $this->anchors[] = $anchor;  // => field ::Deck.$anchors
         weigh($anchor)->shackle()->pin();  // => call anchor-kit:src/functions.php::weigh; call anchor-kit:src/Anchor.php::Anchor.shackle; call anchor-kit:src/Gear/Shackle.php::Shackle.pin
         $shackle = new Gear\Shackle();  // => call anchor-kit:src/Gear/Shackle.php::Shackle
         $spare = new \Harbor\Anchor\Gear\Shackle();  // => call anchor-kit:src/Gear/Shackle.php::Shackle
-        foreach ($this->anchors as $one) {
+        foreach ($this->anchors as $one) {  // => field ::Deck.$anchors
             $one->wind();  // => call anchor-kit:src/Capstan.php::Capstan.wind
         }
         $hold = fn(Anchor $a) => $a->haul(2);  // => ref anchor-kit:src/Anchor.php::Anchor; call anchor-kit:src/Capstan.php::Capstan.haul
@@ -39,6 +39,6 @@ class Deck
     /** @return Line|null */
     private function find(string $name)  // => ref anchor-kit:src/Chain.php::Chain
     {
-        return \Harbor\Anchor\Depth::Deep->fathoms() > 1 ? null : Anchor::drop($name);  // => ref anchor-kit:src/Depth.php::Depth; call anchor-kit:src/Depth.php::Depth.fathoms; call anchor-kit:src/Anchor.php::Anchor.drop
+        return \Harbor\Anchor\Depth::Deep->fathoms() > 1 ? null : Anchor::drop($name);  // => ref anchor-kit:src/Depth.php::Depth; call anchor-kit:src/Depth.php::Depth.fathoms; call anchor-kit:src/Anchor.php::Anchor.drop; field anchor-kit:src/Depth.php::Depth.Deep
     }
 }

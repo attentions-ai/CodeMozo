@@ -3,4 +3,4 @@ class HarborError(Exception):
         self.message = message
 
     def to_dict(self) -> dict:
-        return {"message": self.message}
+        return {"message": self.message}  # => field ::HarborError.message
