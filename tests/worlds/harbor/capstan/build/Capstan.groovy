@@ -17,6 +17,11 @@ class Capstan {
         return Rope.coil(n) + twist(n)  // => call build/Rope.groovy::Rope.coil
     }
 
+    // Groovy sees the classes of Java.
+    int hold(int n) {
+        return Pawl.lock(n)  // => call build/Pawl.java::Pawl.lock
+    }
+
     def "pays out a turn"() {
         expect:
         wind 1  // => call ::Capstan.wind

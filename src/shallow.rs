@@ -57,6 +57,9 @@ pub struct Spec {
     pub arity: bool,
     /// A method is named by all the parts of its selector, as Objective-C's `spin:with:`
     pub selectors: bool,
+    /// The code runs on the JVM and sees the classes of Java and Kotlin, as `SpockRuntime.f()` or
+    /// `org.spockframework.runtime.SpockRuntime.f()`
+    pub jvm: bool,
 }
 
 unsafe extern "C" {
@@ -95,6 +98,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "scala",
@@ -115,6 +119,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: true,
     },
     Spec {
         name: "lua",
@@ -135,6 +140,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "elixir",
@@ -155,6 +161,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: true,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "haskell",
@@ -175,6 +182,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "ocaml",
@@ -195,6 +203,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "bash",
@@ -215,6 +224,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "r",
@@ -235,6 +245,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "powershell",
@@ -255,6 +266,7 @@ pub static SPECS: &[Spec] = &[
         shared: &["BeforeAll", "BeforeEach", "BeforeDiscovery", "New-Module", "begin", "process", "end"],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "dart",
@@ -275,6 +287,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "zig",
@@ -295,6 +308,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "erlang",
@@ -315,6 +329,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: true,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "elm",
@@ -335,6 +350,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "groovy",
@@ -355,6 +371,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: true,
     },
     Spec {
         name: "julia",
@@ -375,6 +392,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
     Spec {
         name: "objc",
@@ -395,6 +413,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: true,
+        jvm: false,
     },
     Spec {
         name: "fsharp",
@@ -415,6 +434,7 @@ pub static SPECS: &[Spec] = &[
         shared: &[],
         arity: false,
         selectors: false,
+        jvm: false,
     },
 ];
 
@@ -800,6 +820,27 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     for list in members.values_mut() {
         list.sort_by_key(|&id| n.symbols[id].line);
     }
+    // The classes of the JVM languages by name, and the members of those of Java and Kotlin, for
+    // the shallow languages that run on the JVM
+    let jvm = |f: FileId| matches!(world.files[f].lang, Lang::Java | Lang::Kotlin) || spec_of(f).is_some_and(|(_, s)| s.jvm);
+    let mut jvm_classes: HashMap<&str, Vec<SymId>> = HashMap::new();
+    let mut jvm_members: HashMap<(SymId, &str), Vec<SymId>> = HashMap::new();
+    if shallow.iter().any(|&f| spec_of(f).is_some_and(|(_, s)| s.jvm)) {
+        for (id, s) in n.symbols.iter().enumerate() {
+            if !jvm(s.file) {
+                continue;
+            }
+            if s.kind == Kind::Class {
+                jvm_classes.entry(s.name()).or_default().push(id);
+            }
+            if let Some(parent) = s.parent.filter(|_| spec_of(s.file).is_none()) {
+                jvm_members.entry((parent, s.name())).or_default().push(id);
+            }
+        }
+        for list in jvm_members.values_mut() {
+            list.sort_by_key(|&id| n.symbols[id].line);
+        }
+    }
     // Which of the definitions of a name in a scope a use at a line means: in a language that
     // tells functions apart by their arguments, the one named with as many as the use gives, as
     // `f/2`; of those seen where the use is, the ones in the innermost block; in an ordered
@@ -843,6 +884,9 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         if let Some(to) = pick(scope, name, None, args) {
             return Some(to);
         }
+        if let Some(list) = jvm_members.get(&(scope, name)) {
+            return list.first().copied();
+        }
         let file = n.symbols[scope].file;
         if n.modules[file] != scope || !spec_of(file).is_some_and(|(_, s)| s.module_in_file) {
             return None;
@@ -867,6 +911,22 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         };
         if let Some(list) = classes.get(&(lang, key_in(file, text))) {
             return closest(list.clone());
+        }
+        // A class of the JVM by its name, by the class it is in, as `Outer.Inner`, or by its
+        // package, as `org.x.SpockRuntime`, which its path has
+        if spec.jvm {
+            let last = text.rsplit('.').next().unwrap_or(text);
+            let path = format!("/{}.", text.replace('.', "/"));
+            let found: Vec<SymId> = jvm_classes
+                .get(last)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&c| !text.contains('.') || n.symbols[c].qual == text || format!("/{}", world.files[n.symbols[c].file].path).contains(&path))
+                .collect();
+            if !found.is_empty() {
+                return closest(found);
+            }
         }
         // A file, by its path, or in a language where a module is a file, by its name
         if let Ok(Some(f)) = import(n, file, text, spec, &by_name) {
