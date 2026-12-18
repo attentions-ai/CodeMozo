@@ -66,7 +66,9 @@ A few rules:
   `constructor`, and `def this(...)` is another constructor. A `def` without parameters, as
   `def size: Int`, is read as a property: `tug.size` uses it. In a `case` of a `match`, `t: Tug` says
   that `t` is a Tug, and `Crate(w)` names the class `Crate`. An `extension (t: Tug)` adds its methods to
-  `Tug`. An anonymous class, as `new Vessel { }`, is named after its parent and its line: `Vessel$14`.
+  `Tug`, and so does an `implicit class Towing(val tug: Tug)`, whose methods still read the field `tug`.
+  An anonymous class, as `new Vessel { }`, is named after its parent and its line: `Vessel$14`. The code
+  in the body of an `object` that has no parameters runs in `initializer`.
 - In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
   holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
   pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its

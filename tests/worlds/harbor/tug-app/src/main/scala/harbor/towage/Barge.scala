@@ -15,6 +15,6 @@ object Harbor {
     def tow(load: Int): Int = load  // => overrides tug-kit:src/main/scala/harbor/tug/Vessel.scala::Vessel.tow
   }
 
-  def ready(): Int = flagship.tow(1) + pilot.tow(2)  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; call tug-kit:src/main/scala/harbor/tug/Vessel.scala::Vessel.tow; field ::Harbor.pilot; field tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.flagship
+  def ready(): Int = find("Bow").map(_.tow(1)).getOrElse(0) + pilot.tow(2)  // => call tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.find; call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; call tug-kit:src/main/scala/harbor/tug/Vessel.scala::Vessel.tow; field ::Harbor.pilot
   def pull(other: { def tow(load: Int): Int }): Int = other.tow(1)  // ??
 }

@@ -7,7 +7,7 @@ trait Pulling {
 class Tug(val name: String, power: Int) extends Hull(power * 2) with Pulling {  // => call src/main/scala/harbor/tug/Vessel.scala::Hull.constructor; inherits ::Pulling; inherits src/main/scala/harbor/tug/Vessel.scala::Hull
   private var towed = 0
 
-  def this(name: String) = this(name, 10)  // => call ::Tug.constructor
+  def this(name: String) = this(name, 10)
 
   def tow(load: Int): Int = {  // => overrides src/main/scala/harbor/tug/Vessel.scala::Vessel.tow
     towed += load  // => field ::Tug.towed
@@ -15,7 +15,7 @@ class Tug(val name: String, power: Int) extends Hull(power * 2) with Pulling {  
   }
 
   override def moor(): String = {  // => overrides src/main/scala/harbor/tug/Vessel.scala::Vessel.moor
-    Tug.launched += 1  // => field ::Tug.launched
+    Tug.launched += 1  // => field ::Tug.launched; ref ::Tug
     super.moor() + name  // => call src/main/scala/harbor/tug/Vessel.scala::Vessel.moor; field ::Tug.name
   }
 

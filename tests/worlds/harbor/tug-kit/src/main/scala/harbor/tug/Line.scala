@@ -13,5 +13,5 @@ case class Crate(weight: Int) extends Cargo  // => inherits ::Cargo
 enum Tide {
   case High, Low
 
-  def strong: Boolean = this == Tide.High  // => field ::Tide.High
+  def strong: Boolean = this == Tide.High  // => field ::Tide.High; ref ::Tide
 }

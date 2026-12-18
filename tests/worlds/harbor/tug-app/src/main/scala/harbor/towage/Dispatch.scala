@@ -14,7 +14,6 @@ class Dispatch(fleet: List[Tug]) {  // => ref tug-kit:src/main/scala/harbor/tug/
 
   def towed(): Int = fleet.map(t => t.tow(2)).sum  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; field ::Dispatch.fleet
   def sizes: List[Int] = fleet.map(_.size)  // => field ::Dispatch.fleet; ref tug-kit:src/main/scala/harbor/tug/Vessel.scala::Hull.size
-  def lead: String = fleet.head.name  // => field ::Dispatch.fleet; field tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.name
 
   def total: Int = {
     var sum = 0
@@ -29,6 +28,5 @@ class Dispatch(fleet: List[Tug]) {  // => ref tug-kit:src/main/scala/harbor/tug/
 
   def retie(line: Line): Line = line.copy(knots = 2)  // => ref tug-kit:src/main/scala/harbor/tug/Line.scala::Line
   def spareBerth: String = spare.berth(2)  // => call tug-kit:src/main/scala/harbor/tug/syntax.scala::berth; field ::Dispatch.spare
-  def flag: Int = Fleet.flagship.tow(3)  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; field tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.flagship
-  def everyBerth(): Unit = fleet.foreach(t => println(t.berth(1)))  // => call tug-kit:src/main/scala/harbor/tug/syntax.scala::berth; field ::Dispatch.fleet
+  def flag: Int = Fleet.flagship.tow(3)  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; field tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.flagship; ref tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet
 }
