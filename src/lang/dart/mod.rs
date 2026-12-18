@@ -1817,4 +1817,51 @@ mod tests {
         println!("{:#?}", read(&source).unwrap().body);
     }
 
+    /// Counts the kinds of syntax that the Dart files under `DART_DIR` hold at the top of a file,
+    /// in the body of a type and as statements, to find what the reader skips:
+    /// `cargo test survey -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn survey() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "dart") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(std::path::Path::new(&std::env::var("DART_DIR").unwrap()), &mut all);
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter::Language::new(tree_sitter_dart::LANGUAGE)).unwrap();
+        let mut kinds: std::collections::BTreeMap<(&str, String), usize> = Default::default();
+        let mut broken = 0;
+        for path in &all {
+            let Ok(source) = std::fs::read_to_string(path) else { continue };
+            let tree = parser.parse(&source, None).unwrap();
+            broken += tree.root_node().has_error() as usize;
+            let mut todo = vec![tree.root_node()];
+            while let Some(n) = todo.pop() {
+                let place = match n.kind() {
+                    "source_file" => Some("top"),
+                    "class_body" | "enum_body" | "extension_body" => Some("type"),
+                    "block" => Some("block"),
+                    _ => None,
+                };
+                for c in children(n) {
+                    if let Some(place) = place {
+                        *kinds.entry((place, c.kind().to_string())).or_default() += 1;
+                    }
+                    todo.push(c);
+                }
+            }
+        }
+        println!("{} files, {broken} with errors", all.len());
+        for ((place, kind), n) in kinds {
+            println!("{place}\t{kind}\t{n}");
+        }
+    }
 }
