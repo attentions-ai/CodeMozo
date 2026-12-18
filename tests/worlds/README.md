@@ -103,8 +103,9 @@ A few rules:
   the one declared. A library sees the libraries of the targets (`.pbt`, `.pbproj`) that list it.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
-that says how two database tables belong together), `inherits`, `overrides`, `web`, `field` (a read or a
-write of a field of a class, or of a property in C#).
+or a foreign key that says how two database tables belong together), `table` (SQL that uses a table, or
+the model class that is the table), `inherits`, `overrides`, `web`, `field` (a read or a write of a field
+of a class, or of a property in C#).
 
 A field is where its class declares it. In Python, TypeScript, JavaScript and PHP, a method that sets
 `self.x` or `this.x` declares `x` too, if the class does not, and that first place is no use of it. In C#,
