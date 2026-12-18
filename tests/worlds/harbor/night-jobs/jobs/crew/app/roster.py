@@ -33,5 +33,12 @@ BIGGEST = "SELECT n FROM (SELECT vessel_id, count(*) AS n FROM sailors GROUP BY 
 SHOES = "SELECT shoe_size FROM sailors"  # => table harbor-kit:harbor_kit/models/crew.py::Sailor
 
 
+# The temporary table has the columns of its query, which are not known: `vessel_id` is not the
+# column of `sailors` around it.
+LEAVERS = """
+CREATE TEMP TABLE leavers AS SELECT vessel_id FROM vessels WHERE name = 'gone';  --  # => table harbor-kit:harbor_kit/models/crew.py::Vessel
+DELETE FROM sailors WHERE vessel_id IN (SELECT vessel_id FROM leavers);  --  # => column harbor-kit:harbor_kit/models/crew.py::Sailor.vessel_id; table harbor-kit:harbor_kit/models/crew.py::Sailor; table ::leavers
+"""
+
 def first(rows: list[Sailor]) -> Sailor:  # => ref harbor-kit:harbor_kit/models/crew.py::Sailor
     return rows[0]

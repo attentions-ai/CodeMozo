@@ -543,6 +543,12 @@ impl Columns {
         out.into_iter().collect()
     }
 
+    /// Whether the columns of a table are known
+    fn known(&self, t: &Table, table: &str) -> bool {
+        let has = |list: Option<&Vec<(String, SymId)>>| list.is_some_and(|l| !l.is_empty());
+        has(self.of.get(&t.symbol)) || has(self.added.get(&(t.repo, split(table).1)))
+    }
+
     /// The columns of that name in a definition of a table, as SQL in `file` names the table
     fn in_table(&self, n: &Names, t: &Table, table: &str, column: &str) -> Vec<SymId> {
         let named = |list: &Vec<(String, SymId)>| list.iter().filter(|(c, _)| c == column).map(|(_, s)| *s).collect::<Vec<_>>();
@@ -574,6 +580,9 @@ impl Columns {
                     unknown = true;
                 }
                 for (t, through) in chosen {
+                    // A table whose columns are not known, as one that `CREATE TABLE ... AS SELECT`
+                    // makes, or a view, may have the column.
+                    unknown |= !self.known(t, name);
                     for c in self.in_table(n, t, name, &column) {
                         found.push((name, c, through.clone()));
                     }
