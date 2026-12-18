@@ -8,6 +8,7 @@ services:
       BEACON_URL: http://signal-api:8000
       LOG_LEVEL: warning
   signal-api:
+    image: ghcr.io/harbor/signal-api
     build:
       context: ../signal-api
     environment:

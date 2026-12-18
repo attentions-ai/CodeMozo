@@ -1,0 +1,14 @@
+# Nothing here builds this image, so which code it runs is not known, and its settings reach no code.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beacon
+spec:
+  template:
+    spec:
+      containers:
+        - name: beacon
+          image: ghcr.io/harbor/beacon:2
+          env:
+            - name: SIGNAL_GLOW
+              value: "on"
