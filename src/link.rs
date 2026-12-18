@@ -2232,10 +2232,12 @@ impl<'a> Linker<'a> {
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
         }
-        // Dart and Kotlin: in an extension, a name that no code around declares can be another
-        // extension of the same object, as `log` in `extension Words on Subject<String>`.
+        // Dart: in an extension, a name that no code around declares can be another extension of
+        // the same object, as `log` in `extension Words on Subject<String>`. Not in Kotlin, where
+        // the extensions that the code sees are found by name already, and any other is one the
+        // code cannot call, as a private one inside an object.
         if found.is_empty()
-            && matches!(lang, Lang::Kotlin | Lang::Dart)
+            && lang == Lang::Dart
             && !env.typing
             && let Some(val) = self.receiver_extension(name, line, role, env)
         {
@@ -2411,7 +2413,7 @@ impl<'a> Linker<'a> {
         None
     }
 
-    /// Dart and Kotlin: an extension of the nearest receiver that has one of this name
+    /// Dart: an extension of the nearest receiver that has one of this name
     fn receiver_extension(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
         let receivers: Vec<Val> = env
             .layers

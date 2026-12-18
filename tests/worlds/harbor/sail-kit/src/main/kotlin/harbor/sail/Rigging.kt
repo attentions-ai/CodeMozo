@@ -37,3 +37,5 @@ class Boom(length: Int) : Spar(length) {  // => inherits ::Spar; call ::Spar.con
     override val length: Int
         get() = super.length + 1  // => field ::Spar.length
 }
+
+fun String.reefs(): Int = lines().size
