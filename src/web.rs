@@ -6,7 +6,9 @@
 //! the same one. When the address is the only thing missing, it becomes a question for the user.
 //!
 //! A contract, as an OpenAPI file, describes the routes of the service in its repository. A route
-//! with the same method and path serves an operation of it.
+//! with the same method and path serves an operation of it. An operation that no route serves
+//! stands in for the route that CodeZen cannot read, as one of Spring or Express, so that a web call
+//! to it is linked to the operation.
 
 use crate::ask::{Answer, Answers};
 use crate::facts::Line;
@@ -323,9 +325,11 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
 // ---------- contracts ----------
 
 /// Links each route to the operation of a contract that it serves: one of the same repository, with
-/// the same method and the same path.
-fn contracts(n: &Names, apps: &[App], operations: &[OperationAt]) -> Vec<Link> {
+/// the same method and the same path. Each contract whose operations no route serves becomes an app
+/// of its own, whose routes are those operations.
+fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<Link> {
     let mut links = Vec::new();
+    let mut stand_ins: BTreeMap<FileId, App> = BTreeMap::new();
     for at in operations {
         let op = &at.operation;
         let paths: Vec<Vec<Seg>> = op.full.iter().map(|p| segs(p)).collect();
@@ -339,7 +343,13 @@ fn contracts(n: &Names, apps: &[App], operations: &[OperationAt]) -> Vec<Link> {
         }
         let describes = Step { file: at.file, line: op.line, what: "the contract describes it here" };
         match serving[..] {
-            [] => {}
+            [] => {
+                let app = stand_ins.entry(at.file).or_insert_with(|| App { site: (at.file, 0), repo: at.repo, is_test: false, routes: Vec::new() });
+                for path in paths {
+                    let route = Route { methods: vec![op.method.clone()], path, handler: at.symbol, why: vec![describes.clone()] };
+                    app.routes.push(route);
+                }
+            }
             [route] => {
                 let handler = &n.symbols[route.handler];
                 // The line of the route when it is in the function's file, as a decorator is
@@ -352,6 +362,7 @@ fn contracts(n: &Names, apps: &[App], operations: &[OperationAt]) -> Vec<Link> {
             _ => {}
         }
     }
+    apps.extend(stand_ins.into_values());
     links
 }
 
@@ -465,7 +476,8 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
     out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
     // One address of several can be unclear while another one is found.
     out.unresolved.retain(|u| !out.links.iter().any(|l| (l.from, l.line) == (u.from, u.line)));
-    out.contracts = served;
+    let code = n.symbols.len();
+    out.contracts = out.links.extract_if(.., |l| l.to >= code).chain(served).collect();
     let mut seen = HashSet::new();
     out.unresolved.retain(|u| seen.insert(u.clone()));
     // A name such as `url` says nothing when the same call has a better one.
@@ -491,7 +503,7 @@ impl<'a> Matcher<'a> {
         let world = n.world;
         let mut sites: Vec<Site> = traffic.routers.iter().filter(|(_, (is_app, _))| *is_app).map(|(s, _)| *s).collect();
         sites.sort();
-        let apps: Vec<App> = sites
+        let mut apps: Vec<App> = sites
             .into_iter()
             .map(|site| {
                 let file = &world.files[site.0];
@@ -499,7 +511,7 @@ impl<'a> Matcher<'a> {
                 App { site, repo: file.repo, is_test: file.is_test, routes }
             })
             .collect();
-        let served = contracts(n, &apps, operations);
+        let served = contracts(n, &mut apps, operations);
         let mut repo_words: Vec<Vec<String>> = world.repos.iter().map(|r| words(&r.name)).collect();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for word in repo_words.iter().flatten() {
@@ -601,7 +613,8 @@ impl<'a> Matcher<'a> {
                     Some(Outcome::Not(why, choices)) => {
                         let name = if call.is_empty() { "?".into() } else { call.clone() };
                         let why = format!("web call: {why}");
-                        let mut maybe: Vec<SymId> = choices.iter().map(|c| c.handler).collect();
+                        let code = self.n.symbols.len();
+                        let mut maybe: Vec<SymId> = choices.iter().map(|c| c.handler).filter(|h| *h < code).collect();
                         maybe.sort();
                         maybe.dedup();
                         out.unresolved.push(Unresolved { from: ask.from, line: ask.line, name, why, maybe });
@@ -803,6 +816,11 @@ impl<'a> Matcher<'a> {
         }
         let mut seen = HashSet::new();
         proven.retain(|t| seen.insert(t.handler));
+        // A route in the code says more than the contract of another service.
+        let code = self.n.symbols.len();
+        if proven.iter().any(|t| t.handler < code) {
+            proven.retain(|t| t.handler < code);
+        }
         match proven.len() {
             1 => return Outcome::Found(proven),
             0 => {}
