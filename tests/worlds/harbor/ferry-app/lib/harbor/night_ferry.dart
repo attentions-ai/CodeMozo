@@ -8,6 +8,9 @@ class NightFerry extends Ferry {  // => inherits ferry-kit:lib/src/ferry.dart::F
 
   String lamp() => lights > 0 ? 'lit' : 'dark';  // => field ::NightFerry.lights
 
+  /// The name of the ferry, as its lamps show it
+  String lampName() => '${super.name} by night';  // => field ferry-kit:lib/src/vessel.dart::Vessel.name
+
   @override
   void depart() {  // => overrides ferry-kit:lib/src/ferry.dart::Ferry.depart
     if (weather == Weather.gale) {  // => field ferry-kit:lib/src/ferry.dart::Ferry.weather; field ferry-kit:lib/src/vessel.dart::Weather.gale; ref ferry-kit:lib/src/vessel.dart::Weather
