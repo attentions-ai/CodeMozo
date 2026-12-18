@@ -45,12 +45,17 @@ struct Given {
     symbol: SymId,
     /// The name as the config file writes it
     name: String,
+    /// The folder of the code it counts for
+    under: Option<Folder>,
     /// The steps after the read: where the setting is set, and why that counts for the code
     why: Vec<Step>,
 }
 
-/// Where code is: the repository and its path there
-fn is_under(repo: RepoId, path: &str, folder: &(RepoId, String)) -> bool {
+/// A folder: its repository and its path there, empty for the whole repository
+type Folder = (RepoId, String);
+
+/// Whether the code at `path` of `repo` is in the folder or a folder below it
+fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
     repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
@@ -88,9 +93,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     // The files of each repository, by their path there, as Compose's `env_file` names them
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
-    let mut given: HashMap<(RepoId, String), Vec<(Option<(RepoId, String)>, Given)>> = HashMap::new();
-    let mut give = |repo: RepoId, under: Option<(RepoId, String)>, s: &Setting, symbol: SymId, why: Vec<Step>| {
-        given.entry((repo, s.name.to_lowercase())).or_default().push((under, Given { symbol, name: s.name.clone(), why }));
+    let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
+    let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>| {
+        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name: s.name.clone(), under, why });
     };
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
@@ -124,11 +129,11 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     for read in reads {
         let code = &n.world.files[read.file];
         let Some(all) = given.get(&(code.repo, read.name.to_lowercase())) else { continue };
-        for (under, g) in all {
+        for g in all {
             if !read.any_case && g.name != read.name {
                 continue;
             }
-            if under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
+            if g.under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
                 continue;
             }
             let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
