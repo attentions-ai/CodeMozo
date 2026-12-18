@@ -14,7 +14,10 @@ A format only says what its files hold. Its reader turns one file into a `Config
 
 - **settings**: each name, its line, its value, and the service it is given to, if any;
 - **services**: each program the file runs, the folder its code is built from, and the files of settings it
-  reads.
+  reads;
+- **operations**: each web call that a contract describes, as OpenAPI's `GET /ships/{id}`, with its whole
+  path for each address of the service. `src/web.rs` links the route that serves it and the web calls that
+  reach it.
 
 The shared core then links the code to them (`src/settings.rs`). A setting is found by its name, but never by
 its name alone, because two programs can each read a `PORT`. The place must set it for the code that reads it:
@@ -47,8 +50,9 @@ rule in the core first: ask a maintainer, and do not start them.
 | Helm | Not ready | A chart's templates are not YAML until Helm fills them in |
 | `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
 | `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
-| OpenAPI, Protobuf, GraphQL | Not ready | `Config` cannot say what a route or a message is yet |
-| Terraform | Not ready | The same |
+| OpenAPI (Swagger) | Built | A route of the same repository serves an operation. An operation that no route serves stands in for one |
+| Protobuf, GraphQL | Not ready | `Config` cannot say what a message or a field is yet |
+| Terraform | Not ready | `Config` cannot say what a resource is yet |
 
 ## The steps
 
@@ -82,11 +86,12 @@ fn claims(name: &str) -> bool {
 }
 ```
 
-`claims` gets the file's name alone. It must claim no file that a language or another format reads:
-the tests in `src/format/mod.rs` check that.
+`claims` gets the file's name alone. It must claim no file that a language reads: the tests in
+`src/format/mod.rs` check that. Two formats may claim the same files when the text tells whose a file is, as
+OpenAPI and Kubernetes both claim every YAML file. The first one that finds something in a file keeps it.
 
 `read` gets the text of the file and gives a `Config`. Give each setting the line where its name is. A file
-that turns out to be something else gives an empty `Config`.
+that turns out to be something else gives an empty `Config`, and the next format that claims it reads it.
 
 ### 4. Two lines in the list
 
