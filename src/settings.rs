@@ -125,10 +125,6 @@ fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
     repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
-fn folder_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
-}
-
 /// The service of a Compose file that an address names by its host, as `signal-api` in
 /// `http://signal-api:8000`, and the repository it is built from
 fn named_service(n: &Names, config: usize, file: FileId, address: &str) -> Option<(RepoId, Vec<Step>)> {
@@ -182,7 +178,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
         // A setting of no service counts for the code in the file's folder and below it.
         for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
-            let folder = (config.repo, folder_of(&config.path).to_string());
+            let folder = (config.repo, (config.format.spec().home)(&config.path).to_string());
             give(config.repo, Some(folder), s, symbol, vec![set(s)], None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
