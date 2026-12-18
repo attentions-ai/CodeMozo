@@ -991,6 +991,8 @@ fn dotted(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Name(n) => Some(n.clone()),
         ExprKind::Attr(base, n) => Some(format!("{}.{n}", dotted(base)?)),
+        // `System.getenv()`, which gives all the settings
+        ExprKind::Call(f, args) if args.is_empty() => Some(format!("{}()", dotted(f)?)),
         _ => None,
     }
 }
