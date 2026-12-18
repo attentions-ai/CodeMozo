@@ -32,7 +32,7 @@ class Crossing {
   Future<void> run() async {
     final ticket = await sell(1);  // => call ::Crossing.sell
     print('${ticket.price} for ${route.label()}');  // => call ferry-kit:lib/src/route.dart::RouteTimes.label; field ::Crossing.route; ref ferry-kit:lib/src/ticket.dart::Ticket.price
-    ferry
+    ferry  // => field ::Crossing.ferry
       ..depart()  // => call ferry-kit:lib/src/ferry.dart::Ferry.depart
       ..moor();  // => call ferry-kit:lib/src/ferry.dart::Ferry.moor
     Ferry.fromJson({'name': 'Gull'}).lowest.load(3);  // => call ferry-kit:lib/src/ferry.dart::Deck.load; call ferry-kit:lib/src/ferry.dart::Ferry.fromJson; ref ferry-kit:lib/src/ferry.dart::Ferry.lowest
