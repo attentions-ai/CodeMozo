@@ -379,7 +379,11 @@ impl<'s> Reader<'s> {
         if let Some(args) = a.child_by_field_name("arguments") {
             for arg in children(args) {
                 match arg.kind() {
-                    "element_value_pair" => parts.extend(arg.child_by_field_name("value").map(|v| self.element_value(v))),
+                    "element_value_pair" => {
+                        let value = arg.child_by_field_name("value").map(|v| self.element_value(v));
+                        let key = arg.child_by_field_name("key").map(|k| self.text(k));
+                        parts.extend(value.map(|value| named_part(Arg { name: key, spread: false, value })));
+                    }
                     _ => parts.push(self.element_value(arg)),
                 }
             }

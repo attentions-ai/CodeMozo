@@ -179,7 +179,13 @@ fn status_says_what_the_map_holds() {
     let c = harbor.counts();
     assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, berths", c.repositories)), "{text}");
     assert!(text.contains(&format!("{} links ({} between repositories)", c.links, c.between)), "{text}");
-    assert!(text.contains("5 addresses are not in the code"), "{text}");
+    // The harbor has addresses and databases that the code does not say, as `codezen index` words them.
+    let asked = store::questions(&store::open(&harbor.folder.join(store::FILE)).unwrap()).unwrap();
+    let databases = asked.iter().filter(|q| q.name == "database").count();
+    let addresses = asked.len() - databases;
+    assert!(databases > 1 && addresses > 1, "{text}");
+    let said = format!("{addresses} addresses and the database of {databases} repositories are not in the code. The `questions` tool");
+    assert!(text.contains(&said), "{text}");
 
     let empty = harbor.folder.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
@@ -205,6 +211,15 @@ fn an_answer_is_kept_and_the_question_goes_away() {
     let saved = Answers::load(&harbor.folder.join("codezen.answers.toml")).unwrap();
     assert!(saved.get("cargo", "papers_url").is_some());
     assert!(!open(&harbor).contains(&"papers_url".to_string()));
+
+    // Which database a repository's SQL uses is answered the same way.
+    let in_berths = |harbor: &Harbor| -> bool {
+        let all: Value = serde_json::from_str(&harbor.ok("questions", json!({}))).unwrap();
+        all["questions"].as_array().unwrap().iter().any(|q| q["repository"] == "berths" && q["name"] == "database")
+    };
+    assert!(in_berths(&harbor));
+    harbor.ok("answer", json!({ "repository": "berths", "name": "database", "answer": "dockyard-db" }));
+    assert!(!in_berths(&harbor));
 
     // Only an address that the map asks about can get an answer.
     let (text, failed) = harbor.call("answer", json!({ "repository": "cargo", "name": "made_up_url", "answer": "outside" }));

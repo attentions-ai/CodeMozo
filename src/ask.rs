@@ -109,7 +109,11 @@ pub fn ask(
     const USES: usize = 3;
     let mut given = 0;
     for (i, q) in questions.iter().enumerate() {
-        writeln!(out, "\n{} of {}: where does `{}` in {} go?", i + 1, questions.len(), q.name, q.repository)?;
+        let database = q.name == crate::tables::DATABASE;
+        match database {
+            true => writeln!(out, "\n{} of {}: whose tables does the SQL in {} use?", i + 1, questions.len(), q.repository)?,
+            false => writeln!(out, "\n{} of {}: where does `{}` in {} go?", i + 1, questions.len(), q.name, q.repository)?,
+        }
         for used in q.uses.iter().take(USES) {
             writeln!(out, "     {}  {}:{}", used.call, used.file, used.line)?;
         }
@@ -119,9 +123,9 @@ pub fn ask(
         for (i, choice) in q.choices.iter().enumerate() {
             writeln!(out, "  {}  {choice}", i + 1)?;
         }
-        writeln!(out, "  o  an outside service")?;
+        writeln!(out, "  o  {}", if database { "a database that none of these repositories defines" } else { "an outside service" })?;
         loop {
-            write!(out, "Number, o, another repository[/path], or Enter to skip: ")?;
+            write!(out, "Number, o, another repository{}, or Enter to skip: ", if database { "" } else { "[/path]" })?;
             out.flush()?;
             let mut line = String::new();
             if input.read_line(&mut line)? == 0 {

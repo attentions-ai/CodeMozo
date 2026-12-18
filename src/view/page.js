@@ -76,7 +76,7 @@ function parse(hash) {
 
 const PASSIVE = {
   import: "imported", call: "called", ref: "used", inherits: "built on", overrides: "replaced", web: "called over the web",
-  relation: "named as a related table",
+  relation: "named as a related table", table: "used as a table",
 };
 
 function active(kind, what) {
@@ -88,6 +88,7 @@ function active(kind, what) {
     case "overrides": return ["replaces ", ...what];
     case "web": return ["calls ", ...what, " over the web"];
     case "relation": return ["is a table that belongs with ", ...what];
+    case "table": return ["uses the table ", ...what];
     default: return ["uses ", ...what];
   }
 }

@@ -578,6 +578,7 @@ fn said(how: &Hop) -> String {
         "overrides" => format!("replaces {name}"),
         "web" => format!("calls {name} over the web"),
         "relation" => format!("is a table that belongs with {name}"),
+        "table" => format!("uses the table {name}"),
         _ => format!("uses {name}"),
     }
 }

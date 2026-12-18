@@ -96,7 +96,7 @@ impl<'s> Reader<'s> {
     fn unquoted(&self, node: Node) -> String {
         let text = self.text(node);
         let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
-        inner.to_string()
+        unescape(inner)
     }
 
     fn plain(&self, node: Node) -> Expr {
@@ -1192,7 +1192,7 @@ impl<'s> Reader<'s> {
         let mut at = start;
         for sub in children(node).into_iter().filter(|n| n.kind() == "template_substitution") {
             if sub.start_byte() > at {
-                parts.push(Part::Text(self.source[at..sub.start_byte()].to_string()));
+                parts.push(Part::Text(unescape(&self.source[at..sub.start_byte()])));
             }
             if let Some(value) = children(sub).first() {
                 parts.push(Part::Value(self.expr(*value)));
@@ -1200,7 +1200,7 @@ impl<'s> Reader<'s> {
             at = sub.end_byte();
         }
         if end > at {
-            parts.push(Part::Text(self.source[at..end].to_string()));
+            parts.push(Part::Text(unescape(&self.source[at..end])));
         }
         match &mut parts[..] {
             [] => ExprKind::Text(String::new()),
@@ -1422,6 +1422,31 @@ fn prototypes(body: &mut Vec<Stmt>) {
         }
         *stmt = Stmt::Class(class);
     }
+}
+
+
+/// The text of a string as it is: an escaped quote or backslash is itself, and `\n`, `\r` and `\t`
+/// are a space, so that the lines of the text stay those of the code
+fn unescape(raw: &str) -> String {
+    if !raw.contains('\\') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some(q @ ('`' | '\'' | '"' | '\\' | '$'))) => {
+                out.push(q);
+                chars.next();
+            }
+            ('\\', Some('n' | 'r' | 't')) => {
+                out.push(' ');
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

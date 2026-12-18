@@ -1,16 +1,16 @@
 ---
 name: codezen
-description: "Use CodeZen's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field or file that other code may use, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
+description: "Use CodeZen's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field, table or file that other code may use, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
 ---
 
 # CodeZen: what breaks, in every repository, and why
 
 CodeZen reads many repositories together, in many languages, and makes one map of them, `codezen.db`. It
 follows imports, calls, methods, parent classes and overrides, fields of a class, decorators, type hints,
-and shared packages, and in Python also web calls from one service to another, through client classes and a
-gateway. Every link keeps the files and lines that prove it, and
-says whether it is **certain** or **likely**. CodeZen never links by name alone. What it is unsure of comes
-apart, under NOT PROVEN.
+shared packages, and the tables of databases: where SQL, migrations and model classes define a table, and
+where SQL uses it. In Python it also follows web calls from one service to another, through client classes
+and a gateway. Every link keeps the files and lines that prove it, and says whether it is **certain** or
+**likely**. CodeZen never links by name alone. What it is unsure of comes apart, under NOT PROVEN.
 
 ## Tools
 
@@ -26,8 +26,8 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 | Every place, not the short list | `breaks(name, all=true)` |
 | Everything, for a program or a long audit | `breaks(name, json=true)` |
 | Raw links: who uses what, of which kind | `links(kind=[...], path=..., limit, offset)` |
-| Web calls whose address is a setting | `questions` |
-| Keep the user's answer about one address | `answer(repository, name, answer)`, then `index` |
+| Web calls whose address is a setting, and SQL whose database is not in the code | `questions` |
+| Keep the user's answer about one of them | `answer(repository, name, answer)`, then `index` |
 | One offline page of the whole map | `view` |
 
 ## How to name something
@@ -36,6 +36,7 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 - `ship.py::Ship.sail`: in one file. A path can start with its repository: `berths/app/ship.py::Ship.sail`.
 - `ship.py:12`: the smallest function or class around line 12.
 - `ship.py`: the whole file.
+- `bookings`: a table, by its name in the database.
 
 A file in any other language is named the same way, such as `src/ships.ts::Vessel` or `Beacon.java:20`.
 
@@ -84,7 +85,7 @@ uses.
   the age of the map.
 - **Full:** a bounded set of symbols or one diff. `all` and `proof` for each. Read every proof line and every
   NOT PROVEN line. Search with Grep for the name where CodeZen does not read: languages it does not read,
-  settings, SQL, strings, scripts. Say what was left out.
+  settings, strings, scripts. Say what was left out.
 
 The agents `codezen-scout`, `codezen-verifier` and `codezen-auditor` work at these three levels with
 read-only tools. Before you hand them work, call `status` yourself, and give them the map, its age, the
@@ -97,20 +98,23 @@ exact names, and what you found so far.
 - It reads Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy,
   Julia, Objective-C and F# only at a lighter depth: definitions, imports, and calls in the same file or
   through an import. A call on a value whose type is unknown is reported as unknown.
-- Other languages, and files that are not code, such as SQL and settings, are not read.
-- Databases, message queues and jobs between services are not linked. Web calls are linked only in Python:
-  FastAPI routes, with `httpx`, `requests` and `aiohttp`, and gateways that list their services in YAML.
+- SQL is read, in `.sql` files and in the strings of the code. Other languages, and settings, are not.
+- Columns of tables, stored procedures, message queues and jobs are not linked. SQL is linked to a table
+  only when CodeZen knows which database it is. Web calls are linked only in Python: FastAPI routes, with
+  `httpx`, `requests` and `aiohttp`, and gateways that list their services in YAML.
 - A web call whose address comes from a setting is not linked until somebody answers. See `questions`.
 - A service that installs an older version of a shared package gets the change only when it updates.
 - The map is about the code as it was when `index` last ran.
 
 So when `breaks` finds nothing, say "nothing that CodeZen reads uses it", and name what it does not read.
 
-## Addresses that are not in the code
+## What the code does not say
 
-`questions` lists settings such as `papers_url`, with the lines that use them and the likely answers.
-CodeZen does not guess, and neither should you. Show them to the user, and call `answer` only with an answer
-the user gave. Then call `index` again.
+`questions` lists settings such as `papers_url`, and repositories whose SQL uses tables that the code does
+not say the database of, under the name `database`. Each comes with the lines that use it and the likely
+answers. For `database`, the answer is the repository that defines the tables. CodeZen does not guess, and
+neither should you. Show them to the user, and call `answer` only with an answer the user gave. Then call
+`index` again.
 
 ## Care
 

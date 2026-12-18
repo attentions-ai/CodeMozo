@@ -6,7 +6,7 @@
 use crate::ask::{Answer, Answers};
 use crate::breaks::{Graph, Show, Target};
 use crate::map::LinkKind;
-use crate::{link, store, view, world};
+use crate::{link, store, tables, view, world};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -173,10 +173,8 @@ impl Server {
         if c.unreadable > 0 {
             out.push_str(&format!("{} files have syntax that could not be read in full\n", c.unreadable));
         }
-        let open = self.open_questions(&db, &self.answers(args, &map)?)?.len();
-        if open > 0 {
-            out.push_str(&format!("{open} addresses are not in the code. The `questions` tool lists them\n"));
-        }
+        let open = self.open_questions(&db, &self.answers(args, &map)?)?;
+        out.push_str(&not_in_code(open.iter().map(|q| q.name.as_str())));
         out.push_str("Run `index` again after the code changes, or the answers are about the old code\n");
         Ok(out)
     }
@@ -209,12 +207,7 @@ impl Server {
             out.push_str(&format!("{broken} files have syntax that could not be read in full\n"));
         }
         out.push_str(&format!("Wrote {}\n", map.display()));
-        if !made.questions.is_empty() {
-            out.push_str(&format!(
-                "{} addresses are not in the code. The `questions` tool lists them\n",
-                made.questions.len()
-            ));
-        }
+        out.push_str(&not_in_code(made.questions.iter().map(|q| q.name.as_str())));
         Ok(out)
     }
 
@@ -297,7 +290,7 @@ impl Server {
         let answers = self.answers(args, &map)?;
         let questions = self.open_questions(&store::open(&map)?, &answers)?;
         if questions.is_empty() {
-            return Ok("Every address that the code uses is in the code, or has an answer\n".into());
+            return Ok("Every address and every database that the code uses is in the code, or has an answer\n".into());
         }
         Ok(serde_json::to_string(&json!({ "answers": answers, "questions": questions }))?)
     }
@@ -308,7 +301,7 @@ impl Server {
         let map = self.map_to_read(args)?;
         let asked = store::questions(&store::open(&map)?)?;
         if !asked.iter().any(|q| q.repository == repository && q.name == name) {
-            bail!("the map has no address {name} in {repository}. The `questions` tool lists them");
+            bail!("the map has no question {name} in {repository}. The `questions` tool lists them");
         }
         let file = self.answers(args, &map)?;
         let mut answers = Answers::load(&file)?;
@@ -327,6 +320,24 @@ impl Server {
             page.display()
         ))
     }
+}
+
+/// What the code does not say and waits for an answer, as `codezen index` says it: addresses of
+/// web calls, and the database of a repository's SQL. Nothing when there is none.
+fn not_in_code<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let (databases, addresses): (Vec<&str>, Vec<&str>) = names.partition(|n| *n == tables::DATABASE);
+    let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let said = match (addresses.len(), databases.len()) {
+        (0, 0) => return String::new(),
+        (a, 0) => format!("{} not in the code", many(a, "address is", "addresses are")),
+        (0, d) => format!("For {}, which database is used is not in the code", many(d, "repository", "repositories")),
+        (a, d) => format!(
+            "{} and the database of {} are not in the code",
+            many(a, "address", "addresses"),
+            many(d, "repository", "repositories")
+        ),
+    };
+    format!("{said}. The `questions` tool lists them\n")
 }
 
 /// How to ask for one of the things that a name can mean
@@ -517,27 +528,34 @@ fn tools() -> Value {
         },
         {
             "name": "questions",
-            "title": "Addresses that are not in the code",
+            "title": "What the code does not say",
             "description": "Web calls whose address comes from a setting, such as `papers_url`, so the code does not \
-                say which service they reach. Each has the lines that use it and the likely answers. CodeZen does \
-                not guess, so these calls are not linked until somebody answers.",
+                say which service they reach. And repositories whose SQL uses tables that neither they nor the \
+                models they use define, so the code does not say which database it is: these have the name \
+                `database`. Each has the lines that use it and the likely answers. CodeZen does not guess, so \
+                these are not linked until somebody answers.",
             "inputSchema": { "type": "object", "properties": { "map": map, "answers": answers } },
             "annotations": looks,
         },
         {
             "name": "answer",
-            "title": "Say where an address goes",
-            "description": "Keeps where one address from `questions` goes. Only give an answer that the user gave you: \
-                CodeZen never guesses, and neither should you. Run `index` again to use it.",
+            "title": "Say where an address or a database goes",
+            "description": "Keeps the answer to one of the `questions`: where an address goes, or which repository \
+                defines the tables of a database. Only give an answer that the user gave you: CodeZen never \
+                guesses, and neither should you. Run `index` again to use it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "repository": { "type": "string", "description": "The repository that uses the setting" },
-                    "name": { "type": "string", "description": "The name of the setting, such as papers_url" },
+                    "repository": { "type": "string", "description": "The repository that uses the setting or the SQL" },
+                    "name": {
+                        "type": "string",
+                        "description": "The name of the setting, such as papers_url, or `database` for the SQL",
+                    },
                     "answer": {
                         "type": "string",
                         "description": "The repository it goes to, with the start of the path if the address \
-                            already has one, such as `document-store/document-desk`. `outside` for somebody else's service",
+                            already has one, such as `document-store/document-desk`. For `database`, the repository \
+                            that defines its tables. `outside` for somebody else's service or database",
                     },
                     "map": map,
                     "answers": answers,

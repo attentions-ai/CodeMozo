@@ -22,6 +22,8 @@ CodeZen reads many repositories together and makes one map of them.
 - **Across repositories.** It follows shared packages, and web calls from one service to another, also
   through client classes and a gateway.
 - **31 languages.** From Python, TypeScript, Java and C# to Go, Rust, C++ and PowerBuilder.
+- **Databases.** SQL in files and in the code, and the models of Django, SQLAlchemy, Entity Framework,
+  JPA and TypeORM, linked to the tables they use, in every repository.
 - **Measured.** On public repositories it found more of the real calls than Graphify and
   codebase-memory-mcp in each of the 14 languages it fully supports, and far fewer wrong links between
   repositories. [See how it compares](#how-it-compares).
@@ -173,7 +175,20 @@ CodeZen reads 31 languages, at two depths.
 Web services and the calls between them are followed in Python: FastAPI routes, calls made with
 `httpx`, `requests` or `aiohttp`, and gateways that list their services in YAML.
 
-Not yet: databases, message queues and jobs, and web calls in the other languages.
+Tables in databases are followed too:
+
+- **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in SQL files and in the code, Alembic
+  and Entity Framework migrations, and model classes: SQLAlchemy, SQLModel, Django, Entity Framework,
+  JPA in Java and Kotlin, and TypeORM.
+- **Where it is used.** SQL in `.sql` files and in the strings of the code, also SQL that the code puts
+  together, and the calls of Entity Framework migrations. A foreign key is a relation between two
+  tables.
+- **Which database.** A name is not enough, so SQL is linked to a table that its own repository defines,
+  or one from a repository whose models it uses. Otherwise CodeZen asks which database the
+  repository uses, and keeps the use unresolved until it knows.
+
+Not yet: columns of tables, stored procedures, message queues and jobs, and web calls in the other
+languages.
 
 [The design](docs/design.md) explains the rules.
 
@@ -211,6 +226,11 @@ there. Over all 17, CodeZen found 92.8% of the calls, Graphify 15.5% (it reads 1
 and codebase-memory-mcp 54.1%.
 In Swift codebase-memory-mcp found more, but about a quarter of its Swift links were wrong.
 
+For tables, a checker written for the test named the uses of tables in CKAN and its extensions, in two
+sample databases written in SQL, and in code with models in TypeScript, Python, C# and Java. CodeZen
+found 99.1% to 100% of them at their line. Graphify and codebase-memory-mcp linked tables only from SQL
+files: by file and table they found at most 17.2% and 88.2%.
+
 Both other tools are ahead in other ways: they read more languages, are made for AI assistants to ask,
 update their map after a change, and run on Windows. [The accuracy page](docs/accuracy.md) has every
 number, the judges, the repositories and how they were counted.
@@ -218,8 +238,8 @@ number, the judges, the repositories and how they were counted.
 ## Accuracy on its own tests
 
 `cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line has
-its right answer. A missing link and an extra link both fail. It finds all 1,223 links in 32 small
-repositories, 358 of them between repositories, and no wrong one.
+its right answer. A missing link and an extra link both fail. It finds all 1,282 links in 33 small
+repositories, 374 of them between repositories, and no wrong one.
 
 Those repositories were written together with CodeZen, so your code can still hold something it gets
 wrong. For Python you can check that yourself:

@@ -10,8 +10,8 @@ test fail. Then change CodeZen until it passes.
 
 ## Private names
 
-CodeZen is tested on private code, and that code must never leak into this repository: no company
-names, people, addresses, repository names or copied code, in files, tests or commit messages.
+Nothing private may go into this repository: no company names, people, addresses, repository names,
+copied code, or numbers measured on private code, in files, tests or commit messages.
 
 A check runs before each commit. Turn it on once:
 

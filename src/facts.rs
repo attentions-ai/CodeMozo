@@ -55,6 +55,79 @@ pub enum ExprKind {
     Other(Vec<Expr>),
 }
 
+/// A part of an annotation, as Java's `@Table(name = "x")`: with its name, a pair of a dict, so
+/// that the name is kept and the value is still a use
+pub fn named_part(arg: Arg) -> Expr {
+    match arg.name {
+        Some(name) => {
+            let line = arg.value.line;
+            Expr { line, kind: ExprKind::Dict(vec![(Some(Expr { line, kind: ExprKind::Text(name) }), arg.value)]) }
+        }
+        None => arg.value,
+    }
+}
+
+impl Stmt {
+    /// The expressions directly in this statement, and the bodies of statements inside it, the
+    /// bodies of functions and classes too
+    pub fn parts(&self) -> (Vec<&Expr>, Vec<&[Stmt]>) {
+        let mut exprs: Vec<&Expr> = Vec::new();
+        let mut bodies: Vec<&[Stmt]> = Vec::new();
+        match self {
+            Stmt::Import { .. } | Stmt::From { .. } | Stmt::Global(_) | Stmt::Jump => {}
+            Stmt::Assign { targets, hint, value } => {
+                exprs.extend(targets);
+                exprs.extend(hint);
+                exprs.extend(value);
+            }
+            Stmt::Change(a, b) => exprs.extend([a, b]),
+            Stmt::Delete(all) | Stmt::Raise(all) => exprs.extend(all),
+            Stmt::Expr(e) => exprs.push(e),
+            Stmt::Return(e, _) => exprs.extend(e),
+            Stmt::If { test, body, other } | Stmt::While { test, body, other } => {
+                exprs.push(test);
+                bodies.extend([&body[..], &other[..]]);
+            }
+            Stmt::For { target, over, body, other } => {
+                exprs.extend([target, over]);
+                bodies.extend([&body[..], &other[..]]);
+            }
+            Stmt::With { items, body } => {
+                for (e, name) in items {
+                    exprs.push(e);
+                    exprs.extend(name);
+                }
+                bodies.push(body);
+            }
+            Stmt::Try { body, catches, other, last } => {
+                bodies.extend([&body[..], &other[..], &last[..]]);
+                for c in catches {
+                    exprs.extend(&c.error);
+                    bodies.push(&c.body);
+                }
+            }
+            Stmt::Match { subject, cases } => {
+                exprs.push(subject);
+                for (patterns, body) in cases {
+                    exprs.extend(patterns);
+                    bodies.push(body);
+                }
+            }
+            Stmt::Function(f) => {
+                exprs.extend(f.decorators.iter());
+                exprs.extend(f.params.iter().filter_map(|p| p.default.as_ref()));
+                bodies.push(&f.body);
+            }
+            Stmt::Class(c) => {
+                exprs.extend(c.decorators.iter());
+                exprs.extend(c.bases.iter().map(|a| &a.value));
+                bodies.push(&c.body);
+            }
+        }
+        (exprs, bodies)
+    }
+}
+
 impl Expr {
     /// The expressions directly inside this one
     pub fn parts(&self) -> Vec<&Expr> {
@@ -269,6 +342,40 @@ pub struct Module {
     /// The shallow tier: definitions made inside a block that a call is given, as a helper in a
     /// test: the line of each, and the first and last line of the block, the only place it is seen
     pub scoped: Vec<(Line, Line, Line)>,
+    /// Database tables and views that the file defines, as `CREATE TABLE` or Alembic's
+    /// `op.create_table`
+    pub table_defs: Vec<TableDef>,
+    /// Database tables that SQL in the file names
+    pub tables: Vec<TableUse>,
+}
+
+/// A database table or view that a file defines
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableDef {
+    /// As written, with its schema if it has one, as `harbor.berths`
+    pub name: String,
+    pub line: Line,
+    pub end: Line,
+}
+
+/// A database table that SQL names
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableUse {
+    /// As written, with its schema if it has one
+    pub name: String,
+    pub line: Line,
+    pub how: TableHow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableHow {
+    Read,
+    /// `INSERT`, `UPDATE` or `DELETE`
+    Write,
+    /// `ALTER TABLE`, `DROP TABLE` or an index
+    Change,
+    /// A foreign key: the table only names the other one
+    Refers,
 }
 
 /// The shallow tier: a name that a file uses or binds
