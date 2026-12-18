@@ -1,0 +1,13 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>codezen</groupId>
+  <artifactId>apex-judge</artifactId>
+  <version>1</version>
+  <dependencies>
+    <dependency>
+      <groupId>io.github.apex-dev-tools</groupId>
+      <artifactId>apex-ls_2.13</artifactId>
+      <version>6.4.0</version>
+    </dependency>
+  </dependencies>
+</project>

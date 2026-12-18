@@ -1,0 +1,15 @@
+parameters:
+    level: 0
+    paths:
+        - /corpus
+    excludePaths:
+        analyseAndScan:
+            - */vendor/*
+    parallel:
+        maximumNumberOfProcesses: 4
+    reportUnmatchedIgnoredErrors: false
+services:
+    -
+        class: CodeZenJudge\Judge
+        tags:
+            - phpstan.rules.rule
