@@ -13,4 +13,14 @@ rest(n) = n
 function walk(clamp)
     clamp(2)
 end
+
+struct Coil{T} <: Number
+    turns::T
+end
+
+lay(c::Coil{T}) where {T} = c.turns
+
+function spool(n)::Int
+    lay(Coil(n))  # => call ::Capstan.lay; call ::Capstan.Coil
+end
 end
