@@ -92,10 +92,20 @@ A few rules:
   written in another file than the class, the class is only named. `Drum::make()` calls the
   function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
   `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
-- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang,
+- In Dart, `import 'package:ferry_kit/ferry_kit.dart'` is the file `lib/ferry_kit.dart` of the package
+  that a `pubspec.yaml` names `ferry_kit`, in the same repository or in another one. An import is
+  linked as the whole file, and `show Ferry` as the name, at its definition: `export` and `part` pass
+  names on, and a file that is `part of` a library sees all that the library sees. The unnamed
+  constructor is `constructor`; a named one, as `Ferry.small(...)`, is called by that name alone, and
+  `: this(...)` and `: super(...)` call the constructor they name. `this.decks` in the parameters
+  writes the field, and `super.name` calls the parent's constructor. A getter is read as a property
+  (`ref`). A mixin's `on` type is a parent. A member of an extension, as `route.time`, is the
+  extension's, and its code names the members of the object without `this`. After `x is NightFerry`,
+  and in `case NightFerry night:`, the value is a NightFerry.
+- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
-  in a class or module names its members without `self` in Swift, Scala, Elixir, OCaml, Dart, Zig,
+  in a class or module names its members without `self` in Swift, Scala, Elixir, OCaml, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
