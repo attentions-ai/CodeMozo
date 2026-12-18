@@ -15,7 +15,7 @@
 //! - `x is Ship` in a condition says that `x` is a ship from there on, as a smart cast does.
 
 use crate::facts::*;
-use crate::golang::DECLARES;
+use crate::lang::golang::DECLARES;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
 use tree_sitter::{Node, Parser};

@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn a_migration_of_entity_framework_defines_and_changes_tables() {
-        let mut module = crate::csharp::read(
+        let mut module = crate::lang::csharp::read(
             r#"
 public partial class Initial : Migration {
     protected override void Up(MigrationBuilder migrationBuilder) {

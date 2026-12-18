@@ -6,6 +6,8 @@
 //! that every object sees, as are the objects themselves. PowerScript ignores case, so each name is
 //! written the way its declaration writes it.
 
+pub mod pbl;
+
 use crate::facts::*;
 use anyhow::{Result, bail};
 use std::collections::HashMap;

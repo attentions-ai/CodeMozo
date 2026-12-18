@@ -33,7 +33,7 @@ pub const BUILTINS: &[&str] = &[
     "Eq", "PartialEq", "Ord", "PartialOrd", "Fn", "FnMut", "FnOnce", "Iterator", "IntoIterator", "Extend",
     "DoubleEndedIterator", "ExactSizeIterator", "From", "Into", "TryFrom", "TryInto", "AsRef", "AsMut", "Send", "Sync",
     "Sized", "Unpin", "ToString", "ToOwned", "Debug", "Hash", "drop", "std", "core", "alloc", "HashMap", "tuple",
-    crate::golang::DECLARES,
+    crate::lang::golang::DECLARES,
 ];
 
 /// What holds one value of the type it names, which the reader writes as that value
@@ -215,7 +215,7 @@ fn arg(value: Expr) -> Arg {
 }
 
 fn declares(line: Line) -> Option<Expr> {
-    Some(name_expr(crate::golang::DECLARES, line))
+    Some(name_expr(crate::lang::golang::DECLARES, line))
 }
 
 /// `a::b::C` as text: the last name
@@ -918,7 +918,7 @@ impl<'s> Reader<'s> {
                 let mut keys = vec![Expr { line, kind: ExprKind::Nothing }];
                 keys.extend(field(node, "parameters").map(children).unwrap_or_default().into_iter().map(|t| self.hint(t)));
                 keys.push(field(node, "return_type").map(|t| self.hint(t)).unwrap_or(Expr { line, kind: ExprKind::Nothing }));
-                Expr { line, kind: ExprKind::Index(Box::new(name_expr(crate::kotlin::FUNCTION_TYPE, line)), keys) }
+                Expr { line, kind: ExprKind::Index(Box::new(name_expr(crate::lang::kotlin::FUNCTION_TYPE, line)), keys) }
             }
             "abstract_type" | "dynamic_type" => field(node, "trait").map(|t| self.hint(t)).unwrap_or(self.plain(node)),
             "bounded_type" => children(node)

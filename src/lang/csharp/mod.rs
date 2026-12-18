@@ -56,7 +56,7 @@ pub fn read(source: &str) -> Result<Module> {
     // A variable of top-level statements is declared once: it needs no mark.
     for stmt in &mut types {
         if let Stmt::Assign { hint: hint @ Some(_), .. } = stmt
-            && matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::golang::DECLARES)
+            && matches!(hint, Some(Expr { kind: ExprKind::Name(n), .. }) if n == crate::lang::golang::DECLARES)
         {
             *hint = None;
         }
@@ -868,7 +868,7 @@ impl<'s> Reader<'s> {
     /// `T x = value` or `var x = value`. `var` is marked as Go marks `:=`: the name is declared here.
     fn variables(&self, declaration: Node, out: &mut Vec<Stmt>) {
         let hint = declaration.child_by_field_name("type").map(|t| match t.kind() {
-            "implicit_type" => name_expr(crate::golang::DECLARES, self.line(t)),
+            "implicit_type" => name_expr(crate::lang::golang::DECLARES, self.line(t)),
             _ => self.hint(t),
         });
         for d in children(declaration).into_iter().filter(|n| n.kind() == "variable_declarator") {
@@ -1161,7 +1161,7 @@ impl<'s> Reader<'s> {
             let operator = node.child_by_field_name("operator").map(|o| self.text(o)).unwrap_or_else(|| "=".into());
             if operator == "=" {
                 // `var (a, b) = pair` declares `a` and `b`.
-                let hint = (left.kind() == "declaration_expression").then(|| name_expr(crate::golang::DECLARES, self.line(left)));
+                let hint = (left.kind() == "declaration_expression").then(|| name_expr(crate::lang::golang::DECLARES, self.line(left)));
                 out.push(Stmt::Assign { targets: vec![self.target(left)], hint, value: Some(self.expr(right)) });
             } else {
                 out.push(Stmt::Change(self.expr(left), self.expr(right)));

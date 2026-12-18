@@ -12,7 +12,7 @@ use crate::facts::{Arg, Expr, ExprKind, Line};
 use crate::map::{Link, LinkKind, Unresolved};
 use crate::names::{Def, Kind, Names, Step, SymId};
 use crate::types::{Ty, Val};
-use crate::typescript::TYPE_ARG;
+use crate::lang::typescript::TYPE_ARG;
 use crate::world::Lang;
 use std::collections::{HashMap, HashSet};
 

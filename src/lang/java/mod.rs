@@ -711,7 +711,7 @@ impl<'s> Reader<'s> {
     fn variables(&self, declaration: Node, out: &mut Vec<Stmt>) {
         let ty = declaration.child_by_field_name("type");
         // `var x = value` is marked as Go marks `:=`: the name is declared here.
-        let hint = ty.map(|t| if self.text(t) == "var" { name_expr(crate::golang::DECLARES, self.line(t)) } else { self.hint(t) });
+        let hint = ty.map(|t| if self.text(t) == "var" { name_expr(crate::lang::golang::DECLARES, self.line(t)) } else { self.hint(t) });
         let mut cursor = declaration.walk();
         let declarators: Vec<Node> = declaration.children_by_field_name("declarator", &mut cursor).collect();
         for d in declarators {
@@ -811,7 +811,7 @@ impl<'s> Reader<'s> {
                         match (r.child_by_field_name("name"), r.child_by_field_name("value")) {
                             (Some(name), value) => {
                                 let hint = r.child_by_field_name("type").map(|t| match self.text(t) == "var" {
-                                    true => name_expr(crate::golang::DECLARES, self.line(t)),
+                                    true => name_expr(crate::lang::golang::DECLARES, self.line(t)),
                                     false => self.hint(t),
                                 });
                                 let value = value.map(|v| self.expr(v));

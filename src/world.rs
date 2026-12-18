@@ -2,7 +2,8 @@
 
 use crate::facts::{Expr, ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::{csharp, golang, java, pbl, php, powerbuilder, python, typescript};
+use crate::lang::powerbuilder::pbl;
+use crate::lang::{csharp, golang, java, php, powerbuilder, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,9 +70,9 @@ impl Lang {
             "rb" | "rake" => Some(Lang::Ruby),
             "c" | "h" => Some(Lang::C),
             "sql" => Some(Lang::Sql),
-            _ if crate::c::is_cpp(name) => Some(Lang::Cpp),
-            _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
-            _ => crate::shallow::spec_of(name).map(Lang::Shallow),
+            _ if crate::lang::c::is_cpp(name) => Some(Lang::Cpp),
+            _ if crate::lang::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
+            _ => crate::lang::shallow::spec_of(name).map(Lang::Shallow),
         }
     }
 
@@ -259,18 +260,18 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let c_files: Vec<&PathBuf> = listed
         .iter()
         .flat_map(|(_, _, paths)| {
-            paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c" || e == "h") || crate::c::is_cpp(&p.to_string_lossy()) || crate::c::is_header(&p.to_string_lossy()))
+            paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c" || e == "h") || crate::lang::c::is_cpp(&p.to_string_lossy()) || crate::lang::c::is_header(&p.to_string_lossy()))
         })
         .collect();
     let c_sources: Vec<String> = c_files.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
     let c_paths: Vec<String> = c_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let macros = crate::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
+    let macros = crate::lang::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
     drop(c_sources);
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
         // A header is C++ in a repository that has more files of C++ than of C.
-        let cpp_files = paths.iter().filter(|p| crate::c::is_cpp(&p.to_string_lossy())).count();
+        let cpp_files = paths.iter().filter(|p| crate::lang::c::is_cpp(&p.to_string_lossy())).count();
         let c_files = paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c")).count();
         let headers_are_cpp = cpp_files > c_files;
         let files: Vec<File> = paths
@@ -304,7 +305,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
                 if lang == Lang::Rust {
-                    let modules = crate::rust::read_all(source)?;
+                    let modules = crate::lang::rust::read_all(source)?;
                     let file = |(within, module)| File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within };
                     return Ok(modules.into_iter().map(file).collect());
                 }
@@ -315,21 +316,21 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::CSharp if csharp::is_view(&path) => csharp::read_view(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
-                    Lang::Kotlin => crate::kotlin::read(source)?,
-                    Lang::Ruby => crate::ruby::read(source)?,
-                    Lang::C => crate::c::read(source, &macros)?,
-                    Lang::Cpp => crate::c::read_cpp(source, &macros)?,
+                    Lang::Kotlin => crate::lang::kotlin::read(source)?,
+                    Lang::Ruby => crate::lang::ruby::read(source)?,
+                    Lang::C => crate::lang::c::read(source, &macros)?,
+                    Lang::Cpp => crate::lang::c::read_cpp(source, &macros)?,
                     Lang::Rust => unreachable!("read above"),
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                     Lang::PowerBuilder => unreachable!("read below"),
-                    Lang::Shallow(i) => crate::shallow::read(source, &crate::shallow::SPECS[i as usize])?,
-                    Lang::Sql => crate::sql::read(source)?,
+                    Lang::Shallow(i) => crate::lang::shallow::read(source, &crate::lang::shallow::SPECS[i as usize])?,
+                    Lang::Sql => crate::lang::sql::read(source)?,
                 };
                 // SQL in the strings of the code
                 let mut module = module;
                 if !matches!(lang, Lang::Shallow(_) | Lang::Sql) {
-                    crate::sql::find(&mut module);
+                    crate::lang::sql::find(&mut module);
                 }
                 Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
             })

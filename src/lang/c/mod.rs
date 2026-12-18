@@ -1465,7 +1465,7 @@ impl<'s> Reader<'s> {
             // In a function, a declaration says that the name is the function's own, also when its
             // type says nothing, as `int` or `auto`.
             let hint = match declared.hint {
-                None if !at_top => Some(name_expr(crate::golang::DECLARES, declared.line)),
+                None if !at_top => Some(name_expr(crate::lang::golang::DECLARES, declared.line)),
                 hint => hint,
             };
             out.push(Stmt::Assign { targets: vec![name_expr(&declared.name, declared.line)], hint, value });
