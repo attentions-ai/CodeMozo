@@ -84,6 +84,18 @@ kotlin square/retrofit
 kotlin cashapp/turbine
 kotlin JakeWharton/timber
 
+# Scala: judges/scala/prepare.sh deleted the folders for other Scala versions and platforms.
+scala com-lihaoyi/sourcecode 5941719428b9
+scala com-lihaoyi/geny c469e13185ed
+scala com-lihaoyi/fansi c8d4e5b56c46
+scala com-lihaoyi/PPrint 66733cc563c1
+scala com-lihaoyi/utest 3e388143f641
+scala com-lihaoyi/fastparse 475d042bc267
+scala com-lihaoyi/upickle 87e0b24b8c81
+scala com-lihaoyi/os-lib 8871ab0bda9b
+scala com-lihaoyi/mainargs ac3c13dceb45
+scala com-lihaoyi/requests-scala e3619c19ef55
+
 php guzzle/guzzle
 php guzzle/psr7
 php guzzle/promises
