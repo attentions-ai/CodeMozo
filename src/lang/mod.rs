@@ -131,7 +131,8 @@ pub struct Spec {
     /// A name that the language itself gives, as `len` in Python
     pub builtin: fn(name: &str) -> bool,
     /// What an import of everything, as `from a import *`, does not pass on: `outside` when the
-    /// name is looked up from another file than the one with the import
+    /// name is looked up from another file than the one with the import. One marked
+    /// [`crate::facts::PASSES_ON`] passes on all the same.
     pub hides: fn(name: &str, outside: bool) -> bool,
     /// For a language read at the shallow depth: its grammar, its query and how it links
     pub shallow: Option<&'static shallow::Spec>,

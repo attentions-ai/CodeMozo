@@ -1707,12 +1707,14 @@ impl<'a> Names<'a> {
         }
         let lang = self.world.files[file].lang;
         let quiet = (lang.spec().hides)(name, outside);
-        if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
+        // An import of everything that passes its names on does so where the others do not.
+        let passes = |(up, ..): &&(usize, &str, Line)| !quiet || *up == PASSES_ON;
+        if out.is_empty() && (hidden || !scope.names.contains_key(name)) && scope.stars.iter().any(|s| passes(&s)) {
             let stars = match cpp {
                 true => self.cpp_stars(file, &scope.stars, cpp_line, outside),
                 false => scope.stars.clone(),
             };
-            for &(up, dotted, line) in &stars {
+            for &(up, dotted, line) in stars.iter().filter(passes) {
                 let step = Step { file, line, what: "passed on by import *" };
                 let found = with_step(self.from_import_in(file, up, dotted, name, seen), step);
                 out.extend(found.into_iter().filter(|f| !matches!(f.target, Target::Outside(_))));
@@ -1769,7 +1771,9 @@ impl<'a> Names<'a> {
         for place in places {
             let inner = match &place.target {
                 Target::File(f) => {
-                    let mut found = self.lookup_in(*f, name, None, *f != file, seen);
+                    // A part of a Dart library sees all that the library sees.
+                    let outside = *f != file && up != SHARES_SCOPE;
+                    let mut found = self.lookup_in(*f, name, None, outside, seen);
                     // A type that only the `.d.ts` file beside JavaScript code describes
                     if found.is_empty()
                         && let Some(twin) = self.described_in(*f)
