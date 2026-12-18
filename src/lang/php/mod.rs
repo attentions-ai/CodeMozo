@@ -21,6 +21,17 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
+use super::{Spec, one};
+
+pub static SPEC: Spec = Spec {
+    name: "PHP",
+    claims: |name| name.ends_with(".php"),
+    read: |source, _| one(read(source)),
+    // A file's `use` statements count in that file only.
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
 
 pub fn read(source: &str) -> Result<Module> {
     let mut parser = Parser::new();

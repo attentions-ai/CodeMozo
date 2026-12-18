@@ -30,6 +30,19 @@ use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
+use super::{Spec, ends, one};
+
+pub static SPEC: Spec = Spec {
+    name: "Ruby",
+    claims: |name| ends(name, &[".rb", ".rake"]),
+    // Gems that Bundler installs into the project
+    skip: |path, _| path.split('/').rev().skip(1).any(|d| d == "vendor" || d == ".bundle"),
+    read: |source, _| one(read(source)),
+    mark: "  # ",
+    builtin: |name| BUILTINS.contains(&name.trim_start_matches(ROOT)),
+    ..Spec::DEFAULT
+};
+
 
 /// The object that code runs on
 pub const SELF: &str = "self";

@@ -14,6 +14,23 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser};
+use super::{Spec, ends, large, one};
+
+pub static SPEC: Spec = Spec {
+    name: "TypeScript and JavaScript",
+    claims: |name| ends(name, &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]) && !name.ends_with(".min.js"),
+    skip: |path, file| crate::world::is_built(path) || large(file),
+    read: |source, cx| one(read(source, cx.path)),
+    builtin: |name| BUILTINS.contains(name),
+    // `export * from` passes on every name, but never `default`.
+    hides: |name, _| name == "default",
+    ..Spec::DEFAULT
+};
+
+/// The names that JavaScript and its hosts give, as `Promise`
+static BUILTINS: std::sync::LazyLock<std::collections::HashSet<&str>> =
+    std::sync::LazyLock::new(|| include_str!("builtins.txt").lines().collect());
+
 
 /// The name that a type argument of a call has, as `Ship` in `http.get<Ship>(url)`
 pub const TYPE_ARG: &str = "<type>";

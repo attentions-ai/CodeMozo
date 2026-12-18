@@ -20,8 +20,6 @@ use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator}
 
 pub struct Spec {
     pub name: &'static str,
-    /// File name endings, as `.swift`, or whole names, as `Makefile`
-    pub files: &'static [&'static str],
     pub language: fn() -> Language,
     pub query: &'static str,
     /// What a file that an import names may end with, as `.lua` for `require("a.b")`
@@ -35,8 +33,6 @@ pub struct Spec {
     pub inherits: bool,
     /// A name means the same in any case, as in PowerShell
     pub any_case: bool,
-    /// How a comment starts, with the spaces around it, for the marks of the test world
-    pub mark: &'static str,
     /// A definition is seen only below it, and a later one of the same name hides it, as in OCaml
     pub ordered: bool,
     /// A module is a file, named by the file's name: `Rope` or `rope` is `rope.ml`
@@ -62,386 +58,9 @@ pub struct Spec {
     pub jvm: bool,
 }
 
-unsafe extern "C" {
-    fn tree_sitter_groovy() -> *const ();
-}
-
-/// The grammar in `grammars/groovy`, which `build.rs` builds
-const GROOVY: tree_sitter_language::LanguageFn = unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_groovy) };
-
-macro_rules! grammar {
-    ($krate:ident) => {
-        || Language::new($krate::LANGUAGE)
-    };
-    ($krate:ident, $lang:ident) => {
-        || Language::new($krate::$lang)
-    };
-}
-
-pub static SPECS: &[Spec] = &[
-    Spec {
-        name: "swift",
-        files: &[".swift"],
-        language: grammar!(tree_sitter_swift),
-        query: include_str!("shallow/swift.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        mark: "  // ",
-        inherits: true,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: true,
-        module_in_file: false,
-        scopes: &["lambda_literal"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "scala",
-        files: &[".scala", ".sc"],
-        language: grammar!(tree_sitter_scala),
-        query: include_str!("shallow/scala.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        mark: "  // ",
-        inherits: true,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &["block", "indented_block", "lambda_expression"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: true,
-    },
-    Spec {
-        name: "lua",
-        files: &[".lua"],
-        language: grammar!(tree_sitter_lua),
-        query: include_str!("shallow/lua.scm"),
-        ends: &[".lua", "/init.lua"],
-        dotted: true,
-        members_bare: false,
-        mark: "  -- ",
-        inherits: false,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: true,
-        scopes: &["function_definition"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "elixir",
-        files: &[".ex", ".exs"],
-        language: grammar!(tree_sitter_elixir),
-        query: include_str!("shallow/elixir.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        mark: "  # ",
-        inherits: false,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: true,
-        scopes: &[],
-        shared: &[],
-        arity: true,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "haskell",
-        files: &[".hs"],
-        language: grammar!(tree_sitter_haskell),
-        query: include_str!("shallow/haskell.scm"),
-        ends: &[".hs"],
-        dotted: true,
-        members_bare: false,
-        mark: "  -- ",
-        inherits: false,
-        any_case: false,
-        ordered: false,
-        module_files: true,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "ocaml",
-        files: &[".ml"],
-        language: grammar!(tree_sitter_ocaml, LANGUAGE_OCAML),
-        query: include_str!("shallow/ocaml.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        mark: "  (* ",
-        inherits: false,
-        any_case: false,
-        ordered: true,
-        module_files: true,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "bash",
-        files: &[".sh", ".bash"],
-        language: grammar!(tree_sitter_bash),
-        query: include_str!("shallow/bash.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: false,
-        mark: "  # ",
-        inherits: false,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "r",
-        files: &[".r", ".R"],
-        language: grammar!(tree_sitter_r),
-        query: include_str!("shallow/r.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: false,
-        mark: "  # ",
-        inherits: false,
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &["argument"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "powershell",
-        files: &[".ps1", ".psm1"],
-        language: grammar!(tree_sitter_powershell),
-        query: include_str!("shallow/powershell.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: false,
-        mark: "  # ",
-        inherits: false,
-        any_case: true,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &["script_block"],
-        shared: &["BeforeAll", "BeforeEach", "BeforeDiscovery", "New-Module", "begin", "process", "end"],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "dart",
-        files: &[".dart"],
-        language: grammar!(tree_sitter_dart),
-        query: include_str!("shallow/dart.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: true,
-        mark: "  // ",
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "zig",
-        files: &[".zig"],
-        language: grammar!(tree_sitter_zig),
-        query: include_str!("shallow/zig.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: false,
-        mark: "  // ",
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "erlang",
-        files: &[".erl", ".hrl"],
-        language: grammar!(tree_sitter_erlang),
-        query: include_str!("shallow/erlang.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: false,
-        mark: "  % ",
-        any_case: false,
-        ordered: false,
-        module_files: true,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: true,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "elm",
-        files: &[".elm"],
-        language: grammar!(tree_sitter_elm),
-        query: include_str!("shallow/elm.scm"),
-        ends: &[".elm"],
-        dotted: true,
-        members_bare: false,
-        inherits: false,
-        mark: "  -- ",
-        any_case: false,
-        ordered: false,
-        module_files: true,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "groovy",
-        files: &[".groovy", ".gradle"],
-        language: || Language::new(GROOVY),
-        query: include_str!("shallow/groovy.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: true,
-        mark: "  // ",
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &["argument_list>closure", "declaration>closure", "assignment>closure"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: true,
-    },
-    Spec {
-        name: "julia",
-        files: &[".jl"],
-        language: grammar!(tree_sitter_julia),
-        query: include_str!("shallow/julia.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: false,
-        mark: "  # ",
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: true,
-        scopes: &["macro_argument_list>compound_statement", "let_statement", "do_clause"],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-    Spec {
-        name: "objc",
-        files: &[".m", ".mm"],
-        language: grammar!(tree_sitter_objc),
-        query: include_str!("shallow/objc.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: false,
-        inherits: true,
-        mark: "  // ",
-        any_case: false,
-        ordered: false,
-        module_files: false,
-        module_wide: false,
-        module_in_file: false,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: true,
-        jvm: false,
-    },
-    Spec {
-        name: "fsharp",
-        files: &[".fs", ".fsx"],
-        language: grammar!(tree_sitter_fsharp, LANGUAGE_FSHARP),
-        query: include_str!("shallow/fsharp.scm"),
-        ends: &[],
-        dotted: false,
-        members_bare: true,
-        inherits: true,
-        mark: "  // ",
-        any_case: false,
-        ordered: true,
-        module_files: false,
-        module_wide: false,
-        module_in_file: true,
-        scopes: &[],
-        shared: &[],
-        arity: false,
-        selectors: false,
-        jvm: false,
-    },
-];
-
-/// The language of the shallow tier that a file is in
-pub fn spec_of(path: &str) -> Option<u8> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    SPECS.iter().position(|s| s.files.iter().any(|f| if f.starts_with('.') { name.ends_with(f) } else { name == *f })).map(|i| i as u8)
+/// Whether a file's name ends with one of `files`, as `.swift`, or is one of them, as `Makefile`
+pub fn named(name: &str, files: &[&str]) -> bool {
+    files.iter().any(|f| if f.starts_with('.') { name.ends_with(f) } else { name == *f })
 }
 
 /// What code calls its own object by
@@ -744,10 +363,7 @@ pub fn kept(why: &str) -> bool {
 /// file opens or includes and that has it. Links to other files are likely.
 pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     let world = n.world;
-    let spec_of = |f: FileId| match world.files[f].lang {
-        Lang::Shallow(i) => Some((i, &SPECS[i as usize])),
-        _ => None,
-    };
+    let spec_of = |f: FileId| world.files[f].lang.spec().shallow.map(|s| (world.files[f].lang, s));
     let shallow: Vec<FileId> = (0..world.files.len()).filter(|f| spec_of(*f).is_some()).collect();
     let (mut links, mut unclear) = (Vec::new(), Vec::new());
     if shallow.is_empty() {
@@ -791,8 +407,8 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         world.files[s.file].module.scoped.iter().find(|(at, ..)| *at == s.line).map(|&(_, first, last)| (first, last))
     };
     let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
-    let mut classes: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
-    let mut tops: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
+    let mut classes: HashMap<(Lang, String), Vec<SymId>> = HashMap::new();
+    let mut tops: HashMap<(Lang, String), Vec<SymId>> = HashMap::new();
     for &file in &shallow {
         let Some((lang, _)) = spec_of(file) else { continue };
         let extensions = &world.files[file].module.extensions;
@@ -1171,7 +787,7 @@ mod tests {
     /// Every query fits its grammar.
     #[test]
     fn every_query_fits_its_grammar() {
-        for spec in SPECS {
+        for spec in Lang::ALL.iter().filter_map(|l| l.spec().shallow) {
             Query::new(&(spec.language)(), spec.query).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
         }
     }
@@ -1195,7 +811,7 @@ mod tests {
     /// The definitions, as `name@line` for a function and `name:line` for a class, and the
     /// uses, as `how name@line`
     pub fn sketch(lang: &str, source: &str) -> (Vec<String>, Vec<String>) {
-        let spec = SPECS.iter().find(|s| s.name == lang).unwrap();
+        let spec = Lang::ALL.iter().filter_map(|l| l.spec().shallow).find(|s| s.name == lang).unwrap();
         let module = read(source, spec).unwrap();
         let mut defs = Vec::new();
         outline(&module.body, &mut defs, "");
@@ -1229,7 +845,7 @@ mod tests {
     fn print_tree() {
         let lang = std::env::var("SHALLOW_LANG").unwrap();
         let path = std::env::var("SHALLOW_FILE").unwrap();
-        let spec = SPECS.iter().find(|s| s.name == lang).unwrap();
+        let spec = Lang::ALL.iter().filter_map(|l| l.spec().shallow).find(|s| s.name == lang).unwrap();
         let source = std::fs::read_to_string(path).unwrap();
         let mut parser = Parser::new();
         parser.set_language(&(spec.language)()).unwrap();

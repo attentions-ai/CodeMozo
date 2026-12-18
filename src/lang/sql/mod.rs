@@ -6,6 +6,21 @@ use anyhow::{Result, anyhow};
 use tree_sitter::{Language, Node, Parser};
 
 mod columns;
+use super::{Spec, large, one};
+
+pub static SPEC: Spec = Spec {
+    name: "SQL",
+    claims: |name| name.ends_with(".sql"),
+    // A large file is data, as a dump.
+    skip: |_, file| large(file),
+    read: |source, _| one(read(source)),
+    mark: "  -- ",
+    finds_sql: false,
+    // SQL has no imports.
+    hides: |_, _| true,
+    ..Spec::DEFAULT
+};
+
 
 fn language() -> Language {
     Language::new(tree_sitter_sequel::LANGUAGE)

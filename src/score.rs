@@ -158,14 +158,10 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
             let inside = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             // Marks are comments, written as the language writes them.
             let view = crate::lang::csharp::is_view(&inside);
-            let marker = match crate::world::Lang::of(&inside) {
+            let marker = match crate::lang::Lang::of(&inside) {
                 // Razor: `<!-- => call ::Ship -->`, and C# comments in its code
                 Some(_) if view => "  <!-- ",
-                Some(crate::world::Lang::Python | crate::world::Lang::Ruby) => "  # ",
-                Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go | crate::world::Lang::PowerBuilder | crate::world::Lang::Kotlin | crate::world::Lang::Rust | crate::world::Lang::C | crate::world::Lang::Cpp) => "  // ",
-                Some(crate::world::Lang::Shallow(i)) => crate::lang::shallow::SPECS[i as usize].mark,
-                // SQL: `-- => table ::berths`
-                Some(crate::world::Lang::Sql) => "  -- ",
+                Some(lang) => lang.spec().mark,
                 None => continue,
             };
             let from = format!("{repo}/{inside}");

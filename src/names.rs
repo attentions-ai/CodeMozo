@@ -148,8 +148,6 @@ pub struct Names<'a> {
     /// The TypeScript and JavaScript files of each repository
     scripts: Vec<BTreeSet<&'a str>>,
     stdlib: HashSet<&'static str>,
-    builtins: HashSet<&'static str>,
-    js_builtins: HashSet<&'static str>,
     node_modules: HashSet<&'static str>,
     places: RefCell<HashMap<(RepoId, String, String), Rc<Where>>>,
     /// C#: the files that declare each name of each namespace
@@ -248,8 +246,6 @@ impl<'a> Names<'a> {
             bound: 0,
             trees: Vec::new(),
             stdlib: include_str!("lang/python/stdlib.txt").lines().collect(),
-            builtins: include_str!("lang/python/builtins.txt").lines().collect(),
-            js_builtins: include_str!("lang/typescript/builtins.txt").lines().collect(),
             node_modules: include_str!("lang/typescript/node_modules.txt").lines().collect(),
             scripts: vec![BTreeSet::new(); world.repos.len()],
             places: RefCell::default(),
@@ -1593,18 +1589,7 @@ impl<'a> Names<'a> {
 
     /// A name that the language itself gives, such as `len` in Python or `Promise` in TypeScript
     pub fn is_builtin(&self, file: FileId, name: &str) -> bool {
-        match self.world.files[file].lang {
-            Lang::Python => self.builtins.contains(name),
-            Lang::TypeScript => self.js_builtins.contains(name),
-            Lang::Go => crate::lang::golang::BUILTINS.contains(&name),
-            Lang::Kotlin => crate::lang::kotlin::BUILTINS.contains(&name),
-            Lang::Rust => crate::lang::rust::BUILTINS.contains(&name),
-            Lang::Ruby => crate::lang::ruby::BUILTINS.contains(&name.trim_start_matches(crate::lang::ruby::ROOT)),
-            Lang::C => crate::lang::c::BUILTINS.contains(&name) || name.starts_with("__builtin_"),
-            Lang::Cpp => crate::lang::c::BUILTINS.contains(&name) || crate::lang::c::CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
-            Lang::PowerBuilder => crate::lang::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Shallow(_) | Lang::Sql => false,
-        }
+        (self.world.files[file].lang.spec().builtin)(name)
     }
 
     // ---------- names ----------
@@ -1716,18 +1701,8 @@ impl<'a> Names<'a> {
                 }
             }
         }
-        // `export * from` passes on every name in TypeScript, but never `default`.
         let lang = self.world.files[file].lang;
-        let quiet = match lang {
-            Lang::Python => name.starts_with('_'),
-            Lang::TypeScript => name == "default",
-            // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
-            // A header passes on what the headers it includes declare.
-            Lang::Rust | Lang::Ruby | Lang::C | Lang::Cpp => false,
-            // The shallow tier follows no import here, and SQL has none.
-            Lang::Shallow(_) | Lang::Sql => true,
-        };
+        let quiet = (lang.spec().hides)(name, outside);
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             let stars = match cpp {
                 true => self.cpp_stars(file, &scope.stars, cpp_line, outside),

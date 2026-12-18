@@ -36,6 +36,25 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
+use super::{Spec, ends, one};
+
+pub static SPEC: Spec = Spec {
+    name: "C",
+    claims: |name| ends(name, &[".c", ".h"]),
+    read: |source, cx| one(read(source, cx.macros)),
+    builtin: |name| BUILTINS.contains(&name) || name.starts_with("__builtin_"),
+    ..Spec::DEFAULT
+};
+
+/// C++, which this reader reads too. A header `.h` is C++ in a repository with more C++ than C.
+pub static CPP: Spec = Spec {
+    name: "C++",
+    claims: is_cpp,
+    read: |source, cx| one(read_cpp(source, cx.macros)),
+    builtin: |name| BUILTINS.contains(&name) || CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
+    ..Spec::DEFAULT
+};
+
 
 /// What a function only declared is marked with
 pub const DECLARATION: &str = "declaration";

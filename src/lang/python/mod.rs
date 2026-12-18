@@ -3,6 +3,23 @@
 use crate::facts::*;
 use anyhow::{Context, Result};
 use tree_sitter::{Node, Parser};
+use super::{Spec, one};
+
+pub static SPEC: Spec = Spec {
+    name: "Python",
+    claims: |name| name.ends_with(".py"),
+    read: |source, _| one(read(source)),
+    mark: "  # ",
+    builtin: |name| BUILTINS.contains(name),
+    // `from a import *` passes on no name that starts with `_`.
+    hides: |name, _| name.starts_with('_'),
+    ..Spec::DEFAULT
+};
+
+/// The names that Python itself gives, as `len`
+static BUILTINS: std::sync::LazyLock<std::collections::HashSet<&str>> =
+    std::sync::LazyLock::new(|| include_str!("builtins.txt").lines().collect());
+
 
 pub fn read(source: &str) -> Result<Module> {
     let mut parser = Parser::new();

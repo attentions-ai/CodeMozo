@@ -12,6 +12,19 @@ use crate::facts::*;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
+use super::{Spec};
+
+pub static SPEC: Spec = Spec {
+    name: "PowerBuilder",
+    claims: |name| name.rsplit_once('.').is_some_and(|(_, ext)| SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str())),
+    // Its objects are read before all other code, from files and from `.pbl` libraries: see
+    // `world.rs`.
+    skip: |_, _| true,
+    builtin: |name| GLOBALS.contains(&name.to_lowercase().as_str()),
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
 
 unsafe extern "C" {
     fn tree_sitter_powerscript() -> *const ();

@@ -24,6 +24,19 @@ use crate::facts::*;
 use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use tree_sitter::{Node, Parser};
+use super::{Spec};
+
+pub static SPEC: Spec = Spec {
+    name: "Rust",
+    claims: |name| name.ends_with(".rs"),
+    // What Cargo builds
+    skip: |path, _| path.split('/').rev().skip(1).any(|d| d == "target"),
+    read: |source, _| read_all(source),
+    finds_sql: false,
+    builtin: |name| BUILTINS.contains(&name),
+    ..Spec::DEFAULT
+};
+
 
 /// The names that Rust itself gives: its prelude, its types and the names this reader writes for
 /// its own: `Vec` for a list, `HashMap` for a map and `tuple`.

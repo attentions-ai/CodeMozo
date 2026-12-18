@@ -18,6 +18,19 @@ use crate::facts::*;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
 use tree_sitter::{Node, Parser};
+use super::{Spec, ends, one};
+
+pub static SPEC: Spec = Spec {
+    name: "C#",
+    claims: |name| ends(name, &[".cs", ".cshtml", ".razor"]),
+    // What the C# compiler writes
+    skip: |path, _| path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
+    read: |source, cx| one(if is_view(cx.path) { read_view(source, cx.path) } else { read(source) }),
+    // A file's `using` directives count in that file only.
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
 
 pub fn read(source: &str) -> Result<Module> {
     let mut parser = Parser::new();

@@ -3,7 +3,7 @@
 use crate::facts::{Expr, ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
 use crate::lang::powerbuilder::pbl;
-use crate::lang::{csharp, golang, java, php, powerbuilder, python, typescript};
+use crate::lang::{csharp, golang, java, powerbuilder, python};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,74 +23,7 @@ const BUILT: [&str; 9] =
 
 /// A larger YAML file holds data, not a list of services.
 const LARGEST_LIST: u64 = 1 << 20;
-/// A larger script is made by a tool, such as a bundle.
-const LARGEST_SCRIPT: u64 = 1 << 20;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Lang {
-    Python,
-    /// TypeScript and JavaScript, which one reader reads
-    TypeScript,
-    CSharp,
-    Java,
-    Php,
-    /// Salesforce Apex, which the Java reader reads
-    Apex,
-    Go,
-    /// PowerBuilder's PowerScript, in `.sr?` files and in `.pbl` libraries
-    PowerBuilder,
-    Kotlin,
-    Rust,
-    Ruby,
-    C,
-    Cpp,
-    /// A language of the shallow tier, by its place in `shallow::SPECS`: only what each file
-    /// defines, what it imports and the calls inside it
-    Shallow(u8),
-    /// SQL in a `.sql` file: its tables, views and functions, and the tables it names
-    Sql,
-}
-
-impl Lang {
-    pub fn of(path: &str) -> Option<Lang> {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let ext = name.rsplit_once('.')?.1;
-        match ext {
-            "py" | "pyi" if ext == "py" => Some(Lang::Python),
-            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" if !name.ends_with(".min.js") => {
-                Some(Lang::TypeScript)
-            }
-            "cs" | "cshtml" | "razor" => Some(Lang::CSharp),
-            "java" => Some(Lang::Java),
-            "php" => Some(Lang::Php),
-            "cls" | "trigger" => Some(Lang::Apex),
-            "go" => Some(Lang::Go),
-            "kt" => Some(Lang::Kotlin),
-            "rs" => Some(Lang::Rust),
-            "rb" | "rake" => Some(Lang::Ruby),
-            "c" | "h" => Some(Lang::C),
-            "sql" => Some(Lang::Sql),
-            _ if crate::lang::c::is_cpp(name) => Some(Lang::Cpp),
-            _ if crate::lang::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
-            _ => crate::lang::shallow::spec_of(name).map(Lang::Shallow),
-        }
-    }
-
-    /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
-    pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin | Lang::Cpp)
-    }
-
-    /// Java, Apex and Kotlin, whose types and lists are Java's
-    pub fn is_jvm(self) -> bool {
-        matches!(self, Lang::Java | Lang::Apex | Lang::Kotlin)
-    }
-
-    /// Java and Apex, which share a reader and most rules
-    pub fn is_java_like(self) -> bool {
-        matches!(self, Lang::Java | Lang::Apex)
-    }
-}
+pub use crate::lang::Lang;
 
 pub struct World {
     pub repos: Vec<Repo>,
@@ -250,7 +183,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         })
         .collect();
     // Apex ignores case, so each name is written the way the code declares it, in every repository.
-    let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| is_apex(p))).collect();
+    let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| java::is_apex(p))).collect();
     let sources: Vec<String> = apex.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
     let spellings = java::apex_spellings(&sources);
     // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
@@ -278,61 +211,25 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             .par_iter()
             .filter_map(|p| {
                 let path = relative(&root, p);
-                let lang = Lang::of(&path).filter(|l| *l != Lang::PowerBuilder)?;
+                let lang = Lang::of(&path)?;
                 let lang = if lang == Lang::C && headers_are_cpp && path.ends_with(".h") { Lang::Cpp } else { lang };
-                let built = match lang {
-                    Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
-                    // What the C# compiler writes
-                    Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
-                    Lang::Python | Lang::Java | Lang::Php | Lang::Kotlin => false,
-                    // Gems that Bundler installs into the project
-                    Lang::Ruby => path.split('/').rev().skip(1).any(|d| d == "vendor" || d == ".bundle"),
-                    // What Cargo builds
-                    Lang::Rust => path.split('/').rev().skip(1).any(|d| d == "target"),
-                    Lang::C | Lang::Cpp => false,
-                    // A `.cls` file of LaTeX
-                    Lang::Apex => !is_apex(p),
-                    // Folders that the Go tool leaves out
-                    Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
-                    Lang::PowerBuilder => true,
-                    // A large file of the shallow tier is data, as an SQL dump.
-                    Lang::Shallow(_) | Lang::Sql => p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
-                };
-                (!built).then_some((p, path, lang))
+                (!(lang.spec().skip)(&path, p)).then_some((p, path, lang))
             })
             .map(|(p, path, lang)| -> Result<Vec<File>> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
-                if lang == Lang::Rust {
-                    let modules = crate::lang::rust::read_all(source)?;
-                    let file = |(within, module)| File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within };
-                    return Ok(modules.into_iter().map(file).collect());
-                }
-                let module = match lang {
-                    Lang::Apex => java::read_apex(source, &spellings)?,
-                    Lang::Python => python::read(source)?,
-                    Lang::TypeScript => typescript::read(source, &path)?,
-                    Lang::CSharp if csharp::is_view(&path) => csharp::read_view(source, &path)?,
-                    Lang::CSharp => csharp::read(source)?,
-                    Lang::Java => java::read(source)?,
-                    Lang::Kotlin => crate::lang::kotlin::read(source)?,
-                    Lang::Ruby => crate::lang::ruby::read(source)?,
-                    Lang::C => crate::lang::c::read(source, &macros)?,
-                    Lang::Cpp => crate::lang::c::read_cpp(source, &macros)?,
-                    Lang::Rust => unreachable!("read above"),
-                    Lang::Php => php::read(source)?,
-                    Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
-                    Lang::PowerBuilder => unreachable!("read below"),
-                    Lang::Shallow(i) => crate::lang::shallow::read(source, &crate::lang::shallow::SPECS[i as usize])?,
-                    Lang::Sql => crate::lang::sql::read(source)?,
+                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, macros: &macros, apex: &spellings };
+                let spec = lang.spec();
+                let modules = (spec.read)(source, &cx)?;
+                let file = |(within, mut module): (String, Module)| {
+                    // SQL in the strings of the code
+                    if spec.finds_sql {
+                        crate::lang::sql::find(&mut module);
+                    }
+                    File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within }
                 };
-                // SQL in the strings of the code
-                let mut module = module;
-                if !matches!(lang, Lang::Shallow(_) | Lang::Sql) {
-                    crate::lang::sql::find(&mut module);
-                }
-                Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
+                Ok(modules.into_iter().map(file).collect())
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
@@ -628,21 +525,6 @@ fn decode(bytes: &[u8]) -> String {
     text.trim_start_matches('\u{feff}').to_string()
 }
 
-/// Go: the import path of the package of a file, from the nearest `go.mod` above it
-fn go_package(repo: &str, mods: &[(String, String)], path: &str) -> String {
-    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let above = mods.iter().filter(|(d, _)| d.is_empty() || dir == d || dir.starts_with(&format!("{d}/"))).max_by_key(|(d, _)| d.len());
-    match above {
-        Some((d, module)) => {
-            let rest = dir.strip_prefix(d.as_str()).unwrap_or(dir).trim_start_matches('/');
-            if rest.is_empty() { module.clone() } else { format!("{module}/{rest}") }
-        }
-        // Code outside any module is known by its folder.
-        None if dir.is_empty() => repo.to_string(),
-        None => format!("{repo}/{dir}"),
-    }
-}
-
 /// Go modules: the folder and path of each `go.mod`, the paths they offer, the modules they ask
 /// for, and the projects, each of which refers to the modules of the repository that it asks for
 #[allow(clippy::type_complexity)]
@@ -723,20 +605,6 @@ fn cargo_crates(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
 fn join_path(dir: &str, path: &str) -> String {
     let path = path.trim_start_matches("./");
     if dir.is_empty() { path.to_string() } else { format!("{dir}/{path}") }
-}
-
-/// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`
-fn is_apex(path: &Path) -> bool {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("trigger") => true,
-        Some("cls") => {
-            let Ok(bytes) = std::fs::read(path) else { return false };
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-            let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-            !lines.next().is_some_and(|l| l.starts_with('\\') || l.starts_with('%'))
-        }
-        _ => false,
-    }
 }
 
 /// The packages that Composer or Go copies into a repository: code of others
@@ -932,7 +800,7 @@ fn xml_values(text: &str, start: &str, end: &str) -> Vec<String> {
     out
 }
 
-fn is_built(path: &str) -> bool {
+pub fn is_built(path: &str) -> bool {
     path.split('/').rev().skip(1).any(|d| BUILT.contains(&d))
 }
 

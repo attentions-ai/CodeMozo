@@ -21,6 +21,42 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
+use super::{Spec, ends, one};
+
+pub static SPEC: Spec = Spec {
+    name: "Java",
+    claims: |name| name.ends_with(".java"),
+    read: |source, _| one(read(source)),
+    // A file's imports count in that file only.
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
+/// Salesforce Apex, which this reader reads too
+pub static APEX: Spec = Spec {
+    name: "Apex",
+    claims: |name| ends(name, &[".cls", ".trigger"]),
+    // A `.cls` file of LaTeX
+    skip: |_, file| !is_apex(file),
+    read: |source, cx| one(read_apex(source, cx.apex)),
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
+/// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`
+pub fn is_apex(path: &std::path::Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("trigger") => true,
+        Some("cls") => {
+            let Ok(bytes) = std::fs::read(path) else { return false };
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+            let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            !lines.next().is_some_and(|l| l.starts_with('\\') || l.starts_with('%'))
+        }
+        _ => false,
+    }
+}
+
 
 pub fn read(source: &str) -> Result<Module> {
     read_as(source, None)

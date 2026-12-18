@@ -19,6 +19,18 @@ use crate::lang::golang::DECLARES;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
 use tree_sitter::{Node, Parser};
+use super::{Spec, one};
+
+pub static SPEC: Spec = Spec {
+    name: "Kotlin",
+    claims: |name| name.ends_with(".kt"),
+    read: |source, _| one(read(source)),
+    builtin: |name| BUILTINS.contains(&name),
+    // A file's imports count in that file only.
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
 
 /// How a function type is written as a hint: `A.(B) -> C` is `fun![A, B, C]`, with
 /// [`ExprKind::Nothing`] where there is no receiver.

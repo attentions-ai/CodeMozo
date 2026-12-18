@@ -20,6 +20,35 @@ use anyhow::{Context, Result};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser};
+use super::{Spec, one};
+
+pub static SPEC: Spec = Spec {
+    name: "Go",
+    claims: |name| name.ends_with(".go"),
+    // Folders that the Go tool leaves out
+    skip: |path, _| path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
+    read: |source, cx| one(read(source, &package(cx.repo, cx.go_mods, cx.path))),
+    builtin: |name| BUILTINS.contains(&name),
+    // A file's imports count in that file only.
+    hides: |_, outside| outside,
+    ..Spec::DEFAULT
+};
+
+/// The import path of the package of a file, from the nearest `go.mod` above it
+pub fn package(repo: &str, mods: &[(String, String)], path: &str) -> String {
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let above = mods.iter().filter(|(d, _)| d.is_empty() || dir == d || dir.starts_with(&format!("{d}/"))).max_by_key(|(d, _)| d.len());
+    match above {
+        Some((d, module)) => {
+            let rest = dir.strip_prefix(d.as_str()).unwrap_or(dir).trim_start_matches('/');
+            if rest.is_empty() { module.clone() } else { format!("{module}/{rest}") }
+        }
+        // Code outside any module is known by its folder.
+        None if dir.is_empty() => repo.to_string(),
+        None => format!("{repo}/{dir}"),
+    }
+}
+
 
 /// The names that Go itself gives, and the names this reader writes for its own types: `[]` for
 /// a slice, `map`, `chan`, `tuple` for the results of a function, and `range!` for what a loop
