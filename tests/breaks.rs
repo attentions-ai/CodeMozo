@@ -124,6 +124,21 @@ fn tables_that_belong_together_do_not_run_each_other() {
 }
 
 #[test]
+fn a_column_is_found_by_its_table_and_sql_that_names_it_uses_it() {
+    let harbor = harbor("column");
+    // `sailors.berth` is the field `berth_code` of the model whose table is `sailors`.
+    let found: Vec<String> = harbor.graph.find("sailors.berth").into_iter().map(|s| harbor.graph.target(s).name).collect();
+    assert_eq!(found, ["Sailor.berth_code"]);
+    let answer = harbor.breaks("sailors.berth");
+    let jobs = ["night-jobs  column 8", "night-jobs move column 16", "night-jobs sign_on column 20"];
+    assert_eq!(direct(&answer), set(&jobs));
+    assert!(answer.text(Show::default()).contains("uses the column Sailor.berth_code"));
+    // A column that a migration adds, and one of `CREATE TABLE`
+    assert_eq!(harbor.breaks("berths.depth").direct.len(), 2);
+    assert_eq!(direct(&harbor.breaks("sql/postgres/schema.sql::pilots.name")).len(), 2);
+}
+
+#[test]
 fn a_class_is_everything_in_it() {
     let harbor = harbor("class");
     let answer = harbor.breaks("Winch");

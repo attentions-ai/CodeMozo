@@ -131,6 +131,9 @@ pub struct Graph {
     out: Vec<Vec<usize>>,
     /// Web links by the lines that set their address: a prefix, or a router that is added
     web_lines: HashMap<(usize, u32), Vec<usize>>,
+    /// Other names of symbols, in lower case: the table that a model class is, and the column,
+    /// as `berths.name`, that a field of it is
+    aliases: HashMap<String, Vec<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +189,12 @@ impl Graph {
             let (file, line, link) = row?;
             web_lines.entry((file, line)).or_default().push(link);
         }
-        Ok(Graph { repos, files, symbols, links, into, out, web_lines })
+        let mut aliases: HashMap<String, Vec<usize>> = HashMap::new();
+        for row in db.prepare("SELECT symbol, name FROM alias")?.query_map([], |r| Ok((id(r, 0)?, r.get::<_, String>(1)?)))? {
+            let (symbol, name) = row?;
+            aliases.entry(name.to_lowercase()).or_default().push(symbol);
+        }
+        Ok(Graph { repos, files, symbols, links, into, out, web_lines, aliases })
     }
 
     pub fn count(&self) -> usize {
@@ -277,7 +285,11 @@ impl Graph {
 
     fn named(&self, name: &str, files: &HashSet<usize>) -> Vec<usize> {
         let all = || (0..self.symbols.len()).filter(|s| files.contains(&self.symbols[*s].file));
-        let exact: Vec<usize> = all().filter(|s| self.symbols[*s].name == name).collect();
+        let mut exact: Vec<usize> = all().filter(|s| self.symbols[*s].name == name).collect();
+        // `berths.name`: the field of the model class that is the table `berths`
+        let other_names = self.aliases.get(&name.to_lowercase()).into_iter().flatten();
+        let other: Vec<usize> = other_names.copied().filter(|s| files.contains(&self.symbols[*s].file) && !exact.contains(s)).collect();
+        exact.extend(other);
         if !exact.is_empty() || name.is_empty() {
             return exact;
         }
@@ -579,6 +591,7 @@ fn said(how: &Hop) -> String {
         "web" => format!("calls {name} over the web"),
         "relation" => format!("is a table that belongs with {name}"),
         "table" => format!("uses the table {name}"),
+        "column" => format!("uses the column {name}"),
         _ => format!("uses {name}"),
     }
 }

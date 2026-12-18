@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// The name of the map when nobody gives another
 pub const FILE: &str = "codezen.db";
@@ -82,6 +82,7 @@ CREATE TABLE question_use (
     call TEXT NOT NULL
 );
 CREATE TABLE question_choice (question INTEGER NOT NULL REFERENCES question, answer TEXT NOT NULL);
+CREATE TABLE alias (symbol INTEGER NOT NULL REFERENCES symbol, name TEXT NOT NULL);
 ";
 
 const INDEXES: &str = "
@@ -93,6 +94,7 @@ CREATE INDEX link_to ON link (to_symbol);
 CREATE INDEX unresolved_name ON unresolved (name);
 CREATE INDEX unresolved_from ON unresolved (from_symbol);
 CREATE INDEX unresolved_target_symbol ON unresolved_target (symbol);
+CREATE INDEX alias_name ON alias (name COLLATE NOCASE);
 ";
 
 /// Writes the whole map. An old file is replaced only when the new one is complete.
@@ -155,6 +157,10 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
             for symbol in &u.maybe {
                 add_maybe.execute(params![id as i64, number(*symbol)])?;
             }
+        }
+        let mut add = tx.prepare("INSERT INTO alias VALUES (?, ?)")?;
+        for (symbol, name) in &map.aliases {
+            add.execute(params![number(*symbol), name])?;
         }
         let mut add = tx.prepare("INSERT INTO question VALUES (?, ?, ?)")?;
         let mut add_use = tx.prepare("INSERT INTO question_use VALUES (?, ?, ?, ?)")?;
