@@ -21,6 +21,7 @@ class Voyage(private val crew: Int) {
         spare.rig(mast).sail.hoist()  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::rig; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist; field ::Voyage.spare; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.sail
         mast.rig().mast.height()  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Mast.height; call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::rig; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.mast
         mast.stay.sail.hoist()  // => call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.sail; ref sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::stay
+        spare.stay(mast).mast.height()  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Mast.height; call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::stay; field ::Voyage.spare; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.mast
         "jib".toSail().size  // => call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.toSail; field sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.size
         Riggers.all().forEach { it.hoist() }  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Riggers.all; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist
         Riggers.all().map { s -> s.reef(crew) }  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Riggers.all; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.reef; field ::Voyage.crew

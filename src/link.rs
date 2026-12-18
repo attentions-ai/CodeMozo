@@ -2474,8 +2474,13 @@ impl<'a> Linker<'a> {
         let likely = alt.likely || found.len() > 1 && found.iter().any(|f| self.n.symbols[*f].qual != self.n.symbols[found[0]].qual);
         let mut out = Vec::new();
         for method in found {
-            // A property gives its value, as the property of a class does.
-            if self.n.symbols[method].defs.iter().any(|d| matches!(d, Def::Function(f) if is_property(f))) {
+            // A property gives its value, as the property of a class does. Where extensions of one
+            // name are both, as Kotlin's `val Mast.stay` and `fun Sail.stay(mast)`, a call calls
+            // the function.
+            let defs = &self.n.symbols[method].defs;
+            let property = defs.iter().any(|d| matches!(d, Def::Function(f) if is_property(f)));
+            let function = defs.iter().any(|d| matches!(d, Def::Function(f) if !is_property(f)));
+            if property && !(role == Role::Callee && function) {
                 self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
                 out.extend(self.returned(method, object).into_iter().map(|a| Alt { likely: a.likely || likely, ..a }));
                 continue;

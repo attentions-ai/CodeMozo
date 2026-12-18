@@ -29,6 +29,8 @@ fun weather(): Wind = Wind.CALM  // => field ::Wind.CALM; ref ::Wind
 
 val Mast.stay: Rig get() = Rig(Sail.of("stay"), this)  // => call ::Rig; call ::Rig.constructor; call src/main/kotlin/harbor/sail/Sail.kt::Sail.of; ref ::Mast; ref ::Rig
 
+fun Sail.stay(mast: Mast): Rig = Rig(this, mast)  // => call ::Rig; call ::Rig.constructor; ref ::Mast; ref ::Rig; ref src/main/kotlin/harbor/sail/Sail.kt::Sail
+
 open class Spar(open val length: Int)
 
 class Boom(length: Int) : Spar(length) {  // => inherits ::Spar; call ::Spar.constructor
