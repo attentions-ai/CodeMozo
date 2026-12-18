@@ -596,7 +596,9 @@ impl Reader<'_> {
         self.open_scope(true);
         let (singleton, methods, blocks) = (self.singleton.replace(false), self.methods.replace(0), self.blocks.replace(0));
         let body = node.child_by_field_name("body").map(|b| self.body(b, Tail::Drop)).unwrap_or_default();
-        (self.singleton.set(singleton), self.methods.set(methods), self.blocks.set(blocks));
+        self.singleton.set(singleton);
+        self.methods.set(methods);
+        self.blocks.set(blocks);
         self.close_scope();
         let opened = self.classes.borrow_mut().pop().unwrap_or_default();
         let mut bases: Vec<Arg> = opened.prepends.into_iter().rev().map(arg).collect();
@@ -663,7 +665,8 @@ impl Reader<'_> {
             Some(b) => self.statement(b, Tail::Return),
             None => Vec::new(),
         };
-        (self.methods.set(methods), self.blocks.set(blocks));
+        self.methods.set(methods);
+        self.blocks.set(blocks);
         self.close_scope();
         let (name, decorators) = match own {
             true => (format!("{OWN}{name}"), vec![decorator("classmethod", line)]),
@@ -1147,6 +1150,10 @@ impl Reader<'_> {
             None => return self.self_call(&name, at, args),
             Some(r) => Expr { line: at, kind: Attr(Box::new(self.expr(r)), name) },
         };
+        // `ship.class` is the class of the object: no call of the class.
+        if matches!(&callee.kind, Attr(_, n) if n == "class") && args.is_empty() {
+            return callee;
+        }
         Expr { line: at, kind: Call(Box::new(callee), args) }
     }
 
