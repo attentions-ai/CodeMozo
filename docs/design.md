@@ -49,6 +49,18 @@ the method and path of a web call that stayed unclear, and the name of the setti
   prefixes. That is not enough, because another company can use the same path. Something must also
   show whose address it is: the path starts with the service's name, the setting or client is named
   after it, a gateway's list says so, or the user said so. Only FastAPI routes are read for now.
+- **Web pages.** JavaScript and TypeScript call with `fetch`, axios, a client that `axios.create`
+  makes with its `baseURL`, and Angular's `HttpClient`. A path alone, as `fetch("/api/ships/1")`,
+  goes to the address that the page was loaded from, which the code does not say. It becomes the
+  question `page_address`, and its calls stay unresolved until it is answered.
+- **Fields of an answer.** A route answers with its `response_model`, or else with what its function
+  gives back, as the model that a service makes. The page reads the answer as the type that its
+  function gives back, as `Promise<Ship>` or `res.data as Ship`, or that the call names, as
+  `http.get<Ship>(url)`. The fields of the two types are paired by name, as `shipId` and `ship_id`, and
+  so are the types they hold. Each pair is a `field` link from the page's field to the answer's, so a
+  field that a route stops sending reaches the code that reads it. A call that only may go to the
+  route gives pairs that are only maybe, kept apart as unresolved. A page that keeps the answer
+  without a type, as in React state, gets no pairs; the route still lists the page as a web use.
 - **Helpers.** A web call belongs to the line that gives the path and the address, however many
   helpers it passes through.
 - **Gateways.** A route that forwards anything to another service is never the final target. The call
@@ -100,7 +112,22 @@ that SQL, in every repository.
 - **Names.** Case does not matter, as in most databases. A schema, as in `harbor.berths`, must be the
   same when both sides give one.
 - **Relations.** A foreign key, `REFERENCES docks(id)`, is a `relation`, like a relationship between
-  two model classes.
+  two model classes. It points to the column too.
+- **Columns.** A column is a symbol in its table. `CREATE TABLE` and a migration's `add_column` or
+  `ADD COLUMN` define columns, and so does each field of a model, by the name it has in the
+  database: SQLAlchemy's `Column("berth", ...)`, Django's `db_column` and `_id` of a foreign key,
+  JPA's `@Column(name = ...)` or else the field's name in snake case, TypeORM's column options, and
+  Entity Framework's `[Column("...")]`. A field that is no column, as a relationship or a property
+  marked `NotMapped` or `Transient`, makes none. The columns of a parent class are the model's too.
+- **Which column.** SQL that names a column with its table or alias, as `b.depth`, uses that table's
+  column. A column without its table is in the innermost query that has a table with it, as SQL
+  resolves it. A table whose columns are not known, as one that `CREATE TABLE ... AS SELECT` makes
+  or a view, may have it, so the search stops there. A column in more than one of the tables, unless
+  `USING` names it, stays unresolved with each one it may be. The name that a query gives to a
+  result, as `count(*) AS n`, and the columns of a `WITH` query are not columns of a table.
+- **Asking for a column.** `breaks berths.depth` finds the column in every definition of the table,
+  the field of its model and the column of SQL in a schema alike, and lists them when there are
+  several.
 
 ## Questions
 
@@ -156,8 +183,10 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Columns of tables, stored procedures, message queues and jobs, merge request checks, reading only
-what changed, and a connection for AI assistants.
+Stored procedures, message queues and jobs, web calls through generated clients, the answer of a web
+call kept in a page's state, merge request checks, and reading only what changed.
 
-Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops, and
-`modelBuilder.Entity<Berth>().ToTable("berths")` in C#.
+Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,
+`modelBuilder.Entity<Berth>().ToTable("berths")` in C#, a constraint written before the columns of
+`CREATE TABLE`, after which the grammar loses the columns, and a column's name outside SQL, as the key
+of a dict.
