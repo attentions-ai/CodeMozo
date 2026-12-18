@@ -158,6 +158,17 @@ pub struct Names<'a> {
     projects: HashMap<FileId, usize>,
     /// C#: the projects that each project refers to, also through others
     reaches: HashMap<(RepoId, usize), HashSet<usize>>,
+    /// Rust: the file of each `mod x;`, by the file that declares it and the name
+    rust_children: HashMap<(FileId, String), FileId>,
+    /// Rust: the file that declares each module with `mod x;`
+    rust_parent: HashMap<FileId, FileId>,
+    /// Rust: the root file of each library crate, by the name that code uses for it
+    crates: HashMap<String, Vec<FileId>>,
+    /// Rust: how deep the search for a path goes, which a module that passes on its own names
+    /// with `use` could make endless
+    rust_depth: std::cell::Cell<usize>,
+    /// Rust: the paths being worked out, so that a path that goes round stops at once
+    rust_busy: RefCell<HashSet<(FileId, String)>>,
 }
 
 pub fn address<T>(item: &T) -> usize {
@@ -187,13 +198,18 @@ impl<'a> Names<'a> {
             parts: HashMap::new(),
             projects: HashMap::new(),
             reaches: HashMap::new(),
+            rust_children: HashMap::new(),
+            rust_parent: HashMap::new(),
+            crates: HashMap::new(),
+            rust_depth: std::cell::Cell::new(0),
+            rust_busy: RefCell::new(HashSet::new()),
         };
         for file in world.files.iter().filter(|f| f.lang == Lang::TypeScript) {
             names.scripts[file.repo].insert(&file.path);
         }
         for repo in 0..world.repos.len() {
             let mut tree = Tree { files: HashMap::new(), dirs: HashSet::new(), starts: HashMap::new() };
-            for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.repo == repo) {
+            for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.repo == repo && f.within.is_empty()) {
                 tree.files.insert(file.path.clone(), id);
                 if file.lang != Lang::Python {
                     continue;
@@ -216,7 +232,8 @@ impl<'a> Names<'a> {
             let symbol = names.symbols.len();
             names.symbols.push(Symbol {
                 file: id,
-                qual: String::new(),
+                // Rust: what a module written inside a file holds is named after it, as `rigging.Line`.
+                qual: file.within.replace("::", "."),
                 kind: Kind::Module,
                 line: 1,
                 end: file.module.lines.max(1),
@@ -228,7 +245,267 @@ impl<'a> Names<'a> {
             names.define(&file.module.body, id, symbol);
         }
         names.namespaces();
+        names.rust_modules();
         names
+    }
+
+    /// Rust: the file of each module that a file declares with `mod x;`, the crates, and the
+    /// parts of each type, which are its `impl` blocks in files that do not declare it
+    fn rust_modules(&mut self) {
+        let world = self.world;
+        let inline: HashMap<(RepoId, &str, &str), FileId> = world
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.lang == Lang::Rust && !f.within.is_empty())
+            .map(|(id, f)| ((f.repo, f.path.as_str(), f.within.as_str()), id))
+            .collect();
+        for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::Rust) {
+            for stmt in &file.module.body {
+                let Stmt::Import { dotted, known_as: Some(name), line } = stmt else { continue };
+                if *line == 0 && !dotted.starts_with(crate::rust::INLINE) {
+                    continue;
+                }
+                let child = match (dotted.strip_prefix("self."), dotted.strip_prefix(crate::rust::PATH)) {
+                    (Some(_), _) => self.child_by_custom(id, name),
+                    (None, Some(path)) => self.file_at(file.repo, &clean(&join(file.dir(), path))),
+                    _ if dotted.starts_with(crate::rust::INLINE) => {
+                        let within = match file.within.is_empty() {
+                            true => name.clone(),
+                            false => format!("{}::{name}", file.within),
+                        };
+                        inline.get(&(file.repo, file.path.as_str(), within.as_str())).copied()
+                    }
+                    _ => None,
+                };
+                if let Some(child) = child {
+                    self.rust_children.insert((id, name.clone()), child);
+                    self.rust_parent.entry(child).or_insert(id);
+                }
+            }
+        }
+        for (repo, r) in world.repos.iter().enumerate() {
+            for (name, root) in &r.rust_crates {
+                if let Some(f) = self.file_at(repo, root) {
+                    self.crates.entry(name.clone()).or_default().push(f);
+                }
+            }
+        }
+        let is_part = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "methods"));
+        let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::new();
+        for (id, s) in self.symbols.iter().enumerate() {
+            if s.kind != Kind::Class || world.files[s.file].lang != Lang::Rust || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
+                continue;
+            }
+            // `impl Knot for crate::Hull` is for the type at that path.
+            let at = s.defs.iter().find_map(|d| match d {
+                Def::Class(c) => c.decorators.iter().find_map(|e| match &e.kind {
+                    ExprKind::Name(n) => n.strip_prefix(crate::rust::FOR),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            let found = match at {
+                Some(path) => match self.rust_module(s.file, path) {
+                    Where::Found(found) => found,
+                    Where::Missing(_) => Vec::new(),
+                },
+                None => self.lookup(s.file, s.name()),
+            };
+            for f in found {
+                if let Target::Symbol(class) = f.target
+                    && class != id
+                    && self.symbols[class].kind == Kind::Class
+                {
+                    groups.entry(class).or_default().push(id);
+                }
+            }
+        }
+        for (class, parts) in groups {
+            let all: Vec<SymId> = std::iter::once(class).chain(parts).collect();
+            for &part in &all {
+                let entry = self.parts.entry(part).or_default();
+                for &p in all.iter().filter(|p| **p != part) {
+                    if !entry.contains(&p) {
+                        entry.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rust: the file of module `name` that a file declares, the way Cargo finds it: beside a
+    /// root file or `mod.rs`, and in the folder named after any other file
+    fn child_by_custom(&self, parent: FileId, name: &str) -> Option<FileId> {
+        let f = &self.world.files[parent];
+        let file_name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let stem = file_name.trim_end_matches(".rs");
+        let dir = f.dir();
+        let mut places = Vec::new();
+        // `mod a { mod b; }` in `x.rs` is in `x/a/b.rs`.
+        if !f.within.is_empty() {
+            let own = if matches!(stem, "lib" | "main" | "mod") { dir.to_string() } else { join(dir, stem) };
+            let own = join(&own, &f.within.replace("::", "/"));
+            places.push(join(&own, &format!("{name}.rs")));
+            places.push(join(&own, &format!("{name}/mod.rs")));
+            return places.into_iter().find_map(|p| self.file_at(f.repo, &p));
+        }
+        if !matches!(stem, "lib" | "main" | "mod") {
+            let own = join(dir, stem);
+            places.push(join(&own, &format!("{name}.rs")));
+            places.push(join(&own, &format!("{name}/mod.rs")));
+        }
+        places.push(join(dir, &format!("{name}.rs")));
+        places.push(join(dir, &format!("{name}/mod.rs")));
+        places.into_iter().find_map(|p| self.file_at(f.repo, &p))
+    }
+
+    /// Rust: the root file of the crate of a file, which no file declares as a module
+    fn rust_root(&self, file: FileId) -> FileId {
+        let mut at = file;
+        for _ in 0..64 {
+            match self.rust_parent.get(&at) {
+                Some(p) if *p != at => at = *p,
+                _ => break,
+            }
+        }
+        at
+    }
+
+    /// Rust: the module or type that the path `crate.a.b`, `super.x`, `self.x` or `name.x` means
+    fn rust_module(&self, file: FileId, dotted: &str) -> Where {
+        let one = |target| vec![Found { target, likely: false, steps: Vec::new() }];
+        let f = &self.world.files[file];
+        // `mod hull;` declares the module, also where `pub use hull::hull` names a function so.
+        let declared = dotted.strip_prefix("self.").filter(|n| !n.contains('.') && self.rust_children.contains_key(&(file, n.to_string())));
+        if let Some(name) = dotted.strip_prefix(crate::rust::INLINE).or(declared) {
+            return match self.rust_children.get(&(file, name.to_string())) {
+                Some(c) => Where::Found(one(Target::File(*c))),
+                None => Where::Missing("no module of that name in the file"),
+            };
+        }
+        if let Some(path) = dotted.strip_prefix(crate::rust::PATH) {
+            return match self.file_at(f.repo, &clean(&join(f.dir(), path))) {
+                Some(c) => Where::Found(one(Target::File(c))),
+                None => Where::Missing("no file at the path of the module"),
+            };
+        }
+        let depth = self.rust_depth.get();
+        let key = (file, dotted.to_string());
+        if depth > 24 || self.rust_busy.borrow().contains(&key) {
+            return Where::Missing("the path goes round");
+        }
+        self.rust_busy.borrow_mut().insert(key.clone());
+        self.rust_depth.set(depth + 1);
+        let found = self.rust_path(file, dotted);
+        self.rust_depth.set(depth);
+        self.rust_busy.borrow_mut().remove(&key);
+        found
+    }
+
+    fn rust_path(&self, file: FileId, dotted: &str) -> Where {
+        let one = |target| vec![Found { target, likely: false, steps: Vec::new() }];
+        let mut parts = dotted.split('.');
+        let first = parts.next().unwrap_or("");
+        let mut at: Vec<Found> = match first {
+            "crate" => one(Target::File(self.rust_root(file))),
+            "self" => one(Target::File(file)),
+            "super" => match self.rust_parent.get(&file) {
+                Some(p) => one(Target::File(*p)),
+                None => return Where::Missing("no module above this one"),
+            },
+            name => {
+                let own = self.rust_own(file, name);
+                if !own.is_empty() {
+                    own
+                } else if let Some(roots) = self.rust_crate(file, name) {
+                    roots
+                } else {
+                    return Where::Found(one(Target::Outside(dotted.to_string())));
+                }
+            }
+        };
+        for part in parts {
+            at = at.into_iter().flat_map(|f| self.rust_step(f, part)).collect();
+            if at.is_empty() {
+                return Where::Missing("no such module");
+            }
+        }
+        Where::Found(at)
+    }
+
+    /// Rust: what a crate's name means, its own repository first
+    fn rust_crate(&self, file: FileId, name: &str) -> Option<Vec<Found>> {
+        let roots = self.crates.get(name)?;
+        let repo = self.world.files[file].repo;
+        let same: Vec<FileId> = roots.iter().copied().filter(|r| self.world.files[*r].repo == repo).collect();
+        let (roots, likely) = match same.is_empty() {
+            true => (roots.clone(), roots.len() > 1),
+            false => (same, false),
+        };
+        Some(roots.into_iter().map(|r| Found { target: Target::File(r), likely, steps: Vec::new() }).collect())
+    }
+
+    /// Rust: a module, a type or a function that the file declares itself
+    fn rust_own(&self, file: FileId, name: &str) -> Vec<Found> {
+        let scope = &self.scopes[&self.modules[file]];
+        let mut out = Vec::new();
+        for bound in scope.names.get(name).into_iter().flatten() {
+            match bound.binding {
+                // A path starts with a module, a type or a crate, never a function.
+                Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Function | Kind::Method) => {}
+                Binding::Symbol(s) => out.push(Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }),
+                Binding::Import { dotted, .. }
+                    if dotted == "self" || dotted.starts_with("self.") || dotted.starts_with(crate::rust::PATH) || dotted.starts_with(crate::rust::INLINE) =>
+                {
+                    if let Where::Found(found) = self.rust_module(file, dotted) {
+                        out.extend(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if out.is_empty()
+            && let Some(child) = self.child_by_custom(file, name)
+        {
+            out.push(Found { target: Target::File(child), likely: false, steps: Vec::new() });
+        }
+        out
+    }
+
+    /// Rust: one more name of a path
+    fn rust_step(&self, from: Found, name: &str) -> Vec<Found> {
+        let Found { target, likely, steps } = from;
+        let wrap = |found: Vec<Found>| {
+            found
+                .into_iter()
+                .map(|f| Found { likely: f.likely || likely, steps: steps.iter().cloned().chain(f.steps).collect(), ..f })
+                .collect::<Vec<_>>()
+        };
+        match target {
+            Target::File(f) => {
+                if name == "super" {
+                    return self.rust_parent.get(&f).map(|p| wrap(vec![Found { target: Target::File(*p), likely: false, steps: Vec::new() }])).unwrap_or_default();
+                }
+                // A module and a function can have one name, as `memchr::memchr`: the path means
+                // both, and how it is used tells which.
+                let mut found: Vec<Found> = self.lookup_exported(f, name);
+                if let Some(child) = self.rust_children.get(&(f, name.to_string()))
+                    && !found.iter().any(|x| x.target == Target::File(*child))
+                {
+                    found.insert(0, Found { target: Target::File(*child), likely: false, steps: Vec::new() });
+                }
+                if !found.is_empty() {
+                    return wrap(found);
+                }
+                wrap(self.child_by_custom(f, name).map(|c| Found { target: Target::File(c), likely: false, steps: Vec::new() }).into_iter().collect())
+            }
+            Target::Symbol(class) if self.symbols[class].kind == Kind::Class => {
+                wrap(self.member(class, name).map(|m| Found { target: Target::Symbol(m), likely: false, steps: Vec::new() }).into_iter().collect())
+            }
+            Target::Outside(o) => vec![Found { target: Target::Outside(format!("{o}.{name}")), likely, steps }],
+            _ => Vec::new(),
+        }
     }
 
     /// C#: which files declare each namespace, the `global using` directives of each project, and
@@ -470,6 +747,14 @@ impl<'a> Names<'a> {
         space.is_empty() || self.scopes[&self.modules[file]].stars.iter().any(|(_, d, _)| d == space)
     }
 
+    /// Rust: whether a file has a trait in scope, so that its methods can be called: it imports
+    /// the trait, by name, as `_`, or with `*`, or declares it.
+    pub fn rust_sees(&self, file: FileId, tr: SymId) -> bool {
+        let name = self.symbols[tr].name();
+        let hidden = format!("{}{name}", crate::rust::UNNAMED);
+        [name, hidden.as_str()].iter().any(|n| self.lookup(file, n).iter().any(|f| f.target == Target::Symbol(tr)))
+    }
+
     /// C#: the other parts of a partial class
     pub fn parts_of(&self, class: SymId) -> &[SymId] {
         self.parts.get(&class).map_or(&[], Vec::as_slice)
@@ -488,7 +773,10 @@ impl<'a> Names<'a> {
                     let id = self.add(file, inside, &f.name, kind, f.line, f.end, f.line, Def::Function(f));
                     self.by_def.insert(address(f), id);
                     let extension = |d: &Expr| matches!(&d.kind, ExprKind::Name(n) if n == "extension");
-                    if matches!(self.world.files[file].lang, Lang::CSharp | Lang::Kotlin) && f.decorators.iter().any(extension) {
+                    // Rust: the methods of a trait, which a type that has the trait has too
+                    let of_trait = self.world.files[file].lang == Lang::Rust
+                        && self.symbols[inside].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "trait"))));
+                    if matches!(self.world.files[file].lang, Lang::CSharp | Lang::Kotlin) && f.decorators.iter().any(extension) || of_trait {
                         let known = self.extensions.entry(f.name.clone()).or_default();
                         if !known.contains(&id) {
                             known.push(id);
@@ -524,7 +812,10 @@ impl<'a> Names<'a> {
                         Some(name) => (name.as_str(), dotted.as_str()),
                         None => (first, first),
                     };
-                    self.replace(inside, name, start, *line, None);
+                    // Rust: a module and a function or type of one name are both there.
+                    if !(self.world.files[file].lang == Lang::Rust && crate::rust::declares_module(dotted)) {
+                        self.replace(inside, name, start, *line, None);
+                    }
                     self.bind(inside, name, Binding::Import { dotted, line: *line }, *line);
                 }
                 Stmt::From { dotted, up, names, all, line } => {
@@ -735,10 +1026,18 @@ impl<'a> Names<'a> {
     /// From `line` on, the name no longer means what it got since `start`. Another definition of
     /// the same kind, as with `@overload`, belongs to the same symbol.
     fn replace(&mut self, inside: SymId, name: &str, start: usize, line: Line, kind: Option<Kind>) {
+        // Rust: the order of items does not matter, and two items of one name are for different
+        // platforms or features, as `use unix as imp` beside `use windows as imp`. A module and a
+        // function of one name are both there too.
+        let rust = self.world.files[self.symbols[inside].file].lang == Lang::Rust;
         let symbols = &self.symbols;
         let Some(old) = self.scopes.get_mut(&inside).and_then(|s| s.names.get_mut(name)) else { return };
         for b in old.iter_mut().filter(|b| b.order >= start && b.until == LAST) {
-            if !matches!(b.binding, Binding::Symbol(s) if Some(symbols[s].kind) == kind) {
+            let keep = match &b.binding {
+                Binding::Import { dotted, .. } => rust && crate::rust::declares_module(dotted),
+                _ => false,
+            };
+            if !keep && !matches!(b.binding, Binding::Symbol(s) if Some(symbols[s].kind) == kind) {
                 b.until = line;
             }
         }
@@ -852,6 +1151,7 @@ impl<'a> Names<'a> {
             Lang::TypeScript => self.js_builtins.contains(name),
             Lang::Go => crate::golang::BUILTINS.contains(&name),
             Lang::Kotlin => crate::kotlin::BUILTINS.contains(&name),
+            Lang::Rust => crate::rust::BUILTINS.contains(&name),
             Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
@@ -968,6 +1268,7 @@ impl<'a> Names<'a> {
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
+            Lang::Rust => false,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
@@ -978,6 +1279,12 @@ impl<'a> Names<'a> {
                     break;
                 }
             }
+        }
+        // Rust: the name of a crate
+        if out.is_empty() && lang == Lang::Rust && !outside && !scope.names.contains_key(name)
+            && let Some(roots) = self.rust_crate(file, name)
+        {
+            out = roots;
         }
         if out.is_empty() && lang.has_spaces() && !outside {
             out = self.space_member(file, "", name);
@@ -1077,6 +1384,12 @@ impl<'a> Names<'a> {
 
     /// The file or folder `name` inside a package
     pub fn submodule(&self, package: &Target, name: &str) -> Vec<Found> {
+        if let Target::File(f) = package
+            && self.world.files[*f].lang == Lang::Rust
+        {
+            let child = self.rust_children.get(&(*f, name.to_string())).copied().or_else(|| self.child_by_custom(*f, name));
+            return child.map(|c| Found { target: Target::File(c), likely: false, steps: Vec::new() }).into_iter().collect();
+        }
         let (repo, dir) = match package {
             Target::File(f) if self.world.files[*f].is_package() => {
                 (self.world.files[*f].repo, self.world.files[*f].dir().to_string())
@@ -1106,6 +1419,9 @@ impl<'a> Names<'a> {
         let from = &self.world.files[file];
         if from.lang == Lang::TypeScript {
             return self.script_module(file, dotted);
+        }
+        if from.lang == Lang::Rust {
+            return self.rust_module(file, dotted);
         }
         if from.lang.has_spaces() {
             return self.space_module(file, dotted);

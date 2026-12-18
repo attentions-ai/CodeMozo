@@ -39,6 +39,7 @@ pub enum Lang {
     /// PowerBuilder's PowerScript, in `.sr?` files and in `.pbl` libraries
     PowerBuilder,
     Kotlin,
+    Rust,
 }
 
 impl Lang {
@@ -56,6 +57,7 @@ impl Lang {
             "cls" | "trigger" => Some(Lang::Apex),
             "go" => Some(Lang::Go),
             "kt" => Some(Lang::Kotlin),
+            "rs" => Some(Lang::Rust),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => None,
         }
@@ -111,6 +113,8 @@ pub struct Repo {
     pub build_projects: Vec<Project>,
     /// PowerBuilder: the libraries of each target, in the order that PowerBuilder looks in them
     pub pb_targets: Vec<Vec<String>>,
+    /// Rust: the name and the root file of each library crate, from `Cargo.toml`
+    pub rust_crates: Vec<(String, String)>,
 }
 
 /// A .NET or Java project: the folder of its build file, and the folders of the projects it refers to
@@ -160,6 +164,9 @@ pub struct File {
     pub module: Module,
     pub is_test: bool,
     pub lang: Lang,
+    /// Rust: the path of a module written inside the file, as `x::y`, which is read as a file of
+    /// its own with the same path. Empty for the file itself.
+    pub within: String,
 }
 
 impl File {
@@ -249,6 +256,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
                     Lang::Python | Lang::Java | Lang::Php | Lang::Kotlin => false,
+                    // What Cargo builds
+                    Lang::Rust => path.split('/').rev().skip(1).any(|d| d == "target"),
                     // A `.cls` file of LaTeX
                     Lang::Apex => !is_apex(p),
                     // Folders that the Go tool leaves out
@@ -257,10 +266,15 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 };
                 (!built).then_some((p, path, lang))
             })
-            .map(|(p, path, lang)| -> Result<File> {
+            .map(|(p, path, lang)| -> Result<Vec<File>> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
+                if lang == Lang::Rust {
+                    let modules = crate::rust::read_all(source)?;
+                    let file = |(within, module)| File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within };
+                    return Ok(modules.into_iter().map(file).collect());
+                }
                 let module = match lang {
                     Lang::Apex => java::read_apex(source, &spellings)?,
                     Lang::Python => python::read(source)?,
@@ -269,19 +283,23 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
                     Lang::Kotlin => crate::kotlin::read(source)?,
+                    Lang::Rust => unreachable!("read above"),
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                     Lang::PowerBuilder => unreachable!("read below"),
                 };
-                Ok(File { repo, is_test: is_test(&path), path, module, lang })
+                Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         let files: Vec<File> = files
             .into_iter()
             .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
                 let kind = path.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
                 let module = powerbuilder::read(&source, &kind, &pb_spellings)?;
-                Ok(File { repo, is_test: is_test(&path), path, module, lang: Lang::PowerBuilder })
+                Ok(File { repo, is_test: is_test(&path), path, module, lang: Lang::PowerBuilder, within: String::new() })
             }).collect::<Result<Vec<_>>>()?)
             .collect();
         for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml")) {
@@ -318,6 +336,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             build_needs,
             build_projects,
             pb_targets,
+            rust_crates: cargo_crates(&root, &paths),
         });
         world.files.extend(files);
     }
@@ -621,6 +640,45 @@ fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSe
     let offers = found.iter().map(|(_, m, _)| m.clone()).collect();
     let needs = found.into_iter().flat_map(|(.., n)| n).collect();
     (mods, offers, needs, projects)
+}
+
+/// Rust: the library crate of each `Cargo.toml`, by the name that code uses for it, and its root
+/// file: `[lib] path`, or `src/lib.rs`
+fn cargo_crates(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let inside: BTreeSet<String> = paths.iter().map(|p| relative(root, p)).collect();
+    let mut out = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let at = relative(root, path);
+        let dir = at.rsplit_once('/').map_or("", |(d, _)| d);
+        let (mut section, mut package, mut lib_name, mut lib_path) = (String::new(), None, None, None);
+        for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()) {
+            if line.starts_with('[') {
+                section = line.trim_matches(['[', ']']).trim().to_string();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim().trim_matches('"').to_string();
+            match (section.as_str(), key.trim()) {
+                ("package", "name") => package = Some(value),
+                ("lib", "name") => lib_name = Some(value),
+                ("lib", "path") => lib_path = Some(value),
+                _ => {}
+            }
+        }
+        let Some(package) = package else { continue };
+        let name = lib_name.unwrap_or(package).replace('-', "_");
+        let file = join_path(dir, lib_path.as_deref().unwrap_or("src/lib.rs"));
+        if inside.contains(&file) {
+            out.push((name, file));
+        }
+    }
+    out
+}
+
+fn join_path(dir: &str, path: &str) -> String {
+    let path = path.trim_start_matches("./");
+    if dir.is_empty() { path.to_string() } else { format!("{dir}/{path}") }
 }
 
 /// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`

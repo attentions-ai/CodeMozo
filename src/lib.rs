@@ -7,6 +7,7 @@ pub mod facts;
 pub mod golang;
 pub mod java;
 pub mod kotlin;
+pub mod rust;
 pub mod link;
 pub mod lists;
 pub mod map;
