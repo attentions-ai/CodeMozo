@@ -55,6 +55,18 @@ pub enum ExprKind {
     Other(Vec<Expr>),
 }
 
+/// A part of an annotation, as Java's `@Table(name = "x")`: with its name, a pair of a dict, so
+/// that the name is kept and the value is still a use
+pub fn named_part(arg: Arg) -> Expr {
+    match arg.name {
+        Some(name) => {
+            let line = arg.value.line;
+            Expr { line, kind: ExprKind::Dict(vec![(Some(Expr { line, kind: ExprKind::Text(name) }), arg.value)]) }
+        }
+        None => arg.value,
+    }
+}
+
 impl Stmt {
     /// The expressions directly in this statement, and the bodies of statements inside it, the
     /// bodies of functions and classes too

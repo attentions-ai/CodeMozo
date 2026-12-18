@@ -253,7 +253,7 @@ impl<'s> Reader<'s> {
                 "constructor_invocation" => {
                     for p in children(c) {
                         match p.kind() {
-                            "value_arguments" => parts.extend(self.args(p).into_iter().map(|a| a.value)),
+                            "value_arguments" => parts.extend(self.args(p).into_iter().map(named_part)),
                             _ => parts.push(self.hint(p)),
                         }
                     }
