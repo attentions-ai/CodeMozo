@@ -1,6 +1,7 @@
 ; Swift: classes, structs, enums, actors, extensions and protocols, and the functions in them
 (class_declaration name: (type_identifier) @name) @def.class
-(class_declaration name: (user_type (type_identifier) @name)) @def.class
+; `extension T` adds to a type that may be defined elsewhere.
+(class_declaration name: (user_type (type_identifier) @name)) @def.class @extends
 (protocol_declaration name: (type_identifier) @name) @def.class
 (function_declaration name: (simple_identifier) @name) @def.function
 (protocol_function_declaration name: (simple_identifier) @name) @def.function

@@ -363,6 +363,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     let line = |n: Node| n.start_position().row as Line + 1;
     let mut defs: Vec<Def> = Vec::new();
     let mut arity: Vec<(Line, u8)> = Vec::new();
+    let mut extensions: Vec<Line> = Vec::new();
     // How many things a list holds, as the parameters of `f(A, B)`
     let count = |n: Node| {
         let mut c = n.walk();
@@ -383,6 +384,9 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
             heads.insert(name.start_byte());
             // A function that is told apart by how many arguments it takes is named so, as `f/2`.
             let mut written = clean(&text(name));
+            if get("extends").is_some() {
+                extensions.push(line(name));
+            }
             if let Some(params) = get("params") {
                 arity.push((line(name), count(params)));
                 written = format!("{written}/{}", count(params));
@@ -452,7 +456,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     defs.retain(|d| !d.name.is_empty());
     let body = nest(&defs);
     uses.retain(|u| !u.name.is_empty());
-    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, ..Module::default() })
+    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, extensions, ..Module::default() })
 }
 
 /// Quotes and spaces around a name or an import
@@ -596,9 +600,16 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     let mut tops: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
     for &file in &shallow {
         let Some((lang, _)) = spec_of(file) else { continue };
+        let extensions = &world.files[file].module.extensions;
         for &id in syms_of(file) {
             let s = &n.symbols[id];
             let name = key_in(file, own_name(id));
+            // An extension gives members to a type by its name, but is not the type that a plain
+            // name means.
+            if s.kind == Kind::Class && extensions.contains(&s.line) {
+                classes.entry((lang, name)).or_default().push(id);
+                continue;
+            }
             members.entry((s.parent.unwrap_or(n.modules[file]), name.clone())).or_default().push(id);
             if s.kind == Kind::Class {
                 classes.entry((lang, name.clone())).or_default().push(id);

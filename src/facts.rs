@@ -262,6 +262,9 @@ pub struct Module {
     /// The shallow tier: how many parameters each definition takes, by the line of its name, where
     /// the language tells functions apart by it, as Erlang's `f/1` and `f/2`
     pub arity: Vec<(Line, u8)>,
+    /// The shallow tier: the lines of definitions that add to a type defined elsewhere, as a Swift
+    /// `extension Data`: its members are the type's, but its name does not make the type
+    pub extensions: Vec<Line>,
 }
 
 /// The shallow tier: a name that a file uses or binds
