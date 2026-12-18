@@ -94,10 +94,15 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         for (id, name) in map.repos.iter().enumerate() {
             add.execute(params![id as i64, name])?;
         }
+        // The files are numbered from 0 with no gap. A Rust module written inside a file is no
+        // file, and the map gives its symbols and links to the file.
+        let mut file_number = vec![0i64; map.files.len()];
         let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?)")?;
-        for (id, f) in map.files.iter().enumerate() {
-            add.execute(params![id as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
+        for (next, (id, f)) in map.files.iter().enumerate().filter(|(_, f)| !f.part).enumerate() {
+            file_number[id] = next as i64;
+            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
         }
+        let file_number = |f: usize| file_number[f];
         // The symbols are numbered from 0 with no gap. A Go part of a type has the number of the type.
         let mut number = vec![0i64; map.symbols.len()];
         for (next, (id, _)) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none()).enumerate() {
@@ -112,7 +117,7 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         let mut add = tx.prepare("INSERT INTO symbol VALUES (?, ?, ?, ?, ?, ?, ?)")?;
         for (id, s) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none()) {
             let parent = s.parent.map(number);
-            add.execute(params![number(id), s.file as i64, s.qual, s.kind.as_str(), s.line, s.end, parent])?;
+            add.execute(params![number(id), file_number(s.file), s.qual, s.kind.as_str(), s.line, s.end, parent])?;
         }
         let mut add = tx.prepare("INSERT INTO link VALUES (?, ?, ?, ?, ?, ?)")?;
         let mut step = tx.prepare("INSERT INTO proof VALUES (?, ?, ?, ?, ?)")?;
@@ -120,7 +125,7 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
             let sureness = if l.likely { "likely" } else { "certain" };
             add.execute(params![id as i64, number(l.from), number(l.to), l.kind.as_str(), l.line, sureness])?;
             for (i, s) in l.proof.iter().enumerate() {
-                step.execute(params![id as i64, i as i64, s.file as i64, s.line, s.what])?;
+                step.execute(params![id as i64, i as i64, file_number(s.file), s.line, s.what])?;
             }
         }
         let mut add = tx.prepare("INSERT INTO unresolved VALUES (?, ?, ?, ?, ?)")?;

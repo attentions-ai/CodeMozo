@@ -218,15 +218,40 @@ impl<'a> Linker<'a> {
         let web = crate::web::follow(n, &self.traffic, answers);
         // Go: a part of a type that only holds methods stands for the type.
         let is_part = |s: SymId| n.symbols[s].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"))));
-        let part_of: HashMap<SymId, SymId> = (0..n.symbols.len())
+        let mut part_of: HashMap<SymId, SymId> = (0..n.symbols.len())
             .filter(|s| n.symbols[*s].kind == Kind::Class && is_part(*s))
             .filter_map(|s| n.parts_of(s).iter().copied().find(|p| !is_part(*p)).map(|real| (s, real)))
             .collect();
+        // Rust: a module written inside a file is in the map as a part of that file.
+        let mut whole: HashMap<(usize, &str), FileId> = HashMap::new();
+        for (id, f) in n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()) {
+            whole.insert((f.repo, f.path.as_str()), id);
+        }
+        let file_of: Vec<FileId> = n
+            .world
+            .files
+            .iter()
+            .enumerate()
+            .map(|(id, f)| if f.within.is_empty() { id } else { whole.get(&(f.repo, f.path.as_str())).copied().unwrap_or(id) })
+            .collect();
+        for (id, &to) in file_of.iter().enumerate().filter(|(id, to)| *id != **to) {
+            part_of.insert(n.modules[id], n.modules[to]);
+        }
+        let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
+        // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
+        // crate::Hull`, gives its own links to its file, which has their lines.
+        let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
+            true => real(s),
+            false => real(n.modules[n.symbols[s].file]),
+        };
         for l in &mut links {
-            (l.from, l.to) = (real(l.from), real(l.to));
+            (l.from, l.to) = (from_of(l.from), real(l.to));
+            l.proof.iter_mut().for_each(|step| step.file = out_file(step.file));
         }
+        // `use super::*` in a module written inside a file is the file's use of itself.
+        links.retain(|l| l.from != l.to);
         links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
         links.dedup_by_key(|l| (l.from, l.line, l.kind, l.to));
         let mut unresolved: Vec<Unresolved> = self
@@ -235,7 +260,7 @@ impl<'a> Linker<'a> {
             .filter(|u| u.why.starts_with("import") || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
             .collect();
-        unresolved.iter_mut().for_each(|u| u.from = real(u.from));
+        unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         Map {
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
@@ -243,7 +268,7 @@ impl<'a> Linker<'a> {
                 .world
                 .files
                 .iter()
-                .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors })
+                .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty() })
                 .chain(web.files)
                 .collect(),
             symbols: n
@@ -251,7 +276,7 @@ impl<'a> Linker<'a> {
                 .iter()
                 .enumerate()
                 .map(|(id, s)| MapSymbol {
-                    file: s.file,
+                    file: out_file(s.file),
                     qual: s.qual.clone(),
                     kind: s.kind,
                     line: s.line,

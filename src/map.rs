@@ -81,6 +81,8 @@ pub struct MapFile {
     pub path: String,
     pub is_test: bool,
     pub has_errors: bool,
+    /// Rust: a module written inside a file, which the map keeps as part of that file
+    pub part: bool,
 }
 
 pub struct MapSymbol {
