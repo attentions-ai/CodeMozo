@@ -161,6 +161,25 @@ Each cell is CodeZen / Graphify / CBM. Graphify was run with its optional gramma
 - **Only SQL files.** Graphify and CBM linked tables only from `.sql` files here, not from SQL in the code or from
   model classes.
 
+### Columns
+
+Links from SQL to the column it names, in a table that `CREATE TABLE`, a migration or a model defines.
+
+- **The judge** reads the `.sql` files of the sample databases with sqlglot, takes the columns of each table from
+  `CREATE TABLE`, and asks sqlglot's scopes which table each column of a query is in. It names 728 uses of a
+  column of a known table.
+- **Found.** CodeZen links 644 of them (88.5%) to the right column at their line. All 84 it misses are in one
+  file, the yugabytedb schema of sakila, which writes the key of each table before its columns. The grammar of
+  SQL that CodeZen uses loses the columns after it.
+- **Wrong.** The judge could decide 677 of CodeZen's 1,343 column links there. None was wrong. The rest are in
+  statements it cannot read, such as stored procedures.
+- **Checked by hand.** Of 80 column links picked at random in CKAN and in the models code, 3 were wrong: a
+  subquery that read a temporary table made by `CREATE TABLE ... AS`, and two queries linked to every model of
+  one table when the file imports only one. Both rules are now fixed, and the invented tests hold both cases.
+- **Graphify and CBM** do not link columns.
+- **Web pages.** No public repository we found calls a FastAPI service from TypeScript without a generated
+  client, so web calls from pages and the fields of answers are measured only on the invented tests.
+
 ## Where the others are ahead
 
 - **More languages.** Graphify reads about 40 and CBM lists about 165. CodeZen reads 31.
