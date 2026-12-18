@@ -11,12 +11,12 @@ router = APIRouter(prefix=f"/{BERTH_ROUTE}", dependencies=[Depends(deps.get_user
 Service = Annotated[BerthService, Depends(deps.get_service)]  # => ref app/service/berth_service.py::BerthService; ref app/deps.py::get_service
 
 
-@router.get("/free")  # => ref ::router
+@router.get("/free")  # => ref ::router; contract openapi.yaml::GET /berth/free
 async def list_free_berths(service: Service):  # => ref ::Service
     return await service.free()  # => call app/service/berth_service.py::BerthService.free
 
 
-@router.get("/{berth_id}")  # => ref ::router
+@router.get("/{berth_id}")  # => ref ::router; contract openapi.yaml::GET /berth/{berthId}
 async def read_berth(berth_id: str, service: BerthService = Depends(deps.get_service)):  # => ref app/service/berth_service.py::BerthService; ref app/deps.py::get_service
     return await service.get(berth_id)  # => call app/service/berth_service.py::BerthService.get
 

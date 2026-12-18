@@ -355,7 +355,11 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
                 // The line of the route when it is in the function's file, as a decorator is
                 let set = route.why.last().filter(|s| s.file == handler.file);
                 let line = set.map_or(handler.line, |s| s.line);
-                let proof = route.why.iter().cloned().chain([describes]).collect();
+                // The proof starts at the route, then says how its prefixes are added.
+                let first = Step { file: handler.file, line, what: set.map_or("the function of the route", |s| s.what) };
+                let own = (first.file, first.line);
+                let rest = route.why.iter().filter(|s| (s.file, s.line) != own).cloned();
+                let proof = std::iter::once(first).chain(rest).chain([describes]).collect();
                 links.push(Link { from: route.handler, to: at.symbol, kind: LinkKind::Contract, line, likely: false, proof });
             }
             // Several services of the repository serve it: which one the contract is about is unclear.
