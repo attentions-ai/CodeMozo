@@ -74,7 +74,7 @@ fn model_tables(n: &Names, links: &[Link]) -> HashMap<SymId, Vec<String>> {
             let Def::Class(c) = def else { continue };
             let names = match n.world.files[file].lang {
                 Lang::Python => python_model(n, file, c),
-                Lang::Java | Lang::Kotlin => jpa_entity(c),
+                lang if lang.spec().jvm => jpa_entity(c),
                 Lang::TypeScript => typeorm_entity(c),
                 Lang::CSharp => {
                     for (set, entity) in db_sets(c) {
@@ -697,8 +697,8 @@ fn column_names(lang: Lang, field: &str, hint: Option<&Expr>, value: Option<&Exp
     let given = |names: &[&str]| note(names).and_then(|(_, parts, args)| named(parts, args, "name")).map(str::to_string);
     match lang {
         Lang::Python => python_column(field, hint, value),
-        // JPA, where Spring names a column `berth_id` after the field `berthId`
-        Lang::Java | Lang::Kotlin => {
+        // JPA, on the JVM, where Spring names a column `berth_id` after the field `berthId`
+        lang if lang.spec().jvm => {
             if note(&["Transient", "OneToMany", "ManyToMany"]).is_some() {
                 return Vec::new();
             }
