@@ -20,10 +20,10 @@
 CodeZen reads many repositories together and makes one map of them.
 
 - **Across repositories.** It follows shared packages, and web calls from one service to another, also
-  through client classes and a gateway.
+  through client classes and a gateway, and from web pages to the services they call.
 - **31 languages.** From Python, TypeScript, Java and C# to Go, Rust, C++ and PowerBuilder.
 - **Databases.** SQL in files and in the code, and the models of Django, SQLAlchemy, Entity Framework,
-  JPA and TypeORM, linked to the tables they use, in every repository.
+  JPA and TypeORM, linked to the tables and columns they use, in every repository.
 - **Measured.** On public repositories it found more of the real calls than Graphify and
   codebase-memory-mcp in each of the 14 languages it fully supports, and far fewer wrong links between
   repositories. [See how it compares](#how-it-compares).
@@ -172,8 +172,12 @@ CodeZen reads 31 languages, at two depths.
 | **Full** | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between repositories through shared packages |
 | **Lighter** | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. A call on a value whose type is unknown is reported as unknown. Groovy and Scala also see the classes of Java and Kotlin. |
 
-Web services and the calls between them are followed in Python: FastAPI routes, calls made with
-`httpx`, `requests` or `aiohttp`, and gateways that list their services in YAML.
+Web services and the calls between them are followed to FastAPI routes: from Python with `httpx`,
+`requests` or `aiohttp`, through gateways that list their services in YAML, and from web pages in
+JavaScript and TypeScript with `fetch`, axios and Angular's `HttpClient`. The fields of what a route
+answers are linked to the fields of the type that the page reads the answer as, so removing a field
+from an answer reaches the page that reads it. A path alone, as `fetch("/api/ships/1")`, goes to the
+address of the page, which CodeZen asks about.
 
 Tables in databases are followed too:
 
@@ -186,9 +190,13 @@ Tables in databases are followed too:
 - **Which database.** A name is not enough, so SQL is linked to a table that its own repository defines,
   or one from a repository whose models it uses. Otherwise CodeZen asks which database the
   repository uses, and keeps the use unresolved until it knows.
+- **Columns.** The columns of `CREATE TABLE`, of migrations, and the fields of models, with the names
+  they have in the database. SQL that names a column is linked to it, in the table of its own query or
+  of one around it. When the column is in more than one of the tables, CodeZen says so and does not
+  choose. `breaks berths.depth` asks for a column by its table.
 
-Not yet: columns of tables, stored procedures, message queues and jobs, and web calls in the other
-languages.
+Not yet: a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs,
+web calls made through a generated client, and web calls from the other languages.
 
 [The design](docs/design.md) explains the rules.
 
@@ -229,7 +237,8 @@ In Swift codebase-memory-mcp found more, but about a quarter of its Swift links 
 For tables, a checker written for the test named the uses of tables in CKAN and its extensions, in two
 sample databases written in SQL, and in code with models in TypeScript, Python, C# and Java. CodeZen
 found 99.1% to 100% of them at their line. Graphify and codebase-memory-mcp linked tables only from SQL
-files: by file and table they found at most 17.2% and 88.2%.
+files: by file and table they found at most 17.2% and 88.2%. Neither links columns. For columns,
+sqlglot named the uses in the two sample databases: CodeZen found 88.5% of them and none was wrong.
 
 Both other tools are ahead in other ways: they read more languages, are made for AI assistants to ask,
 update their map after a change, and run on Windows. [The accuracy page](docs/accuracy.md) has every
@@ -238,8 +247,8 @@ number, the judges, the repositories and how they were counted.
 ## Accuracy on its own tests
 
 `cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line has
-its right answer. A missing link and an extra link both fail. It finds all 1,282 links in 33 small
-repositories, 374 of them between repositories, and no wrong one.
+its right answer. A missing link and an extra link both fail. It finds all 1,416 links in 35 small
+repositories, 428 of them between repositories, and no wrong one.
 
 Those repositories were written together with CodeZen, so your code can still hold something it gets
 wrong. For Python you can check that yourself:
