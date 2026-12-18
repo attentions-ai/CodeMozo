@@ -1227,11 +1227,17 @@ impl<'a> Linker<'a> {
                 if is_settings {
                     self.only_default(&mut val, targets, symbol.file);
                 }
+                let mut set = false;
                 for target in targets {
                     if let ExprKind::Name(name) = &target.kind {
                         let step = self.step(&env, target.line, "set here");
                         merge(attrs.entry(name.clone()).or_default(), because(val.clone(), step, false));
+                        set = true;
                     }
+                }
+                // The fields set so far are seen by the values of the next ones.
+                if set {
+                    self.attrs.insert(class, Rc::new(attrs.clone()));
                 }
             }
             self.attrs.insert(class, Rc::new(attrs.clone()));
@@ -1286,8 +1292,11 @@ impl<'a> Linker<'a> {
             defs.retain(|f| takes(f, count));
         }
         let first_is_property = defs.first().is_some_and(|f| is_property(f));
+        // Overloads of typed code: one that writes what it gives back says the most.
+        let typed = n.world.files[symbol.file].lang.has_spaces();
         let f = match first_is_property {
             true => defs.first().copied(),
+            false if typed => defs.iter().rev().find(|f| f.returns.is_some()).or(defs.last()).copied(),
             false => defs.last().copied(),
         };
         let mut val = Vec::new();
@@ -1334,6 +1343,12 @@ impl<'a> Linker<'a> {
         let n = self.n;
         let s = &n.symbols[symbol];
         let mut env = self.env(s.file, symbol);
+        // A field's value is worked out in its class, where the other fields are seen.
+        if let Some(class) = s.parent.filter(|p| n.symbols[*p].kind == Kind::Class) {
+            env.class = Some(class);
+            env.object = Some(class);
+            env.class_body = Some(class);
+        }
         let mut val = Vec::new();
         for def in &s.defs {
             let Def::Value { hint, value } = def else { continue };
