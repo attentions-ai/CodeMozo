@@ -1,7 +1,8 @@
 //! Answers an AI assistant over the Model Context Protocol, on standard input and output.
 //!
 //! Each line is one JSON-RPC message. Most tools only read the map. `index`, `answer` and `view`
-//! write the same files as the commands of the same name. No tool runs or changes the code it reads.
+//! write the same files as the commands of the same name, and replace only such a file that CodeZen
+//! made. No tool runs or changes the code it reads.
 
 use crate::ask::{Answer, Answers};
 use crate::breaks::{Graph, Show, Target};
@@ -187,6 +188,7 @@ impl Server {
         let only = text(args, "only")?.unwrap_or("");
         // A new map goes into the working folder. It never replaces a map further up by surprise.
         let map = self.named_map(args)?.unwrap_or_else(|| self.here.join(store::FILE));
+        may_write(&map, ".db", store::is_map)?;
         let answers = Answers::load(&self.answers(args, &map)?)?;
         let made = link::link(&world::load(&folders, only)?, &answers)?;
         store::save(&made, &map)?;
@@ -304,6 +306,7 @@ impl Server {
             bail!("the map has no question {name} in {repository}. The `questions` tool lists them");
         }
         let file = self.answers(args, &map)?;
+        may_write(&file, "answers.toml", |f| Answers::load(f).is_ok())?;
         let mut answers = Answers::load(&file)?;
         answers.set(repository, name, answer);
         answers.save(&file)?;
@@ -313,6 +316,8 @@ impl Server {
     fn view(&self, args: &Value) -> Result<String> {
         let map = self.map_to_read(args)?;
         let page = text(args, "page")?.map_or_else(|| map.with_file_name(PAGE), |p| self.path(p));
+        let made_here = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("<title>CodeZen</title>"));
+        may_write(&page, ".html", made_here)?;
         std::fs::write(&page, view::page(&store::open(&map)?)?)
             .with_context(|| format!("cannot write {}", page.display()))?;
         Ok(format!(
@@ -320,6 +325,20 @@ impl Server {
             page.display()
         ))
     }
+}
+
+/// Whether a tool may write this file: one whose name ends as CodeZen's files do, that is not
+/// there yet or that CodeZen made. An assistant can name any path, and a tool must never put a
+/// map, an answer or a page in place of code or of anything else.
+fn may_write(path: &Path, ending: &str, made_by_codezen: impl Fn(&Path) -> bool) -> Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !name.ends_with(ending) {
+        bail!("CodeZen writes only a file whose name ends with {ending}, not {}", path.display());
+    }
+    if path.exists() && !made_by_codezen(path) {
+        bail!("{} is there and CodeZen did not make it, so it is left as it is", path.display());
+    }
+    Ok(())
 }
 
 /// What the code does not say and waits for an answer, as `codezen index` says it: addresses of

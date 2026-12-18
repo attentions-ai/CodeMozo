@@ -194,6 +194,14 @@ pub struct SavedLink {
     pub sureness: String,
 }
 
+/// Whether a file is a map that CodeZen made, of this version or an older one
+pub fn is_map(path: &Path) -> bool {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let Ok(db) = Connection::open_with_flags(path, flags) else { return false };
+    let tables = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('repository', 'file', 'symbol', 'link')";
+    db.query_row(tables, [], |r| r.get::<_, i64>(0)).is_ok_and(|n| n == 4)
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let db = Connection::open_with_flags(path, flags)

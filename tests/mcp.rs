@@ -252,6 +252,33 @@ fn index_and_view_write_their_files_in_the_working_folder() {
 
     let (text, failed) = harbor.call("index", json!({ "folders": [] }));
     assert!(failed && text.contains("folders"), "{text}");
+
+    // Its own files it makes again.
+    harbor.ok("index", json!({ "folders": [world()], "only": "car" }));
+    harbor.ok("view", json!({}));
+}
+
+#[test]
+fn the_tools_that_write_never_replace_what_codezen_did_not_make() {
+    let harbor = harbor("foreign");
+    let code = "def sail():\n    return 1\n";
+    for name in ["ship.py", "notes.db", "notes.html", "Cargo.toml"] {
+        std::fs::write(harbor.folder.join(name), code).unwrap();
+    }
+    let calls = [
+        ("index", json!({ "folders": [world()], "only": "car", "map": "ship.py" }), "ends with .db"),
+        ("index", json!({ "folders": [world()], "only": "car", "map": "notes.db" }), "did not make it"),
+        ("view", json!({ "page": "ship.py" }), "ends with .html"),
+        ("view", json!({ "page": "notes.html" }), "did not make it"),
+        ("answer", json!({ "repository": "cargo", "name": "papers_url", "answer": "outside", "answers": "Cargo.toml" }), "answers.toml"),
+    ];
+    for (tool, args, why) in calls {
+        let (text, failed) = harbor.call(tool, args.clone());
+        assert!(failed && text.contains(why), "{tool} {args}: {text}");
+    }
+    for name in ["ship.py", "notes.db", "notes.html", "Cargo.toml"] {
+        assert_eq!(std::fs::read_to_string(harbor.folder.join(name)).unwrap(), code, "{name}");
+    }
 }
 
 #[test]
