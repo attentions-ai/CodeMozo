@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -57,6 +57,15 @@ A few rules:
   name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
   `x` is a Ship.
+- In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
+  holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
+  pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its
+  fields `0`, `1`. A tuple variant is a class inside its enum, whose parent is the enum. An `impl`
+  block adds its methods to the type; one for a type of another file keeps its own place, and
+  `impl Knot for Hull` makes `Hull` inherit `Knot`. A trait's method called on a type from outside,
+  as `"bow".tie()`, is the trait's. `mod x;` uses the module `x` only, also where a function of
+  the same name is around. What `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` turns off is
+  not read: the map is the one of a 64-bit Linux build.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
