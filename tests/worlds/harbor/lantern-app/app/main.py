@@ -5,6 +5,7 @@ COLOR = os.environ["BEACON_COLOR"]
 NIGHT = os.environ.get("NIGHT_MODE")
 SMALL = os.getenv("glow_level")
 TOOL = os.getenv("TOOL_ONLY")
+WICK = os.getenv("LANTERN_WICK")  # => setting k8s/lantern.yaml::lantern.LANTERN_WICK
 
 
 def glow():

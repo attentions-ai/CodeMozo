@@ -1,7 +1,7 @@
 # Adding a format
 
 This is how to add a file format to CodeZen: a file that is not code but says how code runs, as a `.env` file,
-Docker Compose, Kubernetes or `appsettings.json`. With Claude Code, type `/add-format <format>` and it walks
+Docker Compose, Kubernetes or Helm. With Claude Code, type `/add-format <format>` and it walks
 you through these steps. Read `CLAUDE.md` first: its rules hold for every step.
 
 ## What a format gives
@@ -42,7 +42,9 @@ rule in the core first: ask a maintainer, and do not start them.
 | Dockerfile (`ENV`) | Built | Only the stages of the image that runs count |
 | Other files of `NAME=value` lines | Ready | Settings of no service, as in `.env` |
 | Workflows of CI, as GitHub Actions (`env:`) | Not ready | A rule that a workflow's settings count for the code it runs |
-| Kubernetes, Helm | Not ready | A rule for which code a Deployment runs. Its image is only a name. |
+| Kubernetes | Built | A container's code is found from a file that builds its image |
+| Skaffold | Built | Says which code each image is built from |
+| Helm | Not ready | A chart's templates are not YAML until Helm fills them in |
 | `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
 | `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
 | OpenAPI, Protobuf, GraphQL | Not ready | `Config` cannot say what a route or a message is yet |

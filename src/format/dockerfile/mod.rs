@@ -48,7 +48,7 @@ fn read(source: &str) -> Config {
                     let words: Vec<String> = pair.children_by_field_name("value", &mut pair.walk()).map(|v| unquoted(&text(v))).collect();
                     let value = (!words.is_empty()).then(|| words.join(" "));
                     let line = pair.start_position().row as Line + 1;
-                    stage.settings.push(Setting { name: text(name), line, value, service: None });
+                    stage.settings.push(Setting { name: text(name), line, value, service: None, group: None });
                 }
             }
             _ => {}
@@ -64,7 +64,7 @@ fn read(source: &str) -> Config {
         let from = stages[i].from.clone();
         at = stages[..i].iter().rposition(|s| s.alias.as_deref() == Some(from.as_str()));
     }
-    Config { settings, services: Vec::new() }
+    Config { settings, ..Config::default() }
 }
 
 fn unquoted(value: &str) -> String {

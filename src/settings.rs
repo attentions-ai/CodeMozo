@@ -17,7 +17,7 @@ use crate::facts::Line;
 use crate::format::Setting;
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
-use crate::world::{FileId, RepoId};
+use crate::world::{ConfigFile, FileId, RepoId};
 use std::collections::{BTreeSet, HashMap};
 
 /// Code that reads a setting by its name
@@ -141,6 +141,49 @@ fn with_libraries(n: &Names, folder: Folder) -> Vec<Folder> {
     out
 }
 
+/// The images that a file builds, as a Compose service with both `image:` and `build:`, by their
+/// name: each with the code it is built from, and the steps that show it
+fn images(configs: &[ConfigFile], files: usize) -> HashMap<String, Vec<(Folder, Vec<Step>)>> {
+    let mut out: HashMap<String, Vec<(Folder, Vec<Step>)>> = HashMap::new();
+    for (at, config) in configs.iter().enumerate() {
+        for service in &config.config.services {
+            let (Some((image, line)), Some(build)) = (&service.image, &service.build) else { continue };
+            let Some(home) = build.found.clone() else { continue };
+            let file = files + at;
+            let named = Step { file, line: *line, what: "this service builds the image" };
+            let built = Step { file, line: build.line, what: "the service is built from this code" };
+            out.entry(image_name(image)).or_default().push((home, vec![named, built]));
+        }
+    }
+    out.retain(|name, _| !name.is_empty());
+    out
+}
+
+/// The code an image is built from, when every file that builds it builds it from the same code
+fn one_home(all: &[(Folder, Vec<Step>)]) -> Option<(Folder, Vec<Step>)> {
+    let (home, steps) = all.first()?;
+    all.iter().all(|(other, _)| other == home).then(|| (home.clone(), steps.clone()))
+}
+
+/// The name of an image without its tag or digest, and without Docker Hub's own registry, as
+/// `harbor/signal-api` for `docker.io/harbor/signal-api:1.4`. Empty for a name that a variable
+/// makes, which is not known.
+fn image_name(image: &str) -> String {
+    if image.contains(['$', '{']) {
+        return String::new();
+    }
+    let image = image.split('@').next().unwrap_or(image);
+    let image = match image.rsplit_once(':') {
+        Some((name, tag)) if !tag.contains('/') => name,
+        _ => image,
+    };
+    let image = ["docker.io/library/", "docker.io/", "index.docker.io/library/", "index.docker.io/"]
+        .iter()
+        .find_map(|registry| image.strip_prefix(registry))
+        .unwrap_or(image);
+    image.to_lowercase()
+}
+
 /// Whether the code at `path` of `repo` is in the folder or a folder below it
 fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
     repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
@@ -177,9 +220,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let mut settings = Vec::new();
         for s in &config.config.settings {
             let parent = s.service.as_deref().and_then(|name| services.get(name).copied());
-            let qual = match &s.service {
-                Some(service) => format!("{service}.{}", s.name),
-                None => s.name.clone(),
+            let qual = match (&s.service, &s.group) {
+                (Some(owner), _) | (None, Some(owner)) => format!("{owner}.{}", s.name),
+                (None, None) => s.name.clone(),
             };
             settings.push(symbols + out.symbols.len());
             out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None });
@@ -194,23 +237,52 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let (name, value, under) = (s.name.clone(), s.value.clone(), with_libraries(n, under));
         given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
     };
+    let images = images(configs, files);
+    // The settings of each group, as a ConfigMap, by the repository and the name of the group
+    let mut groups: HashMap<(RepoId, &str), Vec<(usize, usize)>> = HashMap::new();
+    for (at, config) in configs.iter().enumerate() {
+        for (i, s) in config.config.settings.iter().enumerate() {
+            if let Some(group) = s.group.as_deref() {
+                groups.entry((config.repo, group)).or_default().push((at, i));
+            }
+        }
+    }
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
         let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
-        // A setting of no service counts for the code in the file's folder and below it.
-        for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
+        // A setting of no service and no group counts for the code in the file's folder and below it.
+        let free = |s: &&Setting| s.service.is_none() && s.group.is_none();
+        for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| free(s)) {
             let folder = (config.repo, (config.format.spec().home)(&config.path).to_string());
             give(config.repo, folder, s, symbol, vec![set(s)], None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
         // the settings of the files that the service reads.
+        // A service that only runs an image runs the code that another file builds that image from.
         for service in &config.config.services {
-            let Some(build) = service.build.as_ref() else { continue };
-            let Some(home) = build.found.clone() else { continue };
-            let built = Step { file, line: build.line, what: "the service is built from this code" };
+            let (home, built, compose) = match (&service.build, &service.image) {
+                (Some(build), _) => {
+                    let Some(home) = build.found.clone() else { continue };
+                    (home, vec![Step { file, line: build.line, what: "the service is built from this code" }], Some(at))
+                }
+                (None, Some((image, line))) => {
+                    let Some((home, steps)) = images.get(&image_name(image)).and_then(|all| one_home(all)) else { continue };
+                    let runs = Step { file, line: *line, what: "the service runs this image" };
+                    (home, std::iter::once(runs).chain(steps).collect(), None)
+                }
+                (None, None) => continue,
+            };
             for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
                 if s.service.as_deref() == Some(service.name.as_str()) {
-                    give(home.0, home.clone(), s, symbol, vec![set(s), built.clone()], Some(at));
+                    give(home.0, home.clone(), s, symbol, [vec![set(s)], built.clone()].concat(), compose);
+                }
+            }
+            for (group, line) in &service.takes {
+                let takes = Step { file, line: *line, what: "the service takes all the settings of this group" };
+                for &(other, i) in groups.get(&(config.repo, group.as_str())).map(Vec::as_slice).unwrap_or_default() {
+                    let s = &configs[other].config.settings[i];
+                    let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
+                    give(home.0, home.clone(), s, setting_of[other][i], [vec![set, takes.clone()], built.clone()].concat(), None);
                 }
             }
             for env_file in &service.env_files {
@@ -218,7 +290,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
                 for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, home.clone(), s, symbol, vec![set, named.clone(), built.clone()], Some(at));
+                    give(home.0, home.clone(), s, symbol, [vec![set, named.clone()], built.clone()].concat(), compose);
                 }
             }
         }

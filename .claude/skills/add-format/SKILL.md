@@ -1,6 +1,6 @@
 ---
 name: add-format
-description: Add a file format to CodeZen, as Kubernetes, Helm or appsettings.json, from the branch to the pull request. Use when someone asks to add or support a config file or other format that is not code, as "/add-format Kubernetes".
+description: Add a file format to CodeZen, as Helm, Terraform or a CI workflow, from the branch to the pull request. Use when someone asks to add or support a config file or other format that is not code, as "/add-format Helm".
 ---
 
 # Add a format to CodeZen

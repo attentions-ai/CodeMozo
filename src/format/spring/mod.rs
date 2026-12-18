@@ -50,7 +50,7 @@ fn read_yaml(source: &str) -> Config {
     for document in yaml::read(source) {
         keys(&document, "", &mut settings);
     }
-    Config { settings, services: Vec::new() }
+    Config { settings, ..Config::default() }
 }
 
 /// Every key that has a value, by its full name
@@ -59,8 +59,8 @@ fn keys(node: &Node, prefix: &str, out: &mut Vec<Setting>) {
         let name = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
         match value {
             Node::Map(_) => keys(value, &name, out),
-            Node::Text(text, _) => out.push(Setting { name, line: *line, value: Some(text.clone()), service: None }),
-            Node::List(_) | Node::Other => out.push(Setting { name, line: *line, value: None, service: None }),
+            Node::Text(text, _) => out.push(Setting { name, line: *line, value: Some(text.clone()), service: None, group: None }),
+            Node::List(_) | Node::Other => out.push(Setting { name, line: *line, value: None, service: None, group: None }),
         }
     }
 }
@@ -79,9 +79,9 @@ fn read_properties(source: &str) -> Config {
         let Some(key) = parts.iter().find(|n| n.kind() == "key").copied() else { continue };
         let value = parts.iter().find(|n| n.kind() == "value").map(|v| text(*v));
         let line = key.start_position().row as Line + 1;
-        settings.push(Setting { name: text(key), line, value, service: None });
+        settings.push(Setting { name: text(key), line, value, service: None, group: None });
     }
-    Config { settings, services: Vec::new() }
+    Config { settings, ..Config::default() }
 }
 
 #[cfg(test)]

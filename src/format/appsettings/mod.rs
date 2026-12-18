@@ -28,7 +28,7 @@ fn read(source: &str) -> Config {
     for value in named(root) {
         values(value, source, "", &mut settings);
     }
-    Config { settings, services: Vec::new() }
+    Config { settings, ..Config::default() }
 }
 
 fn named(node: Node) -> Vec<Node> {
@@ -55,7 +55,7 @@ fn values(node: Node, source: &str, name: &str, out: &mut Vec<Setting>) {
                 let key_name = full(&words(key, source));
                 match value.kind() {
                     "object" | "array" => values(value, source, &key_name, out),
-                    _ => out.push(Setting { name: key_name, line: line(key), value: Some(words(value, source)), service: None }),
+                    _ => out.push(Setting { name: key_name, line: line(key), value: Some(words(value, source)), service: None, group: None }),
                 }
             }
         }
@@ -63,7 +63,7 @@ fn values(node: Node, source: &str, name: &str, out: &mut Vec<Setting>) {
             for (at, item) in named(node).into_iter().enumerate() {
                 match item.kind() {
                     "object" | "array" => values(item, source, &full(&at.to_string()), out),
-                    _ => out.push(Setting { name: full(&at.to_string()), line: line(item), value: Some(words(item, source)), service: None }),
+                    _ => out.push(Setting { name: full(&at.to_string()), line: line(item), value: Some(words(item, source)), service: None, group: None }),
                 }
             }
         }

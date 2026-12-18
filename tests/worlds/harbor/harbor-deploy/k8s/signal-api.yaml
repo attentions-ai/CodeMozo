@@ -1,0 +1,26 @@
+# The cluster runs the image that docker-compose.yml builds from signal-api, so these settings
+# reach signal-api's code.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signal-api
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/harbor/signal-api:1.4
+          env:
+            - name: SIGNAL_DEPTH
+              value: "12"
+          envFrom:
+            - configMapRef:
+                name: signal-config
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: signal-config
+data:
+  SIGNAL_SHADE: amber

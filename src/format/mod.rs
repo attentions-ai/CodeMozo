@@ -17,6 +17,8 @@ pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod kubernetes;
+pub mod skaffold;
 pub mod spring;
 
 /// What a format is and does
@@ -67,6 +69,9 @@ formats! {
     Env => env::SPEC,
     SpringYaml => spring::YAML,
     SpringProperties => spring::PROPERTIES,
+    Skaffold => skaffold::SPEC,
+    // Last: it looks at every YAML file that no other format reads.
+    Kubernetes => kubernetes::SPEC,
 }
 
 impl Format {
@@ -82,6 +87,15 @@ impl Format {
 pub struct Config {
     pub settings: Vec<Setting>,
     pub services: Vec<Service>,
+    /// Named sets of settings that services take all of, as a Kubernetes ConfigMap
+    pub groups: Vec<Group>,
+}
+
+/// A named set of settings, as a Kubernetes ConfigMap or Secret. Its settings say its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub name: String,
+    pub line: Line,
 }
 
 /// A setting that the file gives a value, as `LOG_LEVEL=debug`
@@ -95,10 +109,12 @@ pub struct Setting {
     pub value: Option<String>,
     /// The service it is given to. None when it is for any code that reads the file.
     pub service: Option<String>,
+    /// The group it is part of, which gives it to the services that take the group
+    pub group: Option<String>,
 }
 
 /// A program that the file runs, as a service of Docker Compose
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Service {
     pub name: String,
     pub line: Line,
@@ -106,6 +122,10 @@ pub struct Service {
     pub build: Option<Place>,
     /// Files of settings that it reads, as the file writes them, relative to the file
     pub env_files: Vec<Place>,
+    /// The image it runs or builds, as `ghcr.io/harbor/signal-api:1.2`, and its line
+    pub image: Option<(String, Line)>,
+    /// The groups of settings that it takes all of, as Kubernetes' `envFrom`, and the line of each
+    pub takes: Vec<(String, Line)>,
 }
 
 /// A folder or file that a config file names, and the line that names it
@@ -138,9 +158,11 @@ mod tests {
 
     #[test]
     fn code_is_no_format() {
-        for path in ["app/main.py", "src/ship.ts", "Cargo.toml", "app/services.yaml", "envoy.py", "environment.ts"] {
+        for path in ["app/main.py", "src/ship.ts", "Cargo.toml", "envoy.py", "environment.ts"] {
             assert_eq!(Format::of(path), None, "{path}");
         }
+        // Any YAML file may be a Kubernetes manifest, which its text tells.
+        assert_eq!(Format::of("app/services.yaml"), Some(Format::Kubernetes));
         for path in ["src/ship.py", "lib/rope.rb", "app/main.go"] {
             assert!(crate::lang::Lang::of(path).is_some(), "{path}");
         }
