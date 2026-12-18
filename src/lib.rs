@@ -6,6 +6,7 @@ pub mod csharp;
 pub mod facts;
 pub mod golang;
 pub mod java;
+pub mod kotlin;
 pub mod link;
 pub mod lists;
 pub mod map;

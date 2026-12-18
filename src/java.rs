@@ -1217,6 +1217,8 @@ pub fn is_collection(name: &str) -> bool {
             | "ListIterator" | "Enumeration" | "Vector" | "Stack" | "CopyOnWriteArrayList" | "CopyOnWriteArraySet"
             | "BlockingQueue" | "LinkedBlockingQueue" | "ArrayBlockingQueue" | "ConcurrentLinkedQueue" | "EnumSet"
             | "ImmutableList" | "ImmutableSet" | "SequencedCollection" | "SequencedSet" | "AbstractList" | "AbstractCollection"
+            // Kotlin
+            | "MutableList" | "MutableCollection" | "MutableSet" | "MutableIterable" | "Sequence" | "MutableIterator"
     )
 }
 
@@ -1226,6 +1228,7 @@ pub fn is_map(name: &str) -> bool {
         name,
         "Map" | "HashMap" | "TreeMap" | "LinkedHashMap" | "SortedMap" | "NavigableMap" | "ConcurrentHashMap" | "ConcurrentMap"
             | "EnumMap" | "Hashtable" | "WeakHashMap" | "IdentityHashMap" | "ImmutableMap" | "SequencedMap" | "AbstractMap"
+            | "MutableMap"
     )
 }
 

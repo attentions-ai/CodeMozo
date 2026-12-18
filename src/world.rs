@@ -38,6 +38,7 @@ pub enum Lang {
     Go,
     /// PowerBuilder's PowerScript, in `.sr?` files and in `.pbl` libraries
     PowerBuilder,
+    Kotlin,
 }
 
 impl Lang {
@@ -54,6 +55,7 @@ impl Lang {
             "php" => Some(Lang::Php),
             "cls" | "trigger" => Some(Lang::Apex),
             "go" => Some(Lang::Go),
+            "kt" => Some(Lang::Kotlin),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => None,
         }
@@ -61,7 +63,12 @@ impl Lang {
 
     /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
     pub fn has_spaces(self) -> bool {
-        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder)
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin)
+    }
+
+    /// Java, Apex and Kotlin, whose types and lists are Java's
+    pub fn is_jvm(self) -> bool {
+        matches!(self, Lang::Java | Lang::Apex | Lang::Kotlin)
     }
 
     /// Java and Apex, which share a reader and most rules
@@ -241,7 +248,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                     // What the C# compiler writes
                     Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
-                    Lang::Python | Lang::Java | Lang::Php => false,
+                    Lang::Python | Lang::Java | Lang::Php | Lang::Kotlin => false,
                     // A `.cls` file of LaTeX
                     Lang::Apex => !is_apex(p),
                     // Folders that the Go tool leaves out
@@ -261,6 +268,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::CSharp if csharp::is_view(&path) => csharp::read_view(source, &path)?,
                     Lang::CSharp => csharp::read(source)?,
                     Lang::Java => java::read(source)?,
+                    Lang::Kotlin => crate::kotlin::read(source)?,
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                     Lang::PowerBuilder => unreachable!("read below"),

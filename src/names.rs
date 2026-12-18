@@ -432,7 +432,7 @@ impl<'a> Names<'a> {
         // A Java name is never inside the package of the file, Apex has no packages, PHP's reader
         // writes names in full, and Go names a package only by importing it.
         let mut around: Vec<&str> = match self.world.files[file].lang {
-            Lang::Java | Lang::Php | Lang::Apex => Vec::new(),
+            Lang::Java | Lang::Php | Lang::Apex | Lang::Kotlin => Vec::new(),
             Lang::Go | Lang::PowerBuilder => return None,
             _ => module.spaces.iter().map(|(_, s, _)| s.as_str()).collect(),
         };
@@ -488,7 +488,7 @@ impl<'a> Names<'a> {
                     let id = self.add(file, inside, &f.name, kind, f.line, f.end, f.line, Def::Function(f));
                     self.by_def.insert(address(f), id);
                     let extension = |d: &Expr| matches!(&d.kind, ExprKind::Name(n) if n == "extension");
-                    if self.world.files[file].lang == Lang::CSharp && f.decorators.iter().any(extension) {
+                    if matches!(self.world.files[file].lang, Lang::CSharp | Lang::Kotlin) && f.decorators.iter().any(extension) {
                         let known = self.extensions.entry(f.name.clone()).or_default();
                         if !known.contains(&id) {
                             known.push(id);
@@ -851,6 +851,7 @@ impl<'a> Names<'a> {
             Lang::Python => self.builtins.contains(name),
             Lang::TypeScript => self.js_builtins.contains(name),
             Lang::Go => crate::golang::BUILTINS.contains(&name),
+            Lang::Kotlin => crate::kotlin::BUILTINS.contains(&name),
             Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
@@ -862,6 +863,34 @@ impl<'a> Names<'a> {
     /// functions and other files see, when the whole file has run.
     pub fn lookup(&self, file: FileId, name: &str) -> Vec<Found> {
         self.lookup_in(file, name, None, false, &mut Vec::new())
+    }
+
+    /// Java and Kotlin: the class a type names, where a function of that name hides it, as the
+    /// function `Ship` that `import a.internal.Ship` brings or that the file declares.
+    pub fn lookup_class(&self, file: FileId, name: &str) -> Vec<Found> {
+        let is_class = |f: &Found| matches!(f.target, Target::Symbol(s) if self.symbols[s].kind == Kind::Class);
+        let scope = &self.scopes[&self.modules[file]];
+        let mut out: Vec<Found> = Vec::new();
+        for bound in scope.names.get(name).into_iter().flatten() {
+            let found = match bound.binding {
+                Binding::Symbol(s) => vec![Found { target: Target::Symbol(s), likely: false, steps: Vec::new() }],
+                Binding::From { up, dotted, name, line } => {
+                    with_step(self.from_import(file, up, dotted, name), Step { file, line, what: "imported here" })
+                }
+                _ => Vec::new(),
+            };
+            out.extend(found.into_iter().filter(is_class));
+        }
+        if out.is_empty() {
+            for &(up, dotted, line) in &scope.stars {
+                let found = with_step(self.from_import(file, up, dotted, name), Step { file, line, what: "passed on by import *" });
+                out.extend(found.into_iter().filter(is_class));
+                if !out.is_empty() {
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// What another file gets when it imports the name. A TypeScript file gives only what it
@@ -938,7 +967,7 @@ impl<'a> Names<'a> {
             Lang::Python => name.starts_with('_'),
             Lang::TypeScript => name == "default",
             // A file's `using` directives and imports count in that file only.
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder => outside,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {
