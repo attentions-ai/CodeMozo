@@ -4,12 +4,15 @@
 //! that service: the path starts with its name, the setting is named after it, a gateway's list
 //! says so, or the user said so. The path alone is not enough, because an outside company can use
 //! the same one. When the address is the only thing missing, it becomes a question for the user.
+//!
+//! A contract, as an OpenAPI file, describes the routes of the service in its repository. A route
+//! with the same method and path serves an operation of it.
 
 use crate::ask::{Answer, Answers};
 use crate::facts::Line;
 use crate::map::{AddressUse, Link, LinkKind, MapFile, Question, Unresolved};
 use crate::names::{Names, Step, SymId};
-use crate::settings::Addresses;
+use crate::settings::{Addresses, OperationAt};
 use crate::text::{Piece, Site, Text, Unknown, words};
 use crate::world::{FileId, RepoId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -317,6 +320,41 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
     out
 }
 
+// ---------- contracts ----------
+
+/// Links each route to the operation of a contract that it serves: one of the same repository, with
+/// the same method and the same path.
+fn contracts(n: &Names, apps: &[App], operations: &[OperationAt]) -> Vec<Link> {
+    let mut links = Vec::new();
+    for at in operations {
+        let op = &at.operation;
+        let paths: Vec<Vec<Seg>> = op.full.iter().map(|p| segs(p)).collect();
+        let fits = |r: &&Route| r.takes(Some(&op.method)) && paths.contains(&r.path);
+        let mut serving: Vec<&Route> = Vec::new();
+        for app in apps.iter().filter(|a| !a.is_test && a.repo == at.repo) {
+            // The first route that fits gets the call.
+            if let Some(route) = app.routes.iter().find(fits).filter(|r| !serving.iter().any(|s| s.handler == r.handler)) {
+                serving.push(route);
+            }
+        }
+        let describes = Step { file: at.file, line: op.line, what: "the contract describes it here" };
+        match serving[..] {
+            [] => {}
+            [route] => {
+                let handler = &n.symbols[route.handler];
+                // The line of the route when it is in the function's file, as a decorator is
+                let set = route.why.last().filter(|s| s.file == handler.file);
+                let line = set.map_or(handler.line, |s| s.line);
+                let proof = route.why.iter().cloned().chain([describes]).collect();
+                links.push(Link { from: route.handler, to: at.symbol, kind: LinkKind::Contract, line, likely: false, proof });
+            }
+            // Several services of the repository serve it: which one the contract is about is unclear.
+            _ => {}
+        }
+    }
+    links
+}
+
 // ---------- matching ----------
 
 /// One service in a gateway's list
@@ -406,15 +444,17 @@ const NAMED: &str = "the address is named after this service";
 #[derive(Default)]
 pub struct Followed {
     pub links: Vec<Link>,
+    /// The links to the operations of contracts, which only the map has, not the code
+    pub contracts: Vec<Link>,
     pub unresolved: Vec<Unresolved>,
     pub questions: Vec<Question>,
     pub files: Vec<MapFile>,
 }
 
 /// `files` says where the files that web calls need for their proof start in the map.
-pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addresses, files: usize) -> Followed {
+pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addresses, operations: &[OperationAt], files: usize) -> Followed {
     let mut out = Followed::default();
-    let matcher = Matcher::new(n, traffic, addresses, &mut out.files, files);
+    let (matcher, served) = Matcher::new(n, traffic, addresses, operations, &mut out.files, files);
     let mut questions: BTreeMap<(RepoId, String), Question> = BTreeMap::new();
     let nobody_calls = |(waits, _): &&(Vec<SymId>, Ask)| !waits.iter().any(|f| traffic.reached.contains(f));
     let alone = traffic.waiting.iter().filter(nobody_calls).map(|(_, ask)| ask);
@@ -425,6 +465,7 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
     out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
     // One address of several can be unclear while another one is found.
     out.unresolved.retain(|u| !out.links.iter().any(|l| (l.from, l.line) == (u.from, u.line)));
+    out.contracts = served;
     let mut seen = HashSet::new();
     out.unresolved.retain(|u| seen.insert(u.clone()));
     // A name such as `url` says nothing when the same call has a better one.
@@ -438,7 +479,15 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
 }
 
 impl<'a> Matcher<'a> {
-    fn new(n: &'a Names<'a>, traffic: &'a Traffic, addresses: &'a Addresses, files: &mut Vec<MapFile>, first: usize) -> Self {
+    /// Also gives the links from each route to the operation of a contract that it serves.
+    fn new(
+        n: &'a Names<'a>,
+        traffic: &'a Traffic,
+        addresses: &'a Addresses,
+        operations: &[OperationAt],
+        files: &mut Vec<MapFile>,
+        first: usize,
+    ) -> (Self, Vec<Link>) {
         let world = n.world;
         let mut sites: Vec<Site> = traffic.routers.iter().filter(|(_, (is_app, _))| *is_app).map(|(s, _)| *s).collect();
         sites.sort();
@@ -450,6 +499,7 @@ impl<'a> Matcher<'a> {
                 App { site, repo: file.repo, is_test: file.is_test, routes }
             })
             .collect();
+        let served = contracts(n, &apps, operations);
         let mut repo_words: Vec<Vec<String>> = world.repos.iter().map(|r| words(&r.name)).collect();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for word in repo_words.iter().flatten() {
@@ -471,7 +521,7 @@ impl<'a> Matcher<'a> {
             }
             gateways.push(Gateway { app: i, list });
         }
-        Matcher { n, traffic, addresses, apps, gateways, repo_words }
+        (Matcher { n, traffic, addresses, apps, gateways, repo_words }, served)
     }
 
     fn forwards(&self, function: SymId) -> bool {
