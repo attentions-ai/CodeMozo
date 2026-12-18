@@ -2,7 +2,7 @@
 
 use codezen::ask::Answers;
 use codezen::map::LinkKind;
-use codezen::{link, score, store, world};
+use codezen::{link, score, store, tables, world};
 use std::path::Path;
 
 #[test]
@@ -29,7 +29,8 @@ fn an_answer_about_an_address_makes_the_link() {
             .filter(|l| l.kind == LinkKind::Web && score::place(&map, l.from).ends_with("/web_calls.py"))
             .map(|l| (score::place(&map, l.to), l.line, map.symbols[l.to].qual.clone()))
             .collect();
-        let asked: Vec<(String, Vec<String>)> = map.questions.into_iter().map(|q| (q.name, q.choices)).collect();
+        let asked: Vec<(String, Vec<String>)> =
+            map.questions.into_iter().filter(|q| q.name != tables::DATABASE).map(|q| (q.name, q.choices)).collect();
         (links, asked)
     };
     let (before, asked) = web(&Answers::default());
@@ -46,6 +47,41 @@ fn an_answer_about_an_address_makes_the_link() {
     assert_eq!(new, [(store, 35, "stamp"), (store, 40, "check_customs")]);
     let left: Vec<&str> = asked.iter().map(|(name, _)| &**name).collect();
     assert_eq!(left, ["crate_scales_url", "tides_url"]);
+}
+
+/// The same answers file says whose tables the SQL of a repository uses.
+#[test]
+fn an_answer_about_a_database_makes_the_links() {
+    let worlds = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds");
+    let world = world::load(&[worlds.join("harbor")], "").unwrap();
+    let tables = |answers: &Answers| {
+        let map = link::link(&world, answers).unwrap();
+        let mut links: Vec<(String, u32, String)> = map
+            .links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Table && score::place(&map, l.from).ends_with("/raw_queries.py"))
+            .map(|l| (score::place(&map, l.to), l.line, map.symbols[l.to].qual.clone()))
+            .collect();
+        links.sort();
+        let asked: Vec<(String, String)> = map
+            .questions
+            .iter()
+            .filter(|q| q.name == tables::DATABASE)
+            .map(|q| (map.repos[q.repo].clone(), q.choices.join(" ")))
+            .collect();
+        (links, asked)
+    };
+    let asked = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    let (before, questions) = tables(&Answers::default());
+    assert!(before.is_empty());
+    // The repository that defines the most of the tables comes first.
+    assert_eq!(questions, asked(&[("berths", "dockyard-db cranes"), ("night-jobs", "cranes dockyard-db")]));
+
+    let (after, questions) = tables(&Answers::load(&worlds.join("harbor.answers.toml")).unwrap());
+    let migration = "dockyard-db/alembic/versions/0001_berths.py";
+    let found: Vec<_> = after.iter().map(|(to, line, name)| (&**to, *line, &**name)).collect();
+    assert_eq!(found, [(migration, 7, "bookings"), (migration, 12, "berths"), (migration, 12, "bookings"), ("dockyard-db/sql/views.sql", 6, "free_berths")]);
+    assert_eq!(questions, asked(&[("night-jobs", "cranes dockyard-db")]));
 }
 
 #[test]

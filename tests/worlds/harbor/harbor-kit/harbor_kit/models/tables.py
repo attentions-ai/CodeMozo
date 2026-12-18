@@ -13,7 +13,7 @@ class Captain(SQLModel, table=True):
 
 class Ship(SQLModel, table=True):
     ship_id: int = Field(primary_key=True)
-    captain_id: int = Field(foreign_key="captain.captain_id")
+    captain_id: int = Field(foreign_key="captain.captain_id")  # => relation ::Captain
     captain: Optional[Captain] = Relationship(back_populates="ships")  # => relation ::Captain
 
 
