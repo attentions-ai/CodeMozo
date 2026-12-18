@@ -38,3 +38,17 @@ def list_manifests() -> list[ManifestOut]:  # => ref ::ManifestOut
 @app.get("/api/holds/{hold_id}")  # => ref ::app
 def read_hold(hold_id: int) -> HoldOut:  # => ref ::HoldOut
     return HoldOut(hold_id=hold_id)  # => call ::HoldOut
+
+
+class Crew(BaseModel):
+    captain: str
+
+
+def crew_of(manifest_id: int) -> Crew:  # => ref ::Crew
+    return Crew(captain="")  # => call ::Crew
+
+
+# Nothing says what the route answers but what its function gives back.
+@app.get("/manifests/{manifest_id}/crew")  # => ref ::app
+def read_crew(manifest_id: int):
+    return crew_of(manifest_id)  # => call ::crew_of

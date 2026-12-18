@@ -237,7 +237,7 @@ impl<'a> Linker<'a> {
         self.unresolved.extend(unclear);
     }
 
-    fn finish(self, answers: &Answers) -> Map {
+    fn finish(mut self, answers: &Answers) -> Map {
         let n = self.n;
         let is_test = |symbol: SymId| n.world.files[n.symbols[symbol].file].is_test;
         // Real code never calls a method that only a test has.
@@ -247,6 +247,15 @@ impl<'a> Linker<'a> {
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
         let web = crate::web::follow(n, &self.traffic, answers);
+        // What the functions at both ends of a web call give back: the route's answer, and what
+        // the caller reads it as
+        let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
+        ends.extend(web.unresolved.iter().filter(|u| !u.maybe.is_empty()).flat_map(|u| std::iter::once(u.from).chain(u.maybe.iter().copied())));
+        let gives: HashMap<SymId, Val> = ends
+            .into_iter()
+            .filter(|&f| matches!(n.symbols[f].kind, Kind::Function | Kind::Method))
+            .map(|f| (f, self.returned(f, n.symbols[f].parent.filter(|p| n.symbols[*p].kind == Kind::Class))))
+            .collect();
         // Go: a part of a type that only holds methods stands for the type.
         let is_part = |s: SymId| n.symbols[s].defs.iter().any(|d| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"))));
         let mut part_of: HashMap<SymId, SymId> = (0..n.symbols.len())
@@ -275,7 +284,7 @@ impl<'a> Linker<'a> {
         let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
-        let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved);
+        let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved, &gives);
         links.extend(fields);
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);

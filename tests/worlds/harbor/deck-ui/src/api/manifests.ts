@@ -33,3 +33,13 @@ export async function getHold(id: number): Promise<Hold> {  // => ref ::Hold
   const res = await fetch(`/api/holds/${id}`, { method: 'GET' });  // ??
   return res.json();
 }
+
+export interface Crew {
+  captain: string;  // => field manifest-api:app/main.py::Crew.captain
+}
+
+// The function says what it reads the answer as only where it gives it back.
+export async function getCrew(id: number) {
+  const res = await manifestApi.get(`/manifests/${id}/crew`);  // => ref ::manifestApi; web manifest-api:app/main.py::read_crew
+  return res.data as Crew;  // => ref ::Crew
+}
