@@ -349,6 +349,11 @@ fn walk<'s>(node: Node, source: &'s str, first: Line, found: &mut Found, ctes: &
         "object_reference" => {
             if let Some(how) = node.parent().and_then(|p| how_used(p, node)) {
                 let name = name_of(node, source);
+                // A schema that the code puts in, as `"${db}"."answer"`, leaves the table.
+                let name = match name.rsplit_once('.') {
+                    Some((schema, table)) if schema.contains(VALUE) && !table.contains(VALUE) => table.to_string(),
+                    _ => name,
+                };
                 let cte = !name.contains('.') && ctes.contains(&name.to_lowercase());
                 if !name.is_empty() && !cte && !name.contains(VALUE) {
                     found.uses.push(TableUse { name, line: line(node), how });
@@ -788,6 +793,8 @@ public partial class Initial : Migration {
             [("berths".into(), 10, Write), ("staged".into(), 10, Read)]
         );
         assert_eq!(uses("TRUNCATE TABLE ONLY harbor.berths, docks"), [("harbor.berths".into(), 10, Write), ("docks".into(), 10, Write)]);
+        // A schema that the code puts in
+        assert_eq!(uses("SELECT a FROM \"codezen_value\".\"answer\" WHERE id = 1"), [("answer".into(), 10, Read)]);
         // The code finishes these.
         assert_eq!(uses("insert into harbor.berths values {rows}"), [("harbor.berths".into(), 10, Write)]);
         assert_eq!(uses("INSERT INTO bookings (berth_id, "), [("bookings".into(), 10, Write)]);
