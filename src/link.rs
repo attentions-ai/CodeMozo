@@ -160,6 +160,10 @@ struct Linker<'a> {
     traffic: Traffic,
     /// C#: the type that each extension method extends
     receivers: HashMap<SymId, Val>,
+    /// Rust: the traits that a type outside the code has, each with the names of those types: as
+    /// `[]` for `impl ByteSlice for [u8]`, `u32` for `impl U32 for u32`, and nothing for
+    /// `impl<T: Read> BufReadExt for T`, which every type of a kind has
+    outside_traits: HashMap<SymId, Vec<&'a str>>,
 }
 
 /// C#: ``Result`1`` is `Result<T>`, which the code names `Result`.
@@ -187,10 +191,22 @@ impl<'a> Linker<'a> {
             sends: HashMap::new(),
             receivers: HashMap::new(),
             traffic: Traffic::default(),
+            outside_traits: HashMap::new(),
         };
+        let methods = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"));
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
-            for parent in linker.order(class).classes.iter().skip(1) {
+            let order = linker.order(class);
+            for parent in order.classes.iter().skip(1) {
                 linker.children.entry(*parent).or_default().push(class);
+            }
+            // Rust: the methods of an `impl` block for a type that no class of the code is
+            let outside = n.world.files[n.symbols[class].file].lang == Lang::Rust
+                && n.symbols[class].defs.iter().any(|d| matches!(d, Def::Class(c) if methods(c)))
+                && n.parts_of(class).is_empty();
+            if outside {
+                for t in order.classes.iter().skip(1) {
+                    linker.outside_traits.entry(*t).or_default().push(n.symbols[class].name());
+                }
             }
         }
         linker
@@ -401,7 +417,10 @@ impl<'a> Linker<'a> {
         match stmt {
             Stmt::Import { dotted, known_as, line } => {
                 let place = self.n.module(env.file, 0, dotted);
-                self.import(env, place.clone(), dotted, *line);
+                // Rust: `crate`, `super` and the modules written inside the file are no imports.
+                if *line > 0 || self.n.world.files[env.file].lang != Lang::Rust {
+                    self.import(env, place.clone(), dotted, *line);
+                }
                 if !env.layers.is_empty() {
                     let name = known_as.as_deref().unwrap_or(dotted.split('.').next().unwrap_or(dotted));
                     let place = match known_as {
@@ -483,6 +502,10 @@ impl<'a> Linker<'a> {
             }
             Stmt::For { target, over, body, other } => {
                 let val = self.expr(over, Role::Use, env);
+                let val = match self.n.world.files[env.file].lang {
+                    Lang::Rust => self.iterable(val),
+                    _ => val,
+                };
                 self.forget_declared(target, env);
                 self.set(target, items(&val), env);
                 self.branches(vec![(body, None), (&[], None)], env);
@@ -698,7 +721,7 @@ impl<'a> Linker<'a> {
             }
             ExprKind::Attr(base, name) => {
                 // Java and Kotlin keep fields apart from methods: `this.size = n` beside `size()`
-                let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin);
+                let apart = matches!(self.n.world.files[env.file].lang, Lang::Java | Lang::Kotlin | Lang::Rust);
                 for alt in self.expr(base, Role::Base, env) {
                     if let Ty::Object(class) | Ty::Class(class) = alt.ty
                         && (self.find_member(class, name).is_none() || apart && self.field(class, name).is_some())
@@ -1202,14 +1225,15 @@ impl<'a> Linker<'a> {
         match self.find_member(class, name) {
             None => true,
             Some(_) => {
-                role != Role::Callee && self.n.world.files[env.file].lang.is_jvm() && self.field(class, name).is_some()
+                let lang = self.n.world.files[env.file].lang;
+                role != Role::Callee && (lang.is_jvm() || lang == Lang::Rust) && self.field(class, name).is_some()
             }
         }
     }
 
     /// Whether a function's names are the ones it declares, and not all that it sets
     fn declares(&self, file: FileId) -> bool {
-        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin)
+        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin | Lang::Rust)
     }
 
     /// The field of the class or of a parent with this name
@@ -1446,10 +1470,17 @@ impl<'a> Linker<'a> {
     fn expr(&mut self, e: &'a Expr, role: Role, env: &mut Env<'a>) -> Val {
         use ExprKind::*;
         match &e.kind {
+            // Rust: a type parameter has the type of its trait, and is no use of it.
+            Index(..) if !std::ptr::eq(crate::rust::unbound(e), e) => self.quiet(crate::rust::unbound(e), role, env),
             Name(name) => self.name(name, e.line, role, env),
             Attr(base, name) => {
                 let val = self.expr(base, Role::Base, env);
                 self.attr(val, name, e.line, role, env)
+            }
+            // Rust and Kotlin: a block that runs in place gives what it returns.
+            Call(function, args) if args.is_empty() && matches!(function.kind, Func(_)) => {
+                let Func(f) = &function.kind else { unreachable!("matched above") };
+                self.inline_function(f, env)
             }
             Call(function, args) => self.call(e, function, args, env),
             Index(base, keys) => {
@@ -1661,8 +1692,16 @@ impl<'a> Linker<'a> {
                 better(hinted, val)
             }
             Func(f) => {
-                self.inline_function(f, env);
-                Vec::new()
+                let gives = self.inline_function(f, env);
+                // Rust: a closure that is kept, as `let make = || Ship::new();`, gives what it
+                // gives back when it is called.
+                match self.n.world.files[env.file].lang {
+                    Lang::Rust => gives
+                        .into_iter()
+                        .map(|a| Alt { ty: Ty::Method(Box::new(a.ty), crate::rust::CALLED.into()), ..a })
+                        .collect(),
+                    _ => Vec::new(),
+                }
             }
             Require(spec) => {
                 let place = self.n.module(env.file, 0, spec);
@@ -1675,7 +1714,7 @@ impl<'a> Linker<'a> {
 
     /// A function written inside an expression. It sees the names around it, and its `return`
     /// belongs to it alone.
-    fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) {
+    fn inline_function(&mut self, f: &'a Function, env: &mut Env<'a>) -> Val {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         let mut known = std::mem::take(&mut env.lambda).into_iter();
         if let Some(receiver) = env.receiver.take() {
@@ -1714,10 +1753,11 @@ impl<'a> Linker<'a> {
             env.sends.extend(inside.sends);
         }
         env.layers.pop();
-        env.given = given;
+        let returned = std::mem::replace(&mut env.given, given);
         env.yielded = yielded;
         env.loading = loading;
         env.class_body = class_body;
+        returned
     }
 
     /// In TypeScript a function can be called above the line that defines it.
@@ -1747,6 +1787,7 @@ impl<'a> Linker<'a> {
         // method even where a variable `reader` is declared.
         let java = self.n.world.files[env.file].lang.is_java_like();
         let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
+        let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let layers = if java && role == Role::Callee { &env.layers[..0] } else { &env.layers[..] };
         let symbols = &self.n.symbols;
         let is_class = |slot: &Slot| match slot {
@@ -1764,7 +1805,8 @@ impl<'a> Linker<'a> {
                 }
                 // Kotlin: `val client = client.newBuilder()` reads the `client` around, as a local
                 // counts from where it is declared.
-                None if layer.locals.contains(name) && !(sharp && env.typing) && !kotlin => return Vec::new(),
+                // Rust: `let ov = ov(...)` calls the function `ov` around.
+                None if layer.locals.contains(name) && !(sharp && env.typing) && !kotlin && !rust => return Vec::new(),
                 None => {}
             }
         }
@@ -1888,6 +1930,53 @@ impl<'a> Linker<'a> {
         None
     }
 
+    /// Rust: a method that the type of an object does not have, but that it has as an iterator,
+    /// with a method `next`, or as what an `Option` or a `RefCell` holds
+    fn rust_method(&mut self, class: SymId, name: &str) -> Option<Val> {
+        if crate::rust::is_adapter(name)
+            && let Some(next) = self.find_member(class, "next")
+        {
+            let item = self.returned(next, Some(class));
+            return Some(one(Ty::Method(Box::new(Ty::Each(item)), name.to_string())));
+        }
+        let held = crate::rust::passes_through(name) || crate::rust::maps(name) || crate::rust::is_adapter(name);
+        held.then(|| one(Ty::Method(Box::new(Ty::Object(class)), name.to_string())))
+    }
+
+    /// Rust: what a loop goes over: an iterator gives what its `next` gives, a map its pairs
+    fn iterable(&mut self, val: Val) -> Val {
+        let mut out = Vec::new();
+        for alt in val {
+            let got = match &alt.ty {
+                Ty::Object(c) => {
+                    let c = *c;
+                    if let Some(next) = self.find_member(c, "next") {
+                        each(self.returned(next, Some(c)))
+                    } else if let Some(into) = self.find_member(c, "into_iter").or_else(|| self.find_member(c, "iter")) {
+                        let inner = self.returned(into, Some(c));
+                        let mut done = Vec::new();
+                        for a in inner {
+                            match a.ty {
+                                Ty::Object(i) if i != c => match self.find_member(i, "next") {
+                                    Some(next) => merge(&mut done, each(self.returned(next, Some(i)))),
+                                    None => done.push(a),
+                                },
+                                _ => done.push(a),
+                            }
+                        }
+                        done
+                    } else {
+                        vec![alt.clone()]
+                    }
+                }
+                Ty::Dict(k, v) => each(one(Ty::Tuple(vec![k.clone(), v.clone()]))),
+                _ => vec![alt.clone()],
+            };
+            merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+        }
+        out
+    }
+
     /// Kotlin: of the extension functions that a name without an object can mean, the ones whose
     /// type fits what `this` is there, as `commonToString` in a method of `ByteString` when each of
     /// `ByteString`, `Path` and `Buffer` has an extension of that name
@@ -2004,6 +2093,51 @@ impl<'a> Linker<'a> {
         Some(out)
     }
 
+    /// Rust: the method of a trait in scope that a value of a type outside the code calls, as
+    /// `bytes.find_byte(b'a')` with `use bstr::ByteSlice`. The trait must be one that such a type
+    /// has, and the method none that the standard library gives the value itself.
+    fn trait_method(&mut self, alt: &Alt, name: &str, env: &Env<'a>) -> Option<Val> {
+        use crate::rust::NAMELESS;
+        // The types that the value may be, as the `impl` blocks name them. An empty name stands
+        // for a block for every type.
+        let (object, types): (Option<SymId>, Vec<&str>) = match &alt.ty {
+            Ty::Object(class) if self.find_member(*class, name).is_none() && !self.order(*class).outside => (Some(*class), vec![""]),
+            Ty::Outside(path) => (None, vec![path.rsplit('.').next().unwrap_or(path), ""]),
+            Ty::Each(_) => (None, vec![NAMELESS, "Vec", "VecDeque", ""]),
+            Ty::Dict(..) => (None, vec!["HashMap", "BTreeMap", ""]),
+            Ty::Text(_) => (None, vec!["str", "String"]),
+            Ty::Tuple(_) => (None, vec![NAMELESS]),
+            _ => return None,
+        };
+        if crate::rust::is_std_method(name) {
+            return None;
+        }
+        let n = self.n;
+        // How well each trait fits: a block for the very type, then one for every type
+        let fit = |t: SymId| {
+            let has = self.outside_traits.get(&t)?;
+            types.iter().filter(|ty| has.contains(ty)).map(|ty| if ty.is_empty() { 1 } else { 2 }).max()
+        };
+        let candidates: Vec<(SymId, usize)> = n
+            .extensions
+            .get(name)?
+            .iter()
+            .filter_map(|m| {
+                let t = n.symbols[*m].parent?;
+                let f = fit(t)?;
+                n.rust_sees(env.file, t).then_some((*m, f))
+            })
+            .collect();
+        let best = candidates.iter().map(|c| c.1).max()?;
+        let found: Vec<SymId> = candidates.into_iter().filter(|c| c.1 == best).map(|c| c.0).collect();
+        // Two traits that fit as well: the code does not say which, and the compiler would not
+        // take either.
+        if found.len() != 1 {
+            return None;
+        }
+        Some(found.into_iter().map(|m| Alt { ty: Ty::Function(m, object), likely: alt.likely, why: alt.why.clone() }).collect())
+    }
+
     /// C# and Java: the method that a call with `count` arguments runs, when `method` has no
     /// overload that takes them: the same method of a parent class that does. None when that is
     /// outside the code.
@@ -2048,6 +2182,9 @@ impl<'a> Linker<'a> {
                         return items;
                     }
                     if let Some(items) = crate::java::passes_items(container, name) {
+                        return items;
+                    }
+                    if let Some(items) = crate::rust::passes_items(container, name) {
                         return items;
                     }
                     if let Ty::Each(items) = &**container
@@ -2111,7 +2248,7 @@ impl<'a> Linker<'a> {
                             Some(name) => def.params.iter().find(|p| &p.name == name),
                             None => def.params.get(at + skip),
                         };
-                        let Some(Expr { kind: ExprKind::Index(base, keys), .. }) = param.and_then(|p| p.hint.as_ref()) else { continue };
+                        let Some(Expr { kind: ExprKind::Index(base, keys), .. }) = param.and_then(|p| p.hint.as_ref()).map(crate::rust::unbound) else { continue };
                         let is_function_type = matches!(&base.kind, ExprKind::Name(n) if n == crate::kotlin::FUNCTION_TYPE);
                         let Some(receiver) = keys.first().filter(|r| is_function_type && !matches!(r.kind, ExprKind::Nothing)) else { continue };
                         let mut inner = self.env(n.symbols[*f].file, *f);
@@ -2264,6 +2401,13 @@ impl<'a> Linker<'a> {
                 merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
                 continue;
             }
+            if lang == Lang::Rust
+                && role == Role::Callee
+                && let Some(got) = self.trait_method(&alt, name, env)
+            {
+                merge(&mut out, got.into_iter().map(|a| add_why(a, &alt)).collect());
+                continue;
+            }
             let got = match &alt.ty {
                 Ty::Space(space) => {
                     let mut found = self.n.space_attr(env.file, space, name);
@@ -2298,6 +2442,11 @@ impl<'a> Linker<'a> {
                     match self.find_member(class, name) {
                         Some(m) => self.use_members(m, class, &alt, role, line, env),
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
+                        // Rust: `#[derive(Default)]` gives `Ship::default()`.
+                        None if lang == Lang::Rust && name == "default" => {
+                            self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
+                            one(Ty::Method(Box::new(Ty::Object(class)), crate::rust::CALLED.into()))
+                        }
                         None => {
                             self.emit(env, class, LinkKind::Ref, line, alt.likely, &alt.why);
                             self.use_field(class, name, &alt, line, env);
@@ -2314,7 +2463,7 @@ impl<'a> Linker<'a> {
                 Ty::Object(class) => {
                     let class = *class;
                     // Java and Kotlin: `ship.name` is the field, also when a method `name()` exists.
-                    let member = match role != Role::Callee && matches!(lang, Lang::Java | Lang::Kotlin) && self.field(class, name).is_some() {
+                    let member = match role != Role::Callee && matches!(lang, Lang::Java | Lang::Kotlin | Lang::Rust) && self.field(class, name).is_some() {
                         true => None,
                         false => self.find_member(class, name),
                     };
@@ -2333,6 +2482,12 @@ impl<'a> Linker<'a> {
                             val.into_iter().map(|a| Alt { ty: Ty::Method(Box::new(a.ty), GETTER.into()), ..a }).collect()
                         }
                         None if let Some(inner) = self.inner_control(class, name) => one(Ty::Class(inner)),
+                        None if lang == Lang::Rust
+                            && role == Role::Callee
+                            && let Some(got) = self.rust_method(class, name) =>
+                        {
+                            got
+                        }
                         None => self.object_attr(class, name, &alt, role, line, env),
                     }
                 }
@@ -2507,9 +2662,10 @@ impl<'a> Linker<'a> {
             _ => callee,
         };
         let sharp = self.n.world.files[env.file].lang.has_spaces();
+        let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
-            if sharp && matches!(a.value.kind, ExprKind::Func(_)) {
+            if (sharp || rust) && matches!(a.value.kind, ExprKind::Func(_)) {
                 let through = matches!(function.kind, ExprKind::Attr(..));
                 let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
                 env.lambda = self.lambda_params(&callee, i, a, through, kotlin);
@@ -2522,7 +2678,7 @@ impl<'a> Linker<'a> {
             env.receiver = None;
         }
         if let ExprKind::Attr(container, method) = &function.kind
-            && matches!(method.as_str(), "append" | "add" | "appendleft")
+            && matches!(method.as_str(), "append" | "add" | "appendleft" | "push" | "push_back" | "push_front")
             && let Some(item) = given.first()
         {
             self.add_to(container, Vec::new(), item.clone(), env);
@@ -2556,8 +2712,17 @@ impl<'a> Linker<'a> {
                             && n.symbols[*f].defs.iter().any(|d| matches!(d, Def::Function(d) if has_decorator(d, "extension")))
                     };
                     let object = object.filter(|_| n.symbols[*f].kind == Kind::Method || extension());
-                    let val = self.returned_for(*f, object, typed.then_some(args.len()));
-                    self.with_passed(val, &call, env)
+                    // Rust: a function that gives what its caller gives it
+                    if rust
+                        && let Some(Def::Function(d)) = n.symbols[*f].defs.first()
+                        && let Some(returns) = &d.returns
+                        && mentions_given(returns)
+                    {
+                        self.given_back(returns, &given)
+                    } else {
+                        let val = self.returned_for(*f, object, typed.then_some(args.len()));
+                        self.with_passed(val, &call, env)
+                    }
                 }
                 Ty::Class(c) => {
                     self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
@@ -2592,6 +2757,14 @@ impl<'a> Linker<'a> {
                     container if self.n.world.files[env.file].lang.is_java_like() => {
                         crate::java::method(container, name).unwrap_or_else(|| method(container, name, &given))
                     }
+                    // Rust: `.map(|m| m.start())` gives what the closure gives back.
+                    container if rust && crate::rust::maps(name) && let Some(back) = closure_gives(&given) => match container {
+                        Ty::Each(_) if !matches!(name.as_ref(), "map_or" | "map_or_else" | "unwrap_or_else" | "or_else") => each(back),
+                        _ => back,
+                    },
+                    container if self.n.world.files[env.file].lang == Lang::Rust => {
+                        crate::rust::method(container, name).unwrap_or_else(|| method(container, name, &given))
+                    }
                     container if self.n.world.files[env.file].lang == Lang::Kotlin => crate::kotlin::method(container, name)
                         .or_else(|| crate::java::method(container, name))
                         .unwrap_or_else(|| method(container, name, &given)),
@@ -2607,6 +2780,36 @@ impl<'a> Linker<'a> {
             merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
         }
         out
+    }
+
+    /// Rust: what a function gives back that its caller gives it, as the result of the closure
+    /// that `timed(|| parse(text))` passes
+    fn given_back(&self, returns: &Expr, given: &[Val]) -> Val {
+        let at = |name: &str| name.strip_prefix(crate::rust::GIVEN).and_then(|i| i.parse::<usize>().ok()).and_then(|i| given.get(i));
+        match &returns.kind {
+            ExprKind::Name(n) => at(n).cloned().unwrap_or_default(),
+            ExprKind::Call(f, args) if args.is_empty() => match &f.kind {
+                ExprKind::Name(n) => at(n)
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|a| match &a.ty {
+                                Ty::Method(inner, name) if name == crate::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            ExprKind::Tuple(items) => one(Ty::Tuple(items.iter().map(|i| self.given_back(i, given)).collect())),
+            ExprKind::Index(base, items) if matches!(&base.kind, ExprKind::Name(n) if n == "tuple") => {
+                one(Ty::Tuple(items.iter().map(|i| self.given_back(i, given)).collect()))
+            }
+            ExprKind::Index(base, items) if matches!(&base.kind, ExprKind::Name(n) if n == "Vec") => {
+                each(items.first().map(|i| self.given_back(i, given)).unwrap_or_default())
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Remembers what a call gives to parameters that have no type hint.
@@ -2818,6 +3021,10 @@ impl<'a> Linker<'a> {
         let java = self.n.world.files[env.file].lang.is_jvm();
         let php = self.n.world.files[env.file].lang == Lang::Php;
         match &e.kind {
+            // Rust: what the caller gives, which a call works out
+            Name(n) if n.starts_with(crate::rust::GIVEN) => Vec::new(),
+            Index(..) if !std::ptr::eq(crate::rust::unbound(e), e) => self.hint(crate::rust::unbound(e), env),
+            Call(..) if mentions_given(e) => Vec::new(),
             Name(_) | Attr(..) => {
                 let mut out = Vec::new();
                 let mut places = self.place(e, env);
@@ -2893,6 +3100,7 @@ impl<'a> Linker<'a> {
         let pb = self.n.world.files[env.file].lang == Lang::PowerBuilder;
         let java = self.n.world.files[env.file].lang.is_jvm();
         let php = self.n.world.files[env.file].lang == Lang::Php;
+        let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let mut out = Vec::new();
         for f in self.place(base, env) {
             let got = match &f.target {
@@ -2926,6 +3134,12 @@ impl<'a> Linker<'a> {
                     // PHP: `array<int, Ship>` and `Ship[]`
                     "array" if php => each(keys.last().map(|k| self.hint(k, env)).unwrap_or_default()),
                     n if php => outside(n),
+                    // Rust: what its reader writes for a list and a map
+                    "Vec" if rust => each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default()),
+                    "HashMap" if rust => {
+                        let mut vals = keys.iter().map(|k| self.hint(k, env));
+                        one(Ty::Dict(vals.next().unwrap_or_default(), vals.next().unwrap_or_default()))
+                    }
                     "Optional" | "ClassVar" | "Final" | "Required" | "NotRequired" | "Mapped" | "ReadOnly" => {
                         keys.first().map(|k| self.hint(k, env)).unwrap_or_default()
                     }
@@ -3112,6 +3326,32 @@ fn given_to<'f>(f: &'f Function, skip: usize, args: &[Arg]) -> Vec<(&'f Param, u
         out.extend(param.map(|p| (p, i)));
     }
     out
+}
+
+/// Rust: what the last closure among the arguments gives back
+fn closure_gives(given: &[Val]) -> Option<Val> {
+    let back: Val = given
+        .iter()
+        .rev()
+        .find(|v| v.iter().any(|a| matches!(&a.ty, Ty::Method(_, n) if n == crate::rust::CALLED)))?
+        .iter()
+        .filter_map(|a| match &a.ty {
+            Ty::Method(inner, n) if n == crate::rust::CALLED => Some(Alt { ty: (**inner).clone(), ..a.clone() }),
+            _ => None,
+        })
+        .collect();
+    (!back.is_empty()).then_some(back)
+}
+
+/// Rust: whether a type that a function gives back names what its caller gives it
+fn mentions_given(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Name(n) => n.starts_with(crate::rust::GIVEN),
+        ExprKind::Call(f, _) => mentions_given(f),
+        ExprKind::Tuple(items) | ExprKind::List(items) => items.iter().any(mentions_given),
+        ExprKind::Index(base, items) => mentions_given(base) || items.iter().any(mentions_given),
+        _ => false,
+    }
 }
 
 fn better(hinted: Val, given: Val) -> Val {
