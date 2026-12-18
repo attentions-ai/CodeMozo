@@ -2162,7 +2162,7 @@ impl<'a> Linker<'a> {
             found = self.ruby_top(env, name);
         }
         // C: a function that no header the file includes declares is still the program's one.
-        if found.is_empty() && lang == Lang::C && !self.n.is_builtin(env.file, name) {
+        if found.is_empty() && matches!(lang, Lang::C | Lang::Cpp) && !self.n.is_builtin(env.file, name) {
             found = self.n.c_global(env.file, name);
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
@@ -2609,6 +2609,10 @@ impl<'a> Linker<'a> {
     }
 
     fn lookup(&self, env: &Env<'a>, name: &str, line: Line) -> Vec<Found> {
+        // C++: the line says which namespaces the code is in.
+        if self.n.world.files[env.file].lang == Lang::Cpp {
+            return self.n.lookup_at(env.file, name, line);
+        }
         match env.loading {
             true => self.n.lookup_at(env.file, name, line),
             false => self.n.lookup(env.file, name),
@@ -3078,8 +3082,13 @@ impl<'a> Linker<'a> {
                     }
                 }
                 Ty::Class(c) => {
-                    self.emit(env, *c, LinkKind::Call, e.line, likely, &alt.why);
-                    if let Some(init) = self.constructor(*c) {
+                    // C++: a constructor written in another file than its class is what the code
+                    // calls there, and the class is only named.
+                    let init = self.constructor(*c);
+                    let own = init.and_then(|i| self.n.c_home(i)).filter(|_| self.n.world.files[self.n.symbols[*c].file].lang == Lang::Cpp);
+                    let apart = own.is_some_and(|h| self.n.symbols[h].file != self.n.symbols[*c].file);
+                    self.emit(env, *c, if apart { LinkKind::Ref } else { LinkKind::Call }, e.line, likely, &alt.why);
+                    if let Some(init) = init {
                         self.emit(env, init, LinkKind::Call, e.line, likely, &alt.why);
                         self.pass(init, true, args, &given, env);
                         let call = Passing { function: init, object: Some(*c), line: e.line, args, given: &given };
@@ -3547,7 +3556,7 @@ impl<'a> Linker<'a> {
                     }
                     "list" | "List" | "set" | "Set" | "frozenset" | "FrozenSet" | "Sequence" | "Iterable" | "Iterator"
                     | "Collection" | "AsyncIterator" | "AsyncIterable" | "Generator" | "AsyncGenerator" | "deque"
-                    | "Deque" | "tuple" | "Tuple" | "MutableSequence" | "AbstractSet" => {
+                    | "Deque" | "tuple" | "Tuple" | "MutableSequence" | "AbstractSet" | crate::c::ARRAY => {
                         each(keys.first().map(|k| self.hint(k, env)).unwrap_or_default())
                     }
                     "dict" | "Dict" | "Mapping" | "MutableMapping" | "defaultdict" | "DefaultDict" | "OrderedDict" => {

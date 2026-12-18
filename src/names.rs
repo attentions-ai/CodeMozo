@@ -178,6 +178,8 @@ pub struct Names<'a> {
     c_homes: HashMap<SymId, SymId>,
     /// C: the repositories whose headers each file includes, itself or through other headers
     c_reach: RefCell<HashMap<FileId, Rc<HashSet<RepoId>>>>,
+    /// C: the files that each file includes, itself and through other headers
+    c_seen: RefCell<HashMap<FileId, Rc<HashSet<FileId>>>>,
     /// C: the file that each `#include` of a folder means, found once
     c_found: RefCell<HashMap<(RepoId, String, String), Where>>,
     /// Rust: how deep the search for a path goes, which a module that passes on its own names
@@ -185,6 +187,15 @@ pub struct Names<'a> {
     rust_depth: std::cell::Cell<usize>,
     /// Rust: the paths being worked out, so that a path that goes round stops at once
     rust_busy: RefCell<HashSet<(FileId, String)>>,
+}
+
+/// C++: the namespace that a name of a file is declared in
+fn cpp_space<'w>(world: &'w World, s: &Symbol) -> Option<&'w str> {
+    let file = &world.files[s.file];
+    if file.lang != Lang::Cpp {
+        return None;
+    }
+    file.module.spaces.iter().find(|(n, ..)| n == s.name()).map(|(_, space, _)| space.as_str())
 }
 
 /// C: how a function is marked: `declaration`, `macro`, or none for one with code, which a file
@@ -250,6 +261,7 @@ impl<'a> Names<'a> {
             c_defined: HashMap::new(),
             c_homes: HashMap::new(),
             c_reach: RefCell::default(),
+            c_seen: RefCell::default(),
             c_found: RefCell::default(),
             rust_depth: std::cell::Cell::new(0),
             rust_busy: RefCell::new(HashSet::new()),
@@ -392,13 +404,24 @@ impl<'a> Names<'a> {
     /// each declaration declares: the only one of the repository, or the only one in the folder of
     /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
     fn c_functions(&mut self) {
-        for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| f.lang == Lang::C) {
+        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
+        for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| c_like(f)) {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
             self.c_files.entry(name).or_default().push(id);
         }
         let mut declared = Vec::new();
+        let mut homes = Vec::new();
         for (id, s) in self.symbols.iter().enumerate() {
-            if s.kind != Kind::Function || self.world.files[s.file].lang != Lang::C || !self.symbols[s.parent.unwrap_or(id)].kind.eq(&Kind::Module) {
+            // C++: a member function declared in its class stands for the one written outside it,
+            // in a part of the class.
+            if s.kind == Kind::Method && self.world.files[s.file].lang == Lang::Cpp && c_mark(s) == Some(crate::c::DECLARATION) {
+                let parts = s.parent.map(|c| self.parts_of(c)).unwrap_or_default();
+                let defined: Vec<SymId> = parts.iter().filter_map(|p| self.member(*p, s.name())).filter(|m| c_mark(&self.symbols[*m]).is_none()).collect();
+                if let [one] = defined[..] {
+                    homes.push((id, one));
+                }
+            }
+            if s.kind != Kind::Function || !c_like(&self.world.files[s.file]) || !self.symbols[s.parent.unwrap_or(id)].kind.eq(&Kind::Module) {
                 continue;
             }
             match c_mark(s) {
@@ -408,10 +431,10 @@ impl<'a> Names<'a> {
             }
         }
         let stem = |path: &str| path.rsplit('/').next().unwrap_or(path).rsplit_once('.').map_or(String::new(), |(s, _)| s.to_string());
-        let mut homes = Vec::new();
         for d in declared {
             let decl = &self.symbols[d];
             let there = &self.world.files[decl.file];
+            let space = cpp_space(self.world, decl);
             let defined = |repo: &dyn Fn(RepoId) -> bool| -> Vec<SymId> {
                 self.c_defined
                     .get(&decl.qual)
@@ -419,6 +442,8 @@ impl<'a> Names<'a> {
                     .flatten()
                     .copied()
                     .filter(|s| repo(self.world.files[self.symbols[*s].file].repo))
+                    // C++: `void sail();` in namespace `a` is no function of namespace `b`.
+                    .filter(|s| cpp_space(self.world, &self.symbols[*s]) == space)
                     .filter(|s| !c_is_static(&self.symbols[*s]) || self.symbols[*s].file == decl.file)
                     .collect()
             };
@@ -447,7 +472,36 @@ impl<'a> Names<'a> {
         self.c_homes.extend(homes);
     }
 
+    /// C++: the class at a path of namespaces and classes, as `a.Ship` of `void a::Ship::sail()`
+    fn cpp_path(&self, file: FileId, path: &str) -> Vec<Found> {
+        let mut names = path.split('.');
+        let mut found = self.lookup(file, names.next().unwrap_or(""));
+        for name in names {
+            found = found
+                .into_iter()
+                .flat_map(|f| match f.target {
+                    Target::Space(space) => {
+                        let mut inner = self.space_member(file, &space, name);
+                        let deeper = format!("{space}.{name}");
+                        if inner.is_empty() && self.space_names.contains(&deeper) {
+                            inner.push(Found { target: Target::Space(deeper), likely: false, steps: Vec::new() });
+                        }
+                        inner
+                    }
+                    Target::Symbol(c) => self.member(c, name).map(|m| Found { target: Target::Symbol(m), likely: f.likely, steps: Vec::new() }).into_iter().collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+        }
+        found
+    }
+
     /// C: each declaration, with the function that defines it
+    /// C: the function that a declaration stands for, when it is written elsewhere
+    pub fn c_home(&self, id: SymId) -> Option<SymId> {
+        self.c_homes.get(&id).copied()
+    }
+
     pub fn c_homes(&self) -> impl Iterator<Item = (SymId, SymId)> + '_ {
         self.c_homes.iter().map(|(a, b)| (*a, *b))
     }
@@ -499,25 +553,57 @@ impl<'a> Names<'a> {
         if let Some(known) = self.c_reach.borrow().get(&file) {
             return known.clone();
         }
+        let repos: HashSet<RepoId> = self.c_closure(file).iter().map(|f| self.world.files[*f].repo).collect();
+        let repos = Rc::new(repos);
+        self.c_reach.borrow_mut().insert(file, repos.clone());
+        repos
+    }
+
+    /// C++: what a file's code sees through: the namespaces around the line, innermost first,
+    /// then its `#include`s and `using namespace` directives. Code of another file that
+    /// includes this one is in none of this file's namespaces. Without a line, every namespace
+    /// of the file counts.
+    fn cpp_stars(&self, file: FileId, stars: &[(usize, &'a str, Line)], line: Option<Line>, outside: bool) -> Vec<(usize, &'a str, Line)> {
+        let own = |s: &&(usize, &str, Line)| s.0 == crate::c::OWN;
+        if outside {
+            return stars.iter().filter(|s| !own(s)).copied().collect();
+        }
+        let Some(line) = line else { return stars.to_vec() };
+        let regions = &self.world.files[file].module.regions;
+        let inner = regions.iter().filter(|(a, b, _)| *a <= line && line <= *b).max_by_key(|(.., s)| s.len()).map(|(.., s)| s.as_str());
+        let mut chain = Vec::new();
+        let mut space = inner.unwrap_or("");
+        while !space.is_empty() {
+            chain.push(space);
+            space = space.rsplit_once('.').map_or("", |(up, _)| up);
+        }
+        let mut out: Vec<(usize, &'a str, Line)> = chain.iter().filter_map(|c| stars.iter().find(|s| own(s) && s.1 == *c)).copied().collect();
+        out.extend(stars.iter().filter(|s| !own(s)).copied());
+        out
+    }
+
+    /// C: the files that a file includes, itself and through the headers it includes
+    fn c_closure(&self, file: FileId) -> Rc<HashSet<FileId>> {
+        if let Some(known) = self.c_seen.borrow().get(&file) {
+            return known.clone();
+        }
         let mut seen = HashSet::new();
-        let mut repos = HashSet::new();
         let mut todo = vec![file];
         while let Some(f) = todo.pop() {
             if !seen.insert(f) {
                 continue;
             }
-            repos.insert(self.world.files[f].repo);
             for stmt in &self.world.files[f].module.body {
-                if let Stmt::From { dotted, all: true, .. } = stmt
+                if let Stmt::From { dotted, all: true, up: 0, .. } = stmt
                     && let Where::Found(found) = self.c_include(f, dotted)
                 {
                     todo.extend(found.into_iter().filter_map(|x| if let Target::File(g) = x.target { Some(g) } else { None }));
                 }
             }
         }
-        let repos = Rc::new(repos);
-        self.c_reach.borrow_mut().insert(file, repos.clone());
-        repos
+        let seen = Rc::new(seen);
+        self.c_seen.borrow_mut().insert(file, seen.clone());
+        seen
     }
 
     /// C: the function of this name that the program has, when no header the file includes
@@ -590,7 +676,8 @@ impl<'a> Names<'a> {
         let is_part = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "methods"));
         let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::new();
         for (id, s) in self.symbols.iter().enumerate() {
-            if s.kind != Kind::Class || world.files[s.file].lang != Lang::Rust || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
+            let lang = world.files[s.file].lang;
+            if s.kind != Kind::Class || !matches!(lang, Lang::Rust | Lang::Cpp) || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
                 continue;
             }
             // `impl Knot for crate::Hull` is for the type at that path.
@@ -602,6 +689,7 @@ impl<'a> Names<'a> {
                 _ => None,
             });
             let found = match at {
+                Some(path) if lang == Lang::Cpp => self.cpp_path(s.file, path),
                 Some(path) => match self.rust_module(s.file, path) {
                     Where::Found(found) => found,
                     Where::Missing(_) => Vec::new(),
@@ -913,6 +1001,10 @@ impl<'a> Names<'a> {
         let repo = self.world.files[file].repo;
         let mut near: [Vec<SymId>; 3] = Default::default();
         let mut others = Vec::new();
+        // C++: a file sees what the headers it includes declare. What only others declare, as an
+        // overload in a header it does not include, it sees only when nothing else is there.
+        let visible = (self.world.files[file].lang == Lang::Cpp).then(|| self.c_closure(file));
+        let mut unseen = Vec::new();
         for &f in self.spaces.get(space).and_then(|names| names.get(name)).into_iter().flatten() {
             let module = &self.world.files[f].module;
             if !module.spaces.iter().any(|(n, s, a)| n == name && s == space && arity.is_none_or(|want| *a == want)) {
@@ -923,7 +1015,7 @@ impl<'a> Names<'a> {
             let wanted = declared.clone().position(|(.., a)| arity.is_none_or(|want| *a == want)).unwrap_or(0);
             let bound = self.scopes[&self.modules[f]].names.get(name).into_iter().flatten();
             // PHP: a namespace also holds functions, and a Go package or PowerBuilder its variables too.
-            let go = matches!(self.world.files[f].lang, Lang::Go | Lang::PowerBuilder);
+            let go = matches!(self.world.files[f].lang, Lang::Go | Lang::PowerBuilder | Lang::Cpp);
             let classes: Vec<SymId> = bound
                 .filter_map(|b| match b.binding {
                     Binding::Symbol(s) if matches!(self.symbols[s].kind, Kind::Class | Kind::Function) => Some(s),
@@ -937,9 +1029,12 @@ impl<'a> Names<'a> {
             };
             // One part of a partial class stands for all of them.
             let list = match self.nearness(file, f) {
+                _ if visible.as_ref().is_some_and(|v| !v.contains(&f)) => &mut unseen,
                 3 => &mut others,
                 n => &mut near[n as usize],
             };
+            // C++: a function declared in a header is the one that a file of code defines.
+            let class = self.c_homes.get(&class).copied().unwrap_or(class);
             let known = |c: &SymId| *c == class || self.parts.get(c).is_some_and(|p| p.contains(&class));
             if !list.iter().any(known) {
                 list.push(class);
@@ -953,6 +1048,9 @@ impl<'a> Names<'a> {
             }
         }
         let found = |target, likely| Found { target: Target::Symbol(target), likely, steps: Vec::new() };
+        if near.iter().all(Vec::is_empty) && others.is_empty() && !unseen.is_empty() {
+            return unseen.into_iter().map(|c| found(c, true)).collect();
+        }
         // A project that the file's project does not refer to may still be the one, when its
         // project file says nothing.
         for (n, list) in near.into_iter().enumerate() {
@@ -966,11 +1064,15 @@ impl<'a> Names<'a> {
             return Vec::new();
         }
         let asks = &self.world.repos[repo].build_needs;
+        // C++: the file includes the headers of that repository.
+        let reach = (self.world.files[file].lang == Lang::Cpp).then(|| self.c_repos(file));
         let mut out: Vec<Found> = others
             .into_iter()
             .map(|c| {
-                let offers = &self.world.repos[self.world.files[self.symbols[c].file].repo].build_offers;
-                found(c, !offers.iter().any(|o| asks.contains(o)))
+                let there = self.world.files[self.symbols[c].file].repo;
+                let offers = &self.world.repos[there].build_offers;
+                let included = reach.as_ref().is_some_and(|r| r.contains(&there));
+                found(c, !included && !offers.iter().any(|o| asks.contains(o)))
             })
             .collect();
         if out.len() > 1 {
@@ -1028,7 +1130,9 @@ impl<'a> Names<'a> {
 
     /// C#: `space.name`, a type or a namespace inside a namespace
     pub fn space_attr(&self, file: FileId, space: &str, name: &str) -> Vec<Found> {
-        match self.from_import_in(file, 0, space, name, &mut Vec::new()) {
+        // C++: level 0 is an `#include`.
+        let up = if self.world.files[file].lang == Lang::Cpp { crate::c::SPACE } else { 0 };
+        match self.from_import_in(file, up, space, name, &mut Vec::new()) {
             Where::Found(found) => found,
             Where::Missing(_) => Vec::new(),
         }
@@ -1517,6 +1621,11 @@ impl<'a> Names<'a> {
             return Vec::new();
         }
         seen.push(key);
+        // C++: every name of a file counts on every line, and the line says which namespaces the
+        // code is in.
+        let cpp = self.world.files[file].lang == Lang::Cpp;
+        let cpp_line = if cpp { at } else { None };
+        let at = if cpp { None } else { at };
         // PHP: `\A.B.Ship`, a name written in full from the root
         if let Some(full) = name.strip_prefix('\\')
             && self.world.files[file].lang == Lang::Php
@@ -1571,7 +1680,11 @@ impl<'a> Names<'a> {
             Lang::Rust | Lang::Ruby | Lang::C | Lang::Cpp => false,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
-            for &(up, dotted, line) in &scope.stars {
+            let stars = match cpp {
+                true => self.cpp_stars(file, &scope.stars, cpp_line, outside),
+                false => scope.stars.clone(),
+            };
+            for &(up, dotted, line) in &stars {
                 let step = Step { file, line, what: "passed on by import *" };
                 let found = with_step(self.from_import_in(file, up, dotted, name, seen), step);
                 out.extend(found.into_iter().filter(|f| !matches!(f.target, Target::Outside(_))));
@@ -1727,7 +1840,7 @@ impl<'a> Names<'a> {
         if from.lang == Lang::Rust {
             return self.rust_module(file, dotted);
         }
-        if from.lang == Lang::C {
+        if from.lang == Lang::C || from.lang == Lang::Cpp && up != crate::c::SPACE && up != crate::c::OWN {
             return self.c_include(file, dotted);
         }
         if from.lang.has_spaces() {
