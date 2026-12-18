@@ -35,7 +35,8 @@ fn an_answer_about_an_address_makes_the_link() {
     };
     let (before, asked) = web(&Answers::default());
     let choices = |name: &str| asked.iter().find(|(n, _)| n == name).map(|(_, choices)| choices.join(" "));
-    assert_eq!(asked.len(), 5);
+    assert_eq!(asked.len(), 6);
+    assert_eq!(choices("page_address").as_deref(), Some("manifest-api"));
     assert_eq!(choices("papers_url").as_deref(), Some("document-store/document-desk"));
     assert_eq!(choices("customs_api_url").as_deref(), Some("document-store/document-desk/customs/check"));
     assert_eq!(choices("elevator_vendor_url").as_deref(), Some("cranes"));
@@ -47,6 +48,34 @@ fn an_answer_about_an_address_makes_the_link() {
     assert_eq!(new, [(store, 35, "stamp"), (store, 40, "check_customs")]);
     let left: Vec<&str> = asked.iter().map(|(name, _)| &**name).collect();
     assert_eq!(left, ["crate_scales_url", "tides_url"]);
+}
+
+/// A path alone, in the code of a web page, goes to the address of the page. Once that is known, the
+/// calls are links, and the fields of what the route answers are paired with those the page reads.
+#[test]
+fn an_answer_about_the_address_of_a_page_makes_the_links_and_pairs_the_fields() {
+    let worlds = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds");
+    let world = world::load(&[worlds.join("harbor")], "").unwrap();
+    let holds = |answers: &Answers| {
+        let map = link::link(&world, answers).unwrap();
+        let mut links: Vec<String> = map
+            .links
+            .iter()
+            .filter(|l| score::place(&map, l.from).starts_with("deck-ui/") && map.symbols[l.to].qual.to_lowercase().contains("hold"))
+            .filter(|l| score::place(&map, l.to).starts_with("manifest-api/"))
+            .map(|l| format!("{} {}:{} {}", l.kind.as_str(), score::place(&map, l.from), l.line, map.symbols[l.to].qual))
+            .collect();
+        links.sort();
+        let asked = map.questions.iter().any(|q| q.name == codezen::link::PAGE_ADDRESS);
+        (links, asked)
+    };
+    assert_eq!(holds(&Answers::default()), (Vec::new(), true));
+    let (links, asked) = holds(&Answers::load(&worlds.join("harbor.answers.toml")).unwrap());
+    assert_eq!(links, [
+        "web deck-ui/src/api/manifests.ts:33 read_hold",
+        "web deck-ui/src/app/hold.service.ts:8 read_hold"
+    ]);
+    assert!(!asked);
 }
 
 /// The same answers file says whose tables the SQL of a repository uses.

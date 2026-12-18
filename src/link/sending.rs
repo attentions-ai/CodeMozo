@@ -8,6 +8,12 @@ use crate::web::{Ask, Entry, Mount, RouteAt};
 /// Web calls that the same function makes with different addresses. More says nothing.
 const MOST_SENDS: usize = 8;
 
+/// The client that `axios.create()` makes
+const AXIOS: &str = "axios";
+
+/// What a path without an address, as `fetch("/ships/1")`, is sent to: the address of the page
+pub const PAGE_ADDRESS: &str = "page_address";
+
 /// One call of a function that was read
 pub(super) struct Passing<'c> {
     pub function: SymId,
@@ -424,10 +430,14 @@ impl<'a> Linker<'a> {
         client: Option<(&str, &Text)>,
         verb: &str,
         line: Line,
-        args: &[Arg],
+        args: &'a [Arg],
         given: &[Val],
         env: &mut Env<'a>,
     ) {
+        // An axios client takes what to send as one object.
+        if client.is_some_and(|(class, _)| class == AXIOS) && verb == "request" {
+            return self.axios_config(client, line, args, given, env);
+        }
         let (method, url) = match verb {
             "request" | "stream" | "build_request" => {
                 (arg(args, given, "method", Some(0)), arg(args, given, "url", Some(1)))
@@ -440,17 +450,91 @@ impl<'a> Linker<'a> {
             (None, "ws_connect" | "websocket_connect" | "connect") => known_text("WS"),
             (None, _) => known_text(&verb.to_uppercase()),
         };
+        self.send_to(client, &methods, url, url_val, line, env);
+    }
+
+    fn send_to(&mut self, client: Option<(&str, &Text)>, methods: &Val, url: &Expr, url_val: &Val, line: Line, env: &mut Env<'a>) {
         let step = self.step(env, line, "web call sent here");
+        let script = self.n.world.files[env.file].lang == Lang::TypeScript;
         for url in self.texts(url, url_val, env) {
-            for method in &methods {
+            for method in methods {
                 let (Ty::Text(method), Ty::Text(text)) = (&method.ty, &url.ty) else { continue };
                 let mut why = url.why.clone();
                 why.push(step.clone());
-                let base = client.map(|(_, base)| base.clone()).unwrap_or_default();
+                let mut base = client.map(|(_, base)| base.clone()).unwrap_or_default();
+                // In a browser, `/ships/1` goes to the address of the page.
+                let relative = matches!(text.0.first(), Some(Piece::Known(t)) if t.starts_with('/'));
+                if script && base.0.is_empty() && relative {
+                    base = Text::unknown(self.n.world.files[env.file].repo, PAGE_ADDRESS);
+                }
                 let send = Send { method: method.clone(), base, url: text.clone(), likely: url.likely, why };
                 self.send(send, line, env);
             }
         }
+    }
+
+    /// The value of a key of an object that a call gets, as `method` in `fetch(url, { method: "POST" })`
+    fn option(&mut self, given: Option<&'a Arg>, key: &str, env: &mut Env<'a>) -> Option<(&'a Expr, Val)> {
+        let ExprKind::Dict(pairs) = &given?.value.kind else { return None };
+        let named = |k: &Expr| matches!(&k.kind, ExprKind::Text(t) | ExprKind::Name(t) if t == key);
+        let value = pairs.iter().find(|(k, _)| k.as_ref().is_some_and(named)).map(|(_, v)| v)?;
+        let val = self.expr(value, Role::Use, env);
+        Some((value, val))
+    }
+
+    /// `axios({ url, method })`, `axios(url, { method })` and `client.request({ url, method })`
+    fn axios_config(&mut self, client: Option<(&str, &Text)>, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) {
+        let first = args.first();
+        let (url, method) = match first.map(|a| &a.value.kind) {
+            Some(ExprKind::Dict(_)) => (self.option(first, "url", env), self.option(first, "method", env)),
+            Some(_) => (Some((&args[0].value, given.first().cloned().unwrap_or_default())), self.option(args.get(1), "method", env)),
+            None => return,
+        };
+        let Some((url, url_val)) = url else { return };
+        let methods = match method {
+            Some((e, val)) => self.texts(e, &val, env),
+            None => known_text("GET"),
+        };
+        self.send_to(client, &methods, url, &url_val, line, env);
+    }
+
+    /// JavaScript and TypeScript: `fetch`, axios, and Angular's `HttpClient`
+    fn script_call(&mut self, name: &str, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Option<Val> {
+        let result = || one(Ty::Result(name.to_string()));
+        let name = name.replace("axios.default", AXIOS);
+        match name.as_str() {
+            "builtins.fetch" => {
+                let Some((url, url_val)) = arg(args, given, "url", Some(0)) else { return Some(result()) };
+                let methods = match self.option(args.get(1), "method", env) {
+                    Some((e, val)) => self.texts(e, &val, env),
+                    None => known_text("GET"),
+                };
+                self.send_to(None, &methods, url, url_val, line, env);
+                return Some(result());
+            }
+            "axios" | "axios.request" => {
+                self.axios_config(None, line, args, given, env);
+                return Some(result());
+            }
+            "axios.create" => {
+                let base = self.option(args.first(), "baseURL", env);
+                let Some((e, val)) = base else { return Some(one(Ty::Client(AXIOS.into(), Text::default()))) };
+                let mut out = Vec::new();
+                for alt in self.texts(e, &val, env) {
+                    if let Ty::Text(base) = alt.ty {
+                        merge(&mut out, vec![Alt { ty: Ty::Client(AXIOS.into(), base), ..alt }]);
+                    }
+                }
+                return Some(out);
+            }
+            _ => {}
+        }
+        let (owner, last) = name.rsplit_once('.').unwrap_or(("", &name));
+        if matches!(owner, "axios" | "@angular/common/http.HttpClient") && is_verb(last) {
+            self.web_call(None, last, line, args, given, env);
+            return Some(result());
+        }
+        None
     }
 
     /// Outside functions and classes that matter for web calls
@@ -462,6 +546,11 @@ impl<'a> Linker<'a> {
         given: &[Val],
         env: &mut Env<'a>,
     ) -> Option<Val> {
+        if self.n.world.files[env.file].lang == Lang::TypeScript
+            && let Some(val) = self.script_call(name, line, args, given, env)
+        {
+            return Some(val);
+        }
         if CLIENTS.contains(&name) {
             let mut out = Vec::new();
             for (key, place) in [("app", Some(0)), ("transport", None), ("base_url", Some(0))] {

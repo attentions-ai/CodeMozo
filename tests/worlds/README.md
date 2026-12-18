@@ -30,6 +30,9 @@ A few rules:
 - A web call belongs to the line where the full path is known. When a helper gets the path or the
   address from its callers, each caller has the link.
 - An address that the code sets to an outside host is no use of ours, so it needs no mark.
+- In JavaScript and TypeScript, `fetch`, axios and Angular's `HttpClient` make web calls. A path alone,
+  as `fetch("/api/holds/1")`, goes to the address of the page, which the code does not say: the user can
+  answer it as `page_address`.
 - A constructor does not override the one above it, because nobody calls it through the parent.
 - In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
   partial parts is the part in the first file by path.

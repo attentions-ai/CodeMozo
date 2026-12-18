@@ -5,3 +5,6 @@ elevator_vendor_url = "outside"
 
 [berths]
 database = "dockyard-db"
+
+[deck-ui]
+page_address = "manifest-api"

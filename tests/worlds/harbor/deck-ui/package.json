@@ -1,0 +1,7 @@
+{
+  "name": "deck-ui",
+  "dependencies": {
+    "@angular/common": "17.0.0",
+    "axios": "1.0.0"
+  }
+}

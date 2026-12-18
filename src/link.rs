@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod sending;
+pub use sending::PAGE_ADDRESS;
 use sending::*;
 
 /// Code that calls code that calls code: following it needs a deep stack.
