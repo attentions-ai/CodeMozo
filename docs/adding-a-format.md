@@ -1,7 +1,7 @@
 # Adding a format
 
 This is how to add a file format to CodeZen: a file that is not code but says how code runs, as a `.env` file,
-Docker Compose, Kubernetes or `appsettings.json`. With Claude Code, type `/add-format Dockerfile` and it walks
+Docker Compose, Kubernetes or Helm. With Claude Code, type `/add-format <format>` and it walks
 you through these steps. Read `CLAUDE.md` first: its rules hold for every step.
 
 ## What a format gives
@@ -29,21 +29,26 @@ needs nothing new in the core.
 
 The map keeps the name and line of each setting, never its value, because a value may be a password.
 
-## Which formats are ready to add
+## Which formats are built, and which are ready to add
 
 A format is ready when everything it says fits in a `Config` and one of the rules above. Others need a new
 rule in the core first: ask a maintainer, and do not start them.
 
-| Format | Ready? | What it needs |
+| Format | State | What it needs |
 |---|---|---|
-| Dockerfile (`ENV`) | Yes | Settings of no service: they count for the code in the Dockerfile's folder |
-| Other files of `NAME=value` lines, as `.flaskenv` | Yes | The same |
-| Workflows of CI, as GitHub Actions (`env:`) | No | A rule that a workflow's settings count for the code it runs |
-| Kubernetes, Helm | No | A rule for which code a Deployment runs. Its image is only a name. |
-| `appsettings.json` (.NET) | No | C# reads `Configuration["Ships:Port"]`, which no language reads yet |
-| `application.yml`, `.properties` (Spring) | No | Java reads `@Value("${ships.port}")`, and Spring finds `SHIPS_PORT` too |
-| OpenAPI, Protobuf, GraphQL | No | `Config` cannot say what a route or a message is yet |
-| Terraform | No | The same |
+| `.env` files | Built | |
+| Docker Compose | Built | |
+| `.flaskenv` | Built | Read as a `.env` file |
+| Dockerfile (`ENV`) | Built | Only the stages of the image that runs count |
+| Other files of `NAME=value` lines | Ready | Settings of no service, as in `.env` |
+| Workflows of CI, as GitHub Actions (`env:`) | Not ready | A rule that a workflow's settings count for the code it runs |
+| Kubernetes | Built | A container's code is found from a file that builds its image |
+| Skaffold | Built | Says which code each image is built from |
+| Helm | Not ready | A chart's templates are not YAML until Helm fills them in |
+| `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
+| `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
+| OpenAPI, Protobuf, GraphQL | Not ready | `Config` cannot say what a route or a message is yet |
+| Terraform | Not ready | The same |
 
 ## The steps
 
@@ -66,14 +71,14 @@ Never write a parser. Use one of these:
 
 ### 3. The folder and its Spec
 
-Make `src/format/<format>/mod.rs`. Its first lines are the Spec:
+Make `src/format/<format>/mod.rs`. Its first lines are the Spec, as in `src/format/env/mod.rs`:
 
 ```rust
-pub static SPEC: Spec = Spec { name: "Dockerfile", claims, read };
+pub static SPEC: Spec = Spec { name: ".env", claims, read };
 
-/// `Dockerfile` and `api.Dockerfile`
+/// `.env`, `.env.local`, `.env.example`, `lantern.env` and Flask's `.flaskenv`
 fn claims(name: &str) -> bool {
-    name == "Dockerfile" || name.ends_with(".Dockerfile")
+    name == ".env" || name == ".flaskenv" || name.starts_with(".env.") || name.len() > 4 && name.ends_with(".env")
 }
 ```
 
@@ -85,8 +90,8 @@ that turns out to be something else gives an empty `Config`.
 
 ### 4. Two lines in the list
 
-In `src/format/mod.rs`, add `pub mod dockerfile;` to the `mod` lines and `Dockerfile => dockerfile::SPEC,` to
-`formats!`. The first format that claims a file reads it.
+In `src/format/mod.rs`, add `pub mod <format>;` to the `mod` lines and `<Format> => <format>::SPEC,` to
+`formats!`, as the formats there do. The first format that claims a file reads it.
 
 ### 5. Tests for the reader
 
@@ -115,8 +120,9 @@ in the pull request. A maintainer adds it to the core in its own pull request. D
 `src/settings.rs`, `src/format/mod.rs` or another core file in a format's pull request.
 
 The same holds for how code reads a setting. Each language lists its ways in its Spec: `settings` for
-functions such as Python's `os.getenv`, and `setting_maps` for objects such as `os.environ`. A language's
-own pull request adds them.
+functions such as Go's `os.Getenv("PORT")`, `setting_maps` for objects whose items are settings, as Ruby's
+`ENV["PORT"]`, and `setting_objects` for objects whose fields are settings, as `process.env.PORT`. A
+language's own pull request adds them.
 
 ### 8. Check it on public code
 

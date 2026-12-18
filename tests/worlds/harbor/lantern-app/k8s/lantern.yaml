@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lantern
+spec:
+  template:
+    spec:
+      containers:
+        - name: lantern
+          image: lantern
+          env:
+            - name: LANTERN_WICK
+              value: long

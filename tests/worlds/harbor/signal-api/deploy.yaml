@@ -1,0 +1,7 @@
+# A group of settings that no workload takes. It reaches no code, though it sits beside the code.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lamp-config
+data:
+  SIGNAL_HUE: red

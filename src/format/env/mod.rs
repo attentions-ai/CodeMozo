@@ -5,11 +5,11 @@ use super::{Config, Setting, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node, Parser};
 
-pub static SPEC: Spec = Spec { name: ".env", claims, read };
+pub static SPEC: Spec = Spec { name: ".env", claims, read, home: super::folder };
 
-/// `.env`, `.env.local`, `.env.example` and `lantern.env`
+/// `.env`, `.env.local`, `.env.example`, `lantern.env` and Flask's `.flaskenv`
 fn claims(name: &str) -> bool {
-    name == ".env" || name.starts_with(".env.") || name.len() > 4 && name.ends_with(".env")
+    name == ".env" || name == ".flaskenv" || name.starts_with(".env.") || name.len() > 4 && name.ends_with(".env")
 }
 
 fn read(source: &str) -> Config {
@@ -25,10 +25,10 @@ fn read(source: &str) -> Config {
             let Some(name) = one.child_by_field_name("name") else { continue };
             let text = |n: Node| n.utf8_text(source.as_bytes()).unwrap_or_default().to_string();
             let value = one.child_by_field_name("value").map(|v| unquoted(&text(v)));
-            settings.push(Setting { name: text(name), line: one.start_position().row as Line + 1, value, service: None });
+            settings.push(Setting { name: text(name), line: one.start_position().row as Line + 1, value, service: None, group: None });
         }
     }
-    Config { settings, services: Vec::new() }
+    Config { settings, ..Config::default() }
 }
 
 /// The assignments of one line: `A=1`, `export A=1`, `A=1 B=2`, and `A=two words`, which the shell

@@ -73,9 +73,16 @@ Go through every field of `Spec` in `src/lang/mod.rs`. Each has a comment that s
 the languages it holds for. Set the ones that hold for your language, and leave out the rest. Compare with the
 Spec of the language you started from.
 
-If the language reads settings, as environment variables, list how in `settings` (as Python's `os.getenv`) and
-`setting_maps` (as `os.environ`), and read one in your test repositories, with a `.env` file beside it. If the
-mark still fails, the linker does not reach that call in your language yet: write it down for the pull request.
+If the language reads settings, as environment variables, list how in `settings` (functions, as Go's
+`os.Getenv`), `setting_maps` (objects whose items are settings, as Ruby's `ENV["PORT"]`) and `setting_objects`
+(objects whose fields are settings, as `process.env.PORT`). Write each as the code writes it, with dots between
+the parts: `std.env.var` for Rust's `std::env::var`. A call with no arguments is written with its brackets, as
+Java's `System.getenv().get` for the map of all settings. A function that passes its own parameter to one of
+these, as `mustEnv(key)`, is followed by the core: its callers read the setting they name. Read one in your test
+repositories, with a `.env` file beside it, as `rope-app/tide.go` does. If the mark still fails, the reader may
+not keep the name of the setting, or the linker does not reach that call in your language yet: write it down for
+the pull request. Libraries that read settings in their own way have their own fields: `setting_annotations` and
+`settings_classes` for Spring in Java and Kotlin, and `setting_sections` for .NET's configuration in C#.
 
 For a language that is now at the shallow depth, its folder is already there: replace `..Spec::SHALLOW`, the
 `shallow` field and `SHALLOW`, and delete `query.scm` once your reader works. Its tests in `src/lang/shallow.rs`

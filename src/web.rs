@@ -9,6 +9,7 @@ use crate::ask::{Answer, Answers};
 use crate::facts::Line;
 use crate::map::{AddressUse, Link, LinkKind, MapFile, Question, Unresolved};
 use crate::names::{Names, Step, SymId};
+use crate::settings::Addresses;
 use crate::text::{Piece, Site, Text, Unknown, words};
 use crate::world::{FileId, RepoId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -343,8 +344,13 @@ struct Target {
 struct About {
     /// Small words of the names that the address has
     words: Vec<String>,
-    /// Only this repository, because the user said so
+    /// Only this repository, because the user said so, or a setting gives the address of a
+    /// service built from it
     only: Option<RepoId>,
+    /// What shows that it is only that repository, when the user did not say so
+    because: Option<&'static str>,
+    /// Where a setting gives the address, and the service that the address names
+    why: Vec<Step>,
 }
 
 enum Outcome {
@@ -365,10 +371,32 @@ struct Choice {
 struct Matcher<'a> {
     n: &'a Names<'a>,
     traffic: &'a Traffic,
+    /// The addresses that settings give
+    addresses: &'a Addresses,
     apps: Vec<App>,
     gateways: Vec<Gateway>,
     /// Words that only a few repositories have in their name
     repo_words: Vec<Vec<String>>,
+}
+
+/// Where an address that a setting gives goes
+enum Given {
+    Outside,
+    /// A service built from the code of a repository
+    Service { repo: RepoId, path: String, why: Vec<Step> },
+    /// A host that names no such service
+    Host { host: String, path: String, why: Vec<Step> },
+}
+
+impl Given {
+    fn same(&self, other: &Given) -> bool {
+        match (self, other) {
+            (Given::Outside, Given::Outside) => true,
+            (Given::Service { repo: a, path: p, .. }, Given::Service { repo: b, path: q, .. }) => a == b && p == q,
+            (Given::Host { host: a, path: p, .. }, Given::Host { host: b, path: q, .. }) => a == b && p == q,
+            _ => false,
+        }
+    }
 }
 
 const MOST_CHOICES: usize = 5;
@@ -383,9 +411,10 @@ pub struct Followed {
     pub files: Vec<MapFile>,
 }
 
-pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers) -> Followed {
+/// `files` says where the files that web calls need for their proof start in the map.
+pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addresses, files: usize) -> Followed {
     let mut out = Followed::default();
-    let matcher = Matcher::new(n, traffic, &mut out.files);
+    let matcher = Matcher::new(n, traffic, addresses, &mut out.files, files);
     let mut questions: BTreeMap<(RepoId, String), Question> = BTreeMap::new();
     let nobody_calls = |(waits, _): &&(Vec<SymId>, Ask)| !waits.iter().any(|f| traffic.reached.contains(f));
     let alone = traffic.waiting.iter().filter(nobody_calls).map(|(_, ask)| ask);
@@ -409,7 +438,7 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers) -> Followed {
 }
 
 impl<'a> Matcher<'a> {
-    fn new(n: &'a Names<'a>, traffic: &'a Traffic, files: &mut Vec<MapFile>) -> Self {
+    fn new(n: &'a Names<'a>, traffic: &'a Traffic, addresses: &'a Addresses, files: &mut Vec<MapFile>, first: usize) -> Self {
         let world = n.world;
         let mut sites: Vec<Site> = traffic.routers.iter().filter(|(_, (is_app, _))| *is_app).map(|(s, _)| *s).collect();
         sites.sort();
@@ -432,7 +461,7 @@ impl<'a> Matcher<'a> {
         for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && a.routes.iter().any(Route::is_forward)) {
             let mut list = Vec::new();
             for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
-                let file = world.files.len() + files.len();
+                let file = first + files.len();
                 files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
                 list.extend(yaml.entries.iter().map(|e| Behind {
                     name: e.name.clone(),
@@ -442,7 +471,7 @@ impl<'a> Matcher<'a> {
             }
             gateways.push(Gateway { app: i, list });
         }
-        Matcher { n, traffic, apps, gateways, repo_words }
+        Matcher { n, traffic, addresses, apps, gateways, repo_words }
     }
 
     fn forwards(&self, function: SymId) -> bool {
@@ -603,6 +632,20 @@ impl<'a> Matcher<'a> {
                     about.only = self.n.world.repos.iter().position(|r| r.name == *repo);
                     start = parts(path);
                 }
+                None if let Some(given) = self.configured(u) => match given {
+                    Given::Outside => return None,
+                    Given::Service { repo, path, why } => {
+                        about.only = Some(repo);
+                        about.because = Some("a setting gives the address of this service");
+                        about.why = why;
+                        start = parts(&path);
+                    }
+                    Given::Host { host, path, why } => {
+                        about.words.extend(words(&host));
+                        about.why = why;
+                        start = parts(&path);
+                    }
+                },
                 None => {
                     if let Some(default) = &u.default {
                         let (host, path) = split_host(default);
@@ -624,7 +667,37 @@ impl<'a> Matcher<'a> {
             Path::None => start,
             Path::Parts(p) => start.into_iter().chain(p.iter().cloned()).collect(),
         };
-        Some(self.in_services(&about, &parts, method))
+        let mut outcome = self.in_services(&about, &parts, method);
+        if let Outcome::Found(targets) = &mut outcome {
+            for target in targets {
+                target.why.splice(0..0, about.why.iter().cloned());
+            }
+        }
+        Some(outcome)
+    }
+
+    /// What the settings say about an address that the code takes from one, when they all agree
+    fn configured(&self, u: &Unknown) -> Option<Given> {
+        let all = self.addresses.get(&(u.repo, u.name.to_lowercase()))?;
+        let mut out: Option<Given> = None;
+        for address in all {
+            let (host, path) = split_host(&address.value);
+            let mut why = address.why.clone();
+            let given = match &address.service {
+                Some((repo, named)) => {
+                    why.extend(named.iter().cloned());
+                    Given::Service { repo: *repo, path: path.to_string(), why }
+                }
+                None if is_public(host) => Given::Outside,
+                None => Given::Host { host: host.to_string(), path: path.to_string(), why },
+            };
+            match &out {
+                None => out = Some(given),
+                Some(old) if old.same(&given) => {}
+                Some(_) => return None,
+            }
+        }
+        out
     }
 
     fn in_services(&self, about: &About, parts: &[Part], method: Option<&str>) -> Outcome {
@@ -726,7 +799,7 @@ impl<'a> Matcher<'a> {
     /// Something other than the path shows that this is the service.
     fn shows(&self, about: &About, app: usize, parts: &[Part]) -> Option<&'static str> {
         if about.only.is_some() {
-            return Some("you said that the address is this service");
+            return Some(about.because.unwrap_or("you said that the address is this service"));
         }
         let repo = &self.repo_words[self.apps[app].repo];
         let Part::Known(first) = parts.first()? else { return None };
@@ -767,7 +840,7 @@ impl<'a> Matcher<'a> {
                 let (host, path) = split_host(&b.address);
                 let mut next = crate::web::parts(path);
                 next.extend_from_slice(&parts[at + 1..]);
-                let about = About { words: words(name).into_iter().chain(words(host)).collect(), only: None };
+                let about = About { words: words(name).into_iter().chain(words(host)).collect(), ..About::default() };
                 match self.direct(&about, &next, method) {
                     Outcome::Found(all) => {
                         for mut t in all {

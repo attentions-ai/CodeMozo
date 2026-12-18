@@ -46,6 +46,7 @@ pub static SPEC: Spec = Spec {
     modules: Modules::Include,
     includes: true,
     declares: true,
+    settings: &["getenv", "secure_getenv"],
     ..Spec::DEFAULT
 };
 
@@ -63,6 +64,7 @@ pub static CPP: Spec = Spec {
     space_variables: true,
     classes_in_parts: true,
     declares: true,
+    settings: &["getenv", "std.getenv", "secure_getenv"],
     ..Spec::DEFAULT
 };
 
@@ -1923,7 +1925,13 @@ impl<'s> Reader<'s> {
                 Func(Box::new(f))
             }
             "number_literal" => self.text(node).parse().map_or(Plain, Int),
-            "string_literal" | "concatenated_string" | "raw_string_literal" => Text(String::new()),
+            // `"PORT"`: its words, which say which setting `getenv("PORT")` reads. A string with an
+            // escape, or one joined from pieces, keeps no words.
+            "string_literal" => match &children(node)[..] {
+                [one] if one.kind() == "string_content" => Text(self.text(*one).to_string()),
+                _ => Text(String::new()),
+            },
+            "concatenated_string" | "raw_string_literal" => Text(String::new()),
             "char_literal" => Plain,
             "true" | "false" | "null" => Plain,
             "parenthesized_expression" => return children(node).into_iter().next().map_or(Expr { line, kind: Plain }, |c| self.expr(c)),

@@ -184,11 +184,22 @@ pub struct Spec {
     /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
     /// methods that most languages share give
     pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
-    /// Outside functions that read a setting named by their first argument, as Python's
-    /// `os.getenv("PORT")`
+    /// Outside functions that read a setting named by their first argument, by the dotted name the
+    /// code calls them by, as Go's `os.Getenv("PORT")`
     pub settings: &'static [&'static str],
-    /// Outside objects whose items are settings, as Python's `os.environ["PORT"]`
+    /// Outside objects whose items are settings, as Ruby's `ENV["PORT"]`
     pub setting_maps: &'static [&'static str],
+    /// Outside objects whose fields are settings, as `process.env.PORT` in JavaScript
+    pub setting_objects: &'static [&'static str],
+    /// Outside types whose objects read settings by name, in sections, as .NET's `IConfiguration`:
+    /// `config["Ships:Port"]`, `config.GetSection("Ships")["Port"]`. A name that ends in one of
+    /// them counts too, as `builder.Configuration`.
+    pub setting_sections: &'static [&'static str],
+    /// Outside annotations whose text names settings as `${ships.port}`, as Spring's `@Value`
+    pub setting_annotations: &'static [&'static str],
+    /// Outside annotations of a class whose fields are settings, under the prefix that it gives, as
+    /// Spring's `@ConfigurationProperties(prefix = "ships")`
+    pub settings_classes: &'static [&'static str],
     /// What a method of a standard list or map gives the function passed to it, as the ship that
     /// Dart's `ships.where((s) => ...)` gives `s`. A language with this gives types to the
     /// parameters of the functions that its calls pass, as C# and Java do.
@@ -248,6 +259,10 @@ impl Spec {
         methods: None,
         settings: &[],
         setting_maps: &[],
+        setting_objects: &[],
+        setting_sections: &[],
+        setting_annotations: &[],
+        settings_classes: &[],
         passes_items: None,
         typed: false,
     };

@@ -195,15 +195,32 @@ Tables in databases are followed too:
   of one around it. When the column is in more than one of the tables, CodeZen says so and does not
   choose. `breaks berths.depth` asks for a column by its table.
 
-Settings are followed too. Code that reads a setting, as `os.getenv("LOG_LEVEL")` or a field of a pydantic
-settings class, is linked to each line that sets it for that code: in a `.env` file in its folder or a folder
-above, and in a Docker Compose service, in any repository, that is built from that code. A setting of the same
-name somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming
-a setting shows the files that still set the old name, and the code that no longer gets it.
+Settings are followed too. Code that reads a setting, as `os.getenv("LOG_LEVEL")`, a field of a pydantic settings
+class, `process.env.LOG_LEVEL`, Go's `os.Getenv`, Java's `System.getenv` or the like in C#, PHP, Ruby, Rust, C and
+C++, is linked to each line that sets it for that code: in a `.env` file or a Dockerfile's `ENV` in its folder or a
+folder above, and in a Docker Compose service, in any repository, that is built from that code. Code that gives the
+name to a function of its own that reads it, as `must_env("PORT")`, reads it too. A setting of the same name
+somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming a setting
+shows the files that still set the old name, and the code that no longer gets it.
 
-Not yet: settings in Kubernetes, Helm, `appsettings.json` and Spring's files, settings read by languages other
-than Python, a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs,
-web calls made through a generated client, and web calls from the other languages.
+Spring's `application.yml` and `application.properties` count for the code of their module, read with
+`@Value("${ships.port}")` or a class with `@ConfigurationProperties`, and .NET's `appsettings.json` counts for the
+code of its project, read with `Configuration["Ships:Port"]`, `GetValue` or `GetSection`. Each is found by the
+names its library finds, so `SHIPS_MAXLOAD` in a `.env` file counts for Spring's `ships.max-load`, and
+`Ships__Port` for .NET's `Ships:Port`. A program's settings also count for the projects it is built with, as the
+.NET library that reads the connection string of the program that runs it.
+
+Kubernetes manifests count as well. A container of a Deployment, a StatefulSet, a Job or the like gets the settings
+of its `env`, and all the settings of each ConfigMap or Secret that its `envFrom` names. Its image is only a name,
+so the settings reach code only when a file of the repositories builds that image: a Docker Compose service with
+both `image:` and `build:`, or an image of Skaffold. The values of a Secret are not read at all.
+
+When a setting gives an address, as `SIGNAL_URL: http://signal-api:8000`, and `signal-api` is a service of the same
+Compose file, a web call made to that address is linked to the route of the code that the service is built from.
+
+Not yet: settings in Helm, the code of an image that only a CI workflow builds, a .NET class of options bound with
+`Configure<T>`, a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs, web
+calls made through a generated client, and web calls from the other languages.
 
 [The design](docs/design.md) explains the rules.
 

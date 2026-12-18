@@ -34,6 +34,11 @@ pub static SPEC: Spec = Spec {
     partial_classes: true,
     extensions: true,
     declares: true,
+    settings: &["Environment.GetEnvironmentVariable", "System.Environment.GetEnvironmentVariable"],
+    setting_sections: &[
+        "IConfiguration", "IConfigurationRoot", "IConfigurationSection", "IConfigurationManager", "ConfigurationManager",
+        "Configuration",
+    ],
     ..Spec::DEFAULT
 };
 

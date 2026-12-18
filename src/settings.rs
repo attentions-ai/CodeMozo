@@ -17,7 +17,7 @@ use crate::facts::Line;
 use crate::format::Setting;
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
-use crate::world::{FileId, RepoId};
+use crate::world::{ConfigFile, FileId, RepoId};
 use std::collections::{BTreeSet, HashMap};
 
 /// Code that reads a setting by its name
@@ -27,9 +27,73 @@ pub struct Read {
     pub file: FileId,
     pub line: Line,
     pub name: String,
-    /// The name may be written in any case, as with the settings classes of pydantic
-    pub any_case: bool,
+    /// The name the code knows it by: the setting's own, or the field of a settings class, as
+    /// `beacon_url` for `BEACON_URL`
+    pub known_as: String,
+    /// How the name is matched with the names that files give
+    pub style: Style,
+    /// When the code gives the name to a function that reads the setting, as
+    /// `must_env("PORT")`: where each function in between reads it, outermost first
+    pub through: Vec<(FileId, Line)>,
 }
+
+/// How code finds a setting by its name. Each way is the one of the library that reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Style {
+    /// The very same name, as `os.getenv("PORT")` needs
+    #[default]
+    Exact,
+    /// The same name in any case, as the settings classes of pydantic read it
+    AnyCase,
+    /// .NET: any case, and `Ships__Port` is `Ships:Port`
+    Sections,
+    /// Spring: any case, and `ships.max-load`, `ships.maxLoad` and `SHIPS_MAXLOAD` are one name
+    Relaxed,
+}
+
+impl Style {
+    /// Whether code that reads `read` in this way gets the setting `given`
+    pub fn same(self, read: &str, given: &str) -> bool {
+        match self {
+            Style::Exact => read == given,
+            Style::AnyCase => read.eq_ignore_ascii_case(given),
+            Style::Sections => read.replace("__", ":").eq_ignore_ascii_case(&given.replace("__", ":")),
+            Style::Relaxed => relaxed(read) == relaxed(given),
+        }
+    }
+}
+
+/// A name as Spring compares it: `SHIPS_MAX-LOAD` and `ships.maxLoad` are both `ships.maxload`
+fn relaxed(name: &str) -> String {
+    name.chars().filter(|c| *c != '-').map(|c| if c == '_' { '.' } else { c.to_ascii_lowercase() }).collect()
+}
+
+/// The key under which names that some style may find the same are kept together
+fn loose(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| *c != '-') {
+        let c = if matches!(c, '_' | ':') { '.' } else { c.to_ascii_lowercase() };
+        if !(c == '.' && out.ends_with('.')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// An address that a setting gives to code, as `http://signal-api:8000`
+#[derive(Debug, Clone)]
+pub struct Address {
+    pub value: String,
+    /// Where the setting is given, and why that counts for the code
+    pub why: Vec<Step>,
+    /// The repository whose code runs as the service that the address names, as a service of
+    /// the same Compose file, with the steps that show it
+    pub service: Option<(RepoId, Vec<Step>)>,
+}
+
+/// The addresses that settings give, by the repository of the code that reads them and the name
+/// it knows them by, in lower case
+pub type Addresses = HashMap<(RepoId, String), Vec<Address>>;
 
 #[derive(Default)]
 pub struct Followed {
@@ -38,6 +102,7 @@ pub struct Followed {
     /// Their services and settings, which come after the symbols of the code
     pub symbols: Vec<MapSymbol>,
     pub links: Vec<Link>,
+    pub addresses: Addresses,
 }
 
 /// A setting given to some code, and how that is known
@@ -46,21 +111,98 @@ struct Given {
     /// The name as the config file writes it
     name: String,
     /// The folder of the code it counts for
-    under: Option<Folder>,
+    under: Vec<Folder>,
     /// The steps after the read: where the setting is set, and why that counts for the code
     why: Vec<Step>,
+    /// Its value. It is only used for an address, never kept.
+    value: Option<String>,
+    /// The Compose file through which it reaches the code, whose services an address may name
+    compose: Option<usize>,
 }
 
 /// A folder: its repository and its path there, empty for the whole repository
 type Folder = (RepoId, String);
+
+/// The folder of a program and the folders of the projects it is built with: a setting given to
+/// a .NET or Java program counts for the code of the projects that its project refers to, as a
+/// library that reads its connection string.
+fn with_libraries(n: &Names, folder: Folder) -> Vec<Folder> {
+    let projects = &n.world.repos[folder.0].build_projects;
+    let mut out = vec![folder];
+    let mut at = 0;
+    while at < out.len() {
+        let dir = out[at].1.clone();
+        for project in projects.iter().filter(|p| p.dir == dir) {
+            for next in &project.refers_to {
+                if !out.iter().any(|f| &f.1 == next) {
+                    out.push((out[0].0, next.clone()));
+                }
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// The images that a file builds, as a Compose service with both `image:` and `build:`, by their
+/// name: each with the code it is built from, and the steps that show it
+fn images(configs: &[ConfigFile], files: usize) -> HashMap<String, Vec<(Folder, Vec<Step>)>> {
+    let mut out: HashMap<String, Vec<(Folder, Vec<Step>)>> = HashMap::new();
+    for (at, config) in configs.iter().enumerate() {
+        for service in &config.config.services {
+            let (Some((image, line)), Some(build)) = (&service.image, &service.build) else { continue };
+            let Some(home) = build.found.clone() else { continue };
+            let file = files + at;
+            let named = Step { file, line: *line, what: "this service builds the image" };
+            let built = Step { file, line: build.line, what: "the service is built from this code" };
+            out.entry(image_name(image)).or_default().push((home, vec![named, built]));
+        }
+    }
+    out.retain(|name, _| !name.is_empty());
+    out
+}
+
+/// The code an image is built from, when every file that builds it builds it from the same code
+fn one_home(all: &[(Folder, Vec<Step>)]) -> Option<(Folder, Vec<Step>)> {
+    let (home, steps) = all.first()?;
+    all.iter().all(|(other, _)| other == home).then(|| (home.clone(), steps.clone()))
+}
+
+/// The name of an image without its tag or digest, and without Docker Hub's own registry, as
+/// `harbor/signal-api` for `docker.io/harbor/signal-api:1.4`. Empty for a name that a variable
+/// makes, which is not known.
+fn image_name(image: &str) -> String {
+    if image.contains(['$', '{']) {
+        return String::new();
+    }
+    let image = image.split('@').next().unwrap_or(image);
+    let image = match image.rsplit_once(':') {
+        Some((name, tag)) if !tag.contains('/') => name,
+        _ => image,
+    };
+    let image = ["docker.io/library/", "docker.io/", "index.docker.io/library/", "index.docker.io/"]
+        .iter()
+        .find_map(|registry| image.strip_prefix(registry))
+        .unwrap_or(image);
+    image.to_lowercase()
+}
 
 /// Whether the code at `path` of `repo` is in the folder or a folder below it
 fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
     repo == folder.0 && (folder.1.is_empty() || path.strip_prefix(folder.1.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
-fn folder_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+/// The service of a Compose file that an address names by its host, as `signal-api` in
+/// `http://signal-api:8000`, and the repository it is built from
+fn named_service(n: &Names, config: usize, file: FileId, address: &str) -> Option<(RepoId, Vec<Step>)> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split('/').next()?.rsplit('@').next()?.split(':').next()?;
+    let service = n.world.configs[config].config.services.iter().find(|s| s.name == host)?;
+    let build = service.build.as_ref()?;
+    let (repo, _) = build.found.as_ref()?;
+    let named = Step { file, line: service.line, what: "the address names this service" };
+    let built = Step { file, line: build.line, what: "the service is built from this code" };
+    Some((*repo, vec![named, built]))
 }
 
 /// `files` and `symbols` say where the files and symbols of the config files start in the map.
@@ -81,9 +223,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let mut settings = Vec::new();
         for s in &config.config.settings {
             let parent = s.service.as_deref().and_then(|name| services.get(name).copied());
-            let qual = match &s.service {
-                Some(service) => format!("{service}.{}", s.name),
-                None => s.name.clone(),
+            let qual = match (&s.service, &s.group) {
+                (Some(owner), _) | (None, Some(owner)) => format!("{owner}.{}", s.name),
+                (None, None) => s.name.clone(),
             };
             settings.push(symbols + out.symbols.len());
             out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None });
@@ -94,26 +236,56 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
     let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
-    let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>| {
-        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name: s.name.clone(), under, why });
+    let mut give = |repo: RepoId, under: Folder, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
+        let (name, value, under) = (s.name.clone(), s.value.clone(), with_libraries(n, under));
+        given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
     };
+    let images = images(configs, files);
+    // The settings of each group, as a ConfigMap, by the repository and the name of the group
+    let mut groups: HashMap<(RepoId, &str), Vec<(usize, usize)>> = HashMap::new();
+    for (at, config) in configs.iter().enumerate() {
+        for (i, s) in config.config.settings.iter().enumerate() {
+            if let Some(group) = s.group.as_deref() {
+                groups.entry((config.repo, group)).or_default().push((at, i));
+            }
+        }
+    }
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
         let set = |s: &Setting| Step { file, line: s.line, what: "the setting is given here" };
-        // A setting of no service counts for the code in the file's folder and below it.
-        for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
-            let folder = (config.repo, folder_of(&config.path).to_string());
-            give(config.repo, Some(folder), s, symbol, vec![set(s)]);
+        // A setting of no service and no group counts for the code in the file's folder and below it.
+        let free = |s: &&Setting| s.service.is_none() && s.group.is_none();
+        for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| free(s)) {
+            let folder = (config.repo, (config.format.spec().home)(&config.path).to_string());
+            give(config.repo, folder, s, symbol, vec![set(s)], None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
         // the settings of the files that the service reads.
+        // A service that only runs an image runs the code that another file builds that image from.
         for service in &config.config.services {
-            let Some(build) = service.build.as_ref() else { continue };
-            let Some(home) = build.found.clone() else { continue };
-            let built = Step { file, line: build.line, what: "the service is built from this code" };
+            let (home, built, compose) = match (&service.build, &service.image) {
+                (Some(build), _) => {
+                    let Some(home) = build.found.clone() else { continue };
+                    (home, vec![Step { file, line: build.line, what: "the service is built from this code" }], Some(at))
+                }
+                (None, Some((image, line))) => {
+                    let Some((home, steps)) = images.get(&image_name(image)).and_then(|all| one_home(all)) else { continue };
+                    let runs = Step { file, line: *line, what: "the service runs this image" };
+                    (home, std::iter::once(runs).chain(steps).collect(), None)
+                }
+                (None, None) => continue,
+            };
             for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
                 if s.service.as_deref() == Some(service.name.as_str()) {
-                    give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()]);
+                    give(home.0, home.clone(), s, symbol, [vec![set(s)], built.clone()].concat(), compose);
+                }
+            }
+            for (group, line) in &service.takes {
+                let takes = Step { file, line: *line, what: "the service takes all the settings of this group" };
+                for &(other, i) in groups.get(&(config.repo, group.as_str())).map(Vec::as_slice).unwrap_or_default() {
+                    let s = &configs[other].config.settings[i];
+                    let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
+                    give(home.0, home.clone(), s, setting_of[other][i], [vec![set, takes.clone()], built.clone()].concat(), None);
                 }
             }
             for env_file in &service.env_files {
@@ -121,25 +293,62 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
                 for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()]);
+                    give(home.0, home.clone(), s, symbol, [vec![set, named.clone()], built.clone()].concat(), compose);
                 }
             }
         }
     }
     for read in reads {
         let code = &n.world.files[read.file];
-        let Some(all) = given.get(&(code.repo, read.name.to_lowercase())) else { continue };
+        let Some(all) = given.get(&(code.repo, loose(&read.name))) else { continue };
         for g in all {
-            if !read.any_case && g.name != read.name {
+            if !read.style.same(&read.name, &g.name) {
                 continue;
             }
-            if g.under.as_ref().is_some_and(|folder| !is_under(code.repo, &code.path, folder)) {
+            if !g.under.iter().any(|folder| is_under(code.repo, &code.path, folder)) {
                 continue;
             }
             let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
+            let inside = |&(file, line): &(FileId, Line)| Step { file, line, what: "the function reads the setting it is given here" };
+            proof.extend(read.through.iter().map(inside));
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
+            if let Some(value) = g.value.as_ref().filter(|v| v.contains("://")) {
+                let service = g.compose.and_then(|c| named_service(n, c, files + c, value));
+                let address = Address { value: value.clone(), why: g.why.clone(), service };
+                out.addresses.entry((code.repo, read.known_as.to_lowercase())).or_default().push(address);
+            }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_style_finds_its_own_names() {
+        let finds = [
+            (Style::Exact, "PORT", "PORT"),
+            (Style::AnyCase, "port", "PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "ships:port"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAXLOAD"),
+            (Style::Relaxed, "ships.maxLoad", "ships.max-load"),
+        ];
+        for (style, read, given) in finds {
+            assert!(style.same(read, given), "{style:?} {read} {given}");
+            assert_eq!(loose(read), loose(given), "{read} {given}");
+        }
+        let misses = [
+            (Style::Exact, "PORT", "port"),
+            (Style::AnyCase, "Ships:Port", "SHIPS__PORT"),
+            (Style::Sections, "Ships:Port", "SHIPS_PORT"),
+            (Style::Relaxed, "ships.maxLoad", "SHIPS_MAX_LOAD"),
+        ];
+        for (style, read, given) in misses {
+            assert!(!style.same(read, given), "{style:?} {read} {given}");
+        }
+    }
 }

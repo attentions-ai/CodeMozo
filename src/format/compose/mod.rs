@@ -5,7 +5,7 @@ use super::yaml::{self, Node};
 use super::{Config, Place, Service, Setting, Spec};
 use crate::facts::Line;
 
-pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read };
+pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read, home: super::folder };
 
 /// `docker-compose.yml`, `docker-compose.prod.yaml`, `compose.yaml` and `compose.override.yml`
 fn claims(name: &str) -> bool {
@@ -24,10 +24,12 @@ fn read(source: &str) -> Config {
                 line: *line,
                 build: build(service),
                 env_files: env_files(service.get("env_file")),
+                image: service.get("image").and_then(Node::text).map(|(image, line)| (image.to_string(), line)),
+                takes: Vec::new(),
             });
             let environment = service.entries().iter().find(|(k, ..)| k == "environment");
             for (setting, line, value) in environment.map(|(_, _, e)| settings(e)).unwrap_or_default() {
-                config.settings.push(Setting { name: setting, line, value, service: Some(name.clone()) });
+                config.settings.push(Setting { name: setting, line, value, service: Some(name.clone()), group: None });
             }
         }
     }

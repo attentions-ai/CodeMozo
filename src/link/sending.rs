@@ -2,7 +2,7 @@
 //! the routes of every FastAPI app. `web.rs` then finds the route for each call.
 
 use super::*;
-use crate::settings::Read;
+use crate::settings::{Read, Style};
 use crate::text::{Site, Unknown};
 use crate::web::{Ask, Entry, Mount, RouteAt};
 
@@ -222,6 +222,172 @@ impl<'a> Linker<'a> {
         })
     }
 
+    /// A setting that code reads by a name it writes: a call of a function, an item or a field of
+    /// an object, that the language's Spec lists by the dotted name the code writes, as
+    /// `os.Getenv("PORT")`, `ENV["PORT"]` or `process.env.PORT`. One of the code's own of that
+    /// name reads no setting. Gives the value it reads.
+    pub(super) fn read_by_name(&mut self, what: &Expr, val: &Val, list: &[&str], name: &str, line: Line, env: &Env<'a>) -> Option<Val> {
+        if list.is_empty() || is_ours(val) || !dotted(what).is_some_and(|d| list.contains(&d.as_str())) {
+            return None;
+        }
+        Some(self.setting(name, None, line, env))
+    }
+
+    /// A setting that code reads by the name that a parameter of its function brings, as
+    /// `os.Getenv(key)` in `func mustEnv(key string)`. The callers that give the name read it.
+    pub(super) fn read_by_param(&mut self, what: &Expr, val: &Val, list: &[&str], param: &str, line: Line, env: &mut Env<'a>) {
+        if list.is_empty() || is_ours(val) || !dotted(what).is_some_and(|d| list.contains(&d.as_str())) {
+            return;
+        }
+        if self.is_param(env.from, param) {
+            env.setting_params.push(ParamRead { param: param.to_string(), at: vec![(env.file, line)] });
+        }
+    }
+
+    /// Whether the name is one of the parameters of the function
+    fn is_param(&self, function: SymId, name: &str) -> bool {
+        let Some(Def::Function(f)) = self.n.symbols[function].defs.last() else { return false };
+        f.params.iter().any(|p| p.name == name && !p.spread)
+    }
+
+    /// A call of a function that reads a setting by the name a parameter brings: when the call
+    /// gives the name, the caller reads that setting, and when it passes on its own parameter,
+    /// its own callers do.
+    fn read_through(&mut self, call: &Passing<'_>, env: &mut Env<'a>) {
+        let Some(params) = self.setting_params.get(&call.function).cloned() else { return };
+        if params.is_empty() {
+            return;
+        }
+        let symbol = &self.n.symbols[call.function];
+        let Some(Def::Function(f)) = symbol.defs.last() else { return };
+        let is_method = call.object.is_some() && symbol.kind == Kind::Method;
+        let skip = usize::from(is_method && !has_decorator(f, "staticmethod"));
+        for (param, i) in given_to(f, skip, call.args) {
+            for read in params.iter().filter(|r| r.param == param.name) {
+                match &call.args[i].value.kind {
+                    ExprKind::Text(name) if env.emit && call.line > 0 && !name.is_empty() => {
+                        let (name, known_as, through) = (name.clone(), name.clone(), read.at.clone());
+                        let (from, file, line) = (env.from, env.file, call.line);
+                        self.reads.insert(Read { from, file, line, name, known_as, style: Style::Exact, through });
+                    }
+                    ExprKind::Name(own) if self.is_param(env.from, own) => {
+                        let at = std::iter::once((env.file, call.line)).chain(read.at.iter().copied()).collect();
+                        env.setting_params.push(ParamRead { param: own.clone(), at });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// .NET: reads a setting by its full name, as `Ships:Port`, and gives its value
+    pub(super) fn section_read(&mut self, name: &str, line: Line, env: &Env<'a>) -> Val {
+        let repo = self.n.world.files[env.file].repo;
+        if env.emit && line > 0 && !name.is_empty() {
+            let (name, known_as) = (name.to_string(), name.to_string());
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Sections, through: Vec::new() });
+        }
+        one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default: None })])))
+    }
+
+    /// .NET: a property of a section of settings. `.Value` reads the section's own setting.
+    pub(super) fn section_attr(&mut self, prefix: &str, name: &str, line: Line, role: Role, env: &Env<'a>) -> Val {
+        match name {
+            _ if role == Role::Callee => one(Ty::Method(Box::new(Ty::Settings(prefix.to_string())), name.to_string())),
+            "Value" if !prefix.is_empty() => self.section_read(prefix, line, env),
+            _ => one(Ty::Outside(format!("IConfiguration.{name}"))),
+        }
+    }
+
+    /// .NET: a method of a section of settings, as `GetSection("Ships")` or `GetValue<int>("Port")`
+    pub(super) fn section_call(&mut self, prefix: &str, name: &str, args: &[Arg], line: Line, env: &Env<'a>) -> Val {
+        let key = match args.first().map(|a| &a.value.kind) {
+            Some(ExprKind::Text(key)) => Some(key.as_str()),
+            _ => None,
+        };
+        match (name, key) {
+            ("GetSection" | "GetRequiredSection", Some(key)) => one(Ty::Settings(section(prefix, key))),
+            ("GetValue", Some(key)) => self.section_read(&section(prefix, key), line, env),
+            ("GetConnectionString", Some(key)) => self.section_read(&format!("ConnectionStrings:{key}"), line, env),
+            _ => one(Ty::Outside(format!("IConfiguration.{name}"))),
+        }
+    }
+
+    /// Spring: the settings that a text as `${ships.port:80}` names, which are found by Spring's
+    /// relaxed names
+    pub(super) fn placeholders(&mut self, text: &str, line: Line, env: &Env<'a>) {
+        if !env.emit || line == 0 {
+            return;
+        }
+        for name in placeholder_names(text) {
+            let known_as = name.clone();
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Relaxed, through: Vec::new() });
+        }
+    }
+
+    /// Spring: the field of the class below an annotation that names settings, as `@Value`
+    pub(super) fn annotated_field(&self, body: &'a [Stmt], at: usize, env: &Env<'a>) -> Option<SymId> {
+        let class = env.class_body?;
+        let Stmt::Expr(Expr { kind: ExprKind::Other(parts), .. }) = &body[at] else { return None };
+        let [Expr { kind: ExprKind::Name(annotation), .. }, ..] = &parts[..] else { return None };
+        if !self.n.world.files[env.file].lang.spec().setting_annotations.contains(&annotation.as_str()) {
+            return None;
+        }
+        for below in &body[at + 1..] {
+            match below {
+                Stmt::Expr(Expr { kind: ExprKind::Other(_), .. }) => continue,
+                Stmt::Assign { targets, .. } => match &targets[..] {
+                    [Expr { kind: ExprKind::Name(field), .. }] => return self.n.member(class, field),
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Spring: the settings that the fields of a class with `@ConfigurationProperties` read, each
+    /// by its name after the class's prefix, as `ships.port`
+    pub(super) fn spring_classes(&mut self) -> Vec<Read> {
+        let n = self.n;
+        let mut out = Vec::new();
+        for class in 0..n.symbols.len() {
+            let symbol = &n.symbols[class];
+            let list = n.world.files[symbol.file].lang.spec().settings_classes;
+            if symbol.kind != Kind::Class || list.is_empty() {
+                continue;
+            }
+            let Some(Def::Class(c)) = symbol.defs.iter().find(|d| matches!(d, Def::Class(_))) else { continue };
+            let Some((annotation, prefix)) = c.decorators.iter().find_map(|d| settings_prefix(d, list)) else { continue };
+            let mut env = self.env(symbol.file, class);
+            if is_ours(&self.quiet(annotation, Role::Use, &mut env)) {
+                continue;
+            }
+            let mut fields: Vec<(&String, Line)> = Vec::new();
+            for stmt in &c.body {
+                match stmt {
+                    Stmt::Assign { targets, .. } => {
+                        if let [Expr { kind: ExprKind::Name(field), line, .. }] = &targets[..] {
+                            fields.push((field, *line));
+                        }
+                    }
+                    // A record's fields are the parameters of its constructor.
+                    Stmt::Function(f) if f.name == "constructor" => {
+                        fields.extend(f.params.iter().filter(|p| p.name != "this").map(|p| (&p.name, p.line)));
+                    }
+                    _ => {}
+                }
+            }
+            let mut seen = HashSet::new();
+            for (field, line) in fields.into_iter().filter(|(f, _)| seen.insert(f.as_str())) {
+                let from = n.member(class, field).unwrap_or(class);
+                let name = if prefix.is_empty() { field.clone() } else { format!("{prefix}.{field}") };
+                out.push(Read { from, file: symbol.file, line, name, known_as: field.clone(), style: Style::Relaxed, through: Vec::new() });
+            }
+        }
+        out
+    }
+
     /// The settings that the settings classes of pydantic read: each field reads the setting of its
     /// name, in any case, after the class's `env_prefix`. A class or field that names its settings
     /// in another way that is not plain in the code reads none that the map can know.
@@ -237,7 +403,7 @@ impl<'a> Linker<'a> {
             if c.bases.is_empty() || !self.is_settings(class) {
                 continue;
             }
-            let Some((prefix, any_case)) = settings_options(c) else { continue };
+            let Some((prefix, style)) = settings_options(c) else { continue };
             for stmt in &c.body {
                 let Stmt::Assign { targets, hint: Some(_), value } = stmt else { continue };
                 let [Expr { kind: ExprKind::Name(field), line, .. }] = &targets[..] else { continue };
@@ -245,7 +411,7 @@ impl<'a> Linker<'a> {
                     continue;
                 }
                 let from = n.member(class, field).unwrap_or(class);
-                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), any_case });
+                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), style, through: Vec::new() });
             }
         }
         out
@@ -384,6 +550,8 @@ impl<'a> Linker<'a> {
             env.object = object.or(env.class);
             env.follows_web = true;
             self.function_body(f, &mut env);
+            let params = std::mem::take(&mut env.setting_params);
+            self.setting_params.entry(function).or_insert_with(|| Rc::new(params));
             for send in env.sends {
                 if send.waits_for().contains(&function) && !sends.contains(&send) && sends.len() < MOST_SENDS {
                     sends.push(send);
@@ -417,6 +585,7 @@ impl<'a> Linker<'a> {
         }
         let object = call.object.filter(|_| symbol.kind == Kind::Method);
         let sends = self.sends_of(call.function, object);
+        self.read_through(call, env);
         if sends.is_empty() {
             return;
         }
@@ -665,7 +834,8 @@ impl<'a> Linker<'a> {
     pub(super) fn setting(&mut self, name: &str, default: Option<String>, line: Line, env: &Env<'a>) -> Val {
         let repo = self.n.world.files[env.file].repo;
         if env.emit && line > 0 {
-            self.reads.insert(Read { from: env.from, file: env.file, line, name: name.to_string(), any_case: false });
+            let (name, known_as) = (name.to_string(), name.to_string());
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Exact, through: Vec::new() });
         }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
     }
@@ -767,8 +937,8 @@ fn filled(text: &Text, function: SymId, bound: &HashMap<String, Vec<Text>>) -> V
 /// The options of a settings class of pydantic that change the names of its settings: the
 /// `env_prefix` of its `model_config` or its inner `class Config`, and whether case counts. None
 /// when they are not plain in the code.
-fn settings_options(c: &Class) -> Option<(String, bool)> {
-    let (mut prefix, mut any_case) = (String::new(), true);
+fn settings_options(c: &Class) -> Option<(String, Style)> {
+    let (mut prefix, mut style) = (String::new(), Style::AnyCase);
     let mut option = |name: &str, value: &Expr| -> Option<()> {
         match name {
             "env_prefix" => match &value.kind {
@@ -777,7 +947,7 @@ fn settings_options(c: &Class) -> Option<(String, bool)> {
             },
             // `True` and `False` are not told apart, so case counts either way: a setting written
             // in another case is not linked.
-            "case_sensitive" => any_case = false,
+            "case_sensitive" => style = Style::Exact,
             "alias_generator" => return None,
             _ => {}
         }
@@ -813,7 +983,85 @@ fn settings_options(c: &Class) -> Option<(String, bool)> {
             _ => {}
         }
     }
-    Some((prefix, any_case))
+    Some((prefix, style))
+}
+
+/// The dotted name of an expression, as `os.Getenv` or `process.env`
+fn dotted(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Attr(base, n) => Some(format!("{}.{n}", dotted(base)?)),
+        // `System.getenv()`, which gives all the settings
+        ExprKind::Call(f, args) if args.is_empty() => Some(format!("{}()", dotted(f)?)),
+        _ => None,
+    }
+}
+
+/// A value that is something of the code's own: a class, a function, an object or a module
+pub(super) fn is_ours(val: &Val) -> bool {
+    fn ours(ty: &Ty) -> bool {
+        match ty {
+            Ty::Object(_) | Ty::Class(_) | Ty::Function(..) | Ty::Module(_) | Ty::Dir(..) | Ty::Super(..) => true,
+            Ty::Method(inner, _) => ours(inner),
+            _ => false,
+        }
+    }
+    val.iter().any(|a| ours(&a.ty))
+}
+
+/// .NET: the full name of a setting in a section, as `Ships:Port`
+pub(super) fn section(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() { key.to_string() } else { format!("{prefix}:{key}") }
+}
+
+/// .NET: an outside object of a type that reads settings is a section of settings: all of them
+pub(super) fn as_settings(val: Val, types: &[&str]) -> Val {
+    if types.is_empty() {
+        return val;
+    }
+    let reads = |name: &str| types.contains(&name.rsplit('.').next().unwrap_or(name));
+    val.into_iter()
+        .map(|alt| match &alt.ty {
+            Ty::Outside(name) if reads(name) => Alt { ty: Ty::Settings(String::new()), ..alt },
+            _ => alt,
+        })
+        .collect()
+}
+
+/// The names of the settings in a text as `${ships.port:80}/${ships.name}`: before a default
+fn placeholder_names(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let after = &rest[at + 2..];
+        let end = after.find([':', '}']).unwrap_or(after.len());
+        let name = after[..end].trim();
+        if !name.is_empty() && !name.contains("${") {
+            out.push(name.to_string());
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
+/// `@ConfigurationProperties(prefix = "ships")` or `@ConfigurationProperties("ships")`: the name
+/// of the annotation and its prefix
+fn settings_prefix<'e>(decorator: &'e Expr, list: &[&str]) -> Option<(&'e Expr, String)> {
+    let ExprKind::Other(parts) = &decorator.kind else { return None };
+    let (name @ Expr { kind: ExprKind::Name(annotation), .. }, rest) = parts.split_first()? else { return None };
+    if !list.contains(&annotation.as_str()) {
+        return None;
+    }
+    let prefix = match rest.first().map(|e| &e.kind) {
+        None => String::new(),
+        Some(ExprKind::Text(prefix)) => prefix.clone(),
+        Some(ExprKind::Dict(items)) => items.iter().find_map(|(key, value)| match (key.as_ref().map(|k| &k.kind), &value.kind) {
+            (Some(ExprKind::Text(k)), ExprKind::Text(v)) if k == "prefix" || k == "value" => Some(v.clone()),
+            _ => None,
+        })?,
+        Some(_) => return None,
+    };
+    Some((name, prefix))
 }
 
 /// `Field(alias="...")`: a field that names its own setting

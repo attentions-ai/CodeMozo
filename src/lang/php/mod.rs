@@ -31,6 +31,8 @@ pub static SPEC: Spec = Spec {
     hides: |_, outside| outside,
     spaces: true,
     loose_fields: true,
+    settings: &["getenv", "env"],
+    setting_maps: &["$_ENV", "$_SERVER"],
     ..Spec::DEFAULT
 };
 
