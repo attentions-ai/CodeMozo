@@ -10,3 +10,6 @@ module Bar = struct
 end
 
 let walk clamp = clamp 2
+
+let early n = late n  (* ?? *)
+let late n = clamp n  (* => call ::clamp *)

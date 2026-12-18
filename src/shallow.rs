@@ -37,6 +37,8 @@ pub struct Spec {
     pub any_case: bool,
     /// How a comment starts, with the spaces around it, for the marks of the test world
     pub mark: &'static str,
+    /// A definition is seen only below it, and a later one of the same name hides it, as in OCaml
+    pub ordered: bool,
 }
 
 macro_rules! grammar {
@@ -60,6 +62,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         inherits: true,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "scala",
@@ -72,6 +75,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  // ",
         inherits: true,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "lua",
@@ -84,6 +88,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  -- ",
         inherits: false,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "elixir",
@@ -96,6 +101,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  # ",
         inherits: false,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "haskell",
@@ -108,6 +114,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  -- ",
         inherits: false,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "ocaml",
@@ -120,6 +127,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  (* ",
         inherits: false,
         any_case: false,
+        ordered: true,
     },
     Spec {
         name: "bash",
@@ -132,6 +140,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  # ",
         inherits: false,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "r",
@@ -144,6 +153,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  # ",
         inherits: false,
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "powershell",
@@ -156,6 +166,7 @@ pub static SPECS: &[Spec] = &[
         mark: "  # ",
         inherits: false,
         any_case: true,
+        ordered: false,
     },
     Spec {
         name: "dart",
@@ -168,6 +179,7 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         mark: "  // ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "zig",
@@ -180,6 +192,7 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         mark: "  // ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "erlang",
@@ -192,6 +205,7 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         mark: "  % ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "elm",
@@ -204,6 +218,7 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         mark: "  -- ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "groovy",
@@ -216,6 +231,7 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         mark: "  // ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "julia",
@@ -228,6 +244,7 @@ pub static SPECS: &[Spec] = &[
         inherits: false,
         mark: "  # ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "objc",
@@ -240,6 +257,7 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         mark: "  // ",
         any_case: false,
+        ordered: false,
     },
     Spec {
         name: "fsharp",
@@ -252,6 +270,7 @@ pub static SPECS: &[Spec] = &[
         inherits: true,
         mark: "  // ",
         any_case: false,
+        ordered: true,
     },
 ];
 
@@ -285,6 +304,12 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     let text = |n: Node| source[n.byte_range()].to_string();
     let line = |n: Node| n.start_position().row as Line + 1;
     let mut defs: Vec<Def> = Vec::new();
+    let mut arity: Vec<(Line, u8)> = Vec::new();
+    // How many things a list holds, as the parameters of `f(A, B)`
+    let count = |n: Node| {
+        let mut c = n.walk();
+        n.named_children(&mut c).filter(|k| !k.kind().contains("comment")).count().min(u8::MAX as usize) as u8
+    };
     // Each use, with where its name is
     let mut uses: Vec<(Use, usize)> = Vec::new();
     // Where the name of each definition is: what names it is no call, as `def f(x)` in Elixir,
@@ -298,9 +323,15 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
         if let Some(node) = get("def.function").or(get("def.class")) {
             let Some(name) = named else { continue };
             heads.insert(name.start_byte());
+            // A function that is told apart by how many arguments it takes is named so, as `f/2`.
+            let mut written = clean(&text(name));
+            if let Some(params) = get("params") {
+                arity.push((line(name), count(params)));
+                written = format!("{written}/{}", count(params));
+            }
             defs.push(Def {
                 class: get("def.class").is_some(),
-                name: clean(&text(name)),
+                name: written,
                 owner: get("owner").map(|o| clean(&text(o))),
                 start: node.start_byte(),
                 end: node.end_byte(),
@@ -318,11 +349,12 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                 }
                 Some(_) => How::Member(None),
             };
-            uses.push((Use { name: clean(&text(name)), line: line(name), how }, name.start_byte()));
+            let args = get("args").map(count);
+            uses.push((Use { name: clean(&text(name)), line: line(name), how, args }, name.start_byte()));
         } else if let Some(spec) = get("import") {
-            uses.push((Use { name: clean(&text(spec)), line: line(spec), how: How::Import }, spec.start_byte()));
+            uses.push((Use { name: clean(&text(spec)), line: line(spec), how: How::Import, args: None }, spec.start_byte()));
         } else if let Some(local) = get("local") {
-            uses.push((Use { name: clean(&text(local)), line: line(local), how: How::Local }, local.start_byte()));
+            uses.push((Use { name: clean(&text(local)), line: line(local), how: How::Local, args: None }, local.start_byte()));
         }
     }
     // A name that one pattern reads as a plain call and another as a call on something, as
@@ -339,7 +371,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     defs.retain(|d| !d.name.is_empty());
     let body = nest(&defs);
     uses.retain(|u| !u.name.is_empty());
-    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, ..Module::default() })
+    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, ..Module::default() })
 }
 
 /// Quotes and spaces around a name or an import
@@ -441,7 +473,12 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     }
     // What the code defines anywhere: a call of another name is to a library.
     let defined: HashSet<String> =
-        n.symbols.iter().filter(|s| matches!(s.kind, Kind::Function | Kind::Method | Kind::Class)).flat_map(|s| [s.name().to_string(), s.name().to_lowercase()]).collect();
+        n.symbols
+            .iter()
+            .filter(|s| matches!(s.kind, Kind::Function | Kind::Method | Kind::Class))
+            .map(|s| s.name().split('/').next().unwrap_or_default())
+            .flat_map(|name| [name.to_string(), name.to_lowercase()])
+            .collect();
     // The files by name, for imports
     let mut by_name: HashMap<&str, Vec<FileId>> = HashMap::new();
     for (id, f) in world.files.iter().enumerate() {
@@ -459,10 +496,30 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
             Some(crate::names::Def::Class(c)) => c.name.as_str(),
             _ => n.symbols[id].name(),
         };
-        let mut members: HashMap<(SymId, String), SymId> = HashMap::new();
+        // Every definition of each name in each scope, in the order of the file
+        let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
         for &id in syms {
-            members.entry((n.symbols[id].parent.unwrap_or(module), key(own_name(id)))).or_insert(id);
+            members.entry((n.symbols[id].parent.unwrap_or(module), key(own_name(id)))).or_default().push(id);
         }
+        for list in members.values_mut() {
+            list.sort_by_key(|&id| n.symbols[id].line);
+        }
+        let arity: HashMap<Line, u8> = world.files[file].module.arity.iter().copied().collect();
+        // Which of the definitions of a name in a scope a use at a line means: one that takes as
+        // many arguments as it gives, and in an ordered language the last one above it. `line` is
+        // None for a use from outside the scope, which sees the last one.
+        let pick = |scope: SymId, name: &str, line: Option<Line>, args: Option<u8>| -> Option<SymId> {
+            let fits = |id: &SymId| args.is_none() || arity.get(&n.symbols[*id].line).is_none_or(|&a| Some(a) == args);
+            let list = match args {
+                Some(k) if !arity.is_empty() => members.get(&(scope, key(&format!("{name}/{k}")))),
+                _ => members.get(&(scope, key(name))),
+            }?;
+            match (spec.ordered, line) {
+                (true, Some(line)) => list.iter().rev().filter(|id| n.symbols[**id].line <= line).find(|id| fits(id)).copied(),
+                (true, None) => list.iter().rev().find(|id| fits(id)).copied(),
+                (false, _) => list.iter().find(|id| fits(id)).copied(),
+            }
+        };
         // The innermost definition around a line
         let around = |line: Line| {
             syms.iter()
@@ -475,13 +532,13 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         let locals: HashSet<(SymId, String)> = uses.iter().filter(|u| u.how == How::Local).map(|u| (around(u.line), key(&u.name))).collect();
         // What a plain name means where the code is: the definition, and whether something that
         // another file gives may come first, as a member of a parent class
-        let find = |from: SymId, name: &str| -> Seen {
+        let find = |from: SymId, name: &str, line: Line, args: Option<u8>| -> Seen {
             let mut scope = from;
             let mut crossed = false;
             loop {
                 let class = n.symbols[scope].kind == Kind::Class && scope != module;
                 if (!class || spec.members_bare)
-                    && let Some(&to) = members.get(&(scope, key(name)))
+                    && let Some(to) = pick(scope, name, Some(line), args)
                 {
                     return Seen::Defined(to, crossed);
                 }
@@ -509,15 +566,15 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
                     }
                     continue;
                 }
-                How::Call => find(from, &u.name),
+                How::Call => find(from, &u.name, u.line, u.args),
                 How::OnSelf => std::iter::successors(Some(from), |s| n.symbols[*s].parent)
                     .find(|s| n.symbols[*s].kind == Kind::Class)
-                    .and_then(|class| members.get(&(class, key(&u.name))))
-                    .map_or(Seen::Not, |&to| Seen::Defined(to, false)),
+                    .and_then(|class| pick(class, &u.name, None, u.args))
+                    .map_or(Seen::Not, |to| Seen::Defined(to, false)),
                 // `M.f()`, where `M` is a class or module of this file
-                How::Member(Some(owner)) => match find(from, owner) {
+                How::Member(Some(owner)) => match find(from, owner, u.line, None) {
                     Seen::Defined(o, likely) if n.symbols[o].kind == Kind::Class => {
-                        members.get(&(o, key(&u.name))).map_or(Seen::Not, |&to| Seen::Defined(to, likely))
+                        pick(o, &u.name, None, u.args).map_or(Seen::Not, |to| Seen::Defined(to, likely))
                     }
                     _ => Seen::Not,
                 },

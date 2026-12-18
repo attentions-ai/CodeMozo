@@ -2,9 +2,11 @@
 -export([wind/1]).
 
 wind(Turns) ->
-    clamp(Turns) + rest(Turns) + bar:push(1).  % => call ::clamp; call ::rest; ??
+    clamp(Turns) + rest(Turns) + rest(Turns, 2) + bar:push(1).  % => call ::clamp/1; call ::rest/1; call ::rest/2; ??
 
 clamp(T) when T < 0 -> 0;
 clamp(T) -> T.
 
 rest(N) -> N.
+
+rest(N, M) -> N + M.

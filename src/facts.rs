@@ -259,6 +259,9 @@ pub struct Module {
     /// The shallow tier: the calls, imports and local names of the file, which the linker
     /// follows only inside the file
     pub uses: Vec<Use>,
+    /// The shallow tier: how many parameters each definition takes, by the line of its name, where
+    /// the language tells functions apart by it, as Erlang's `f/1` and `f/2`
+    pub arity: Vec<(Line, u8)>,
 }
 
 /// The shallow tier: a name that a file uses or binds
@@ -267,6 +270,8 @@ pub struct Use {
     pub name: String,
     pub line: Line,
     pub how: How,
+    /// How many arguments a call gives, where the language tells functions apart by it
+    pub args: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
