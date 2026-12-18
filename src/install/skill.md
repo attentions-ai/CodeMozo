@@ -1,15 +1,16 @@
 ---
 name: codezen
-description: "Use CodeZen's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field, table or file that other code may use, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
+description: "Use CodeZen's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field, table, column or file that other code may use, or change what a function or a web route gives back, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
 ---
 
 # CodeZen: what breaks, in every repository, and why
 
 CodeZen reads many repositories together, in many languages, and makes one map of them, `codezen.db`. It
 follows imports, calls, methods, parent classes and overrides, fields of a class, decorators, type hints,
-shared packages, and the tables of databases: where SQL, migrations and model classes define a table, and
-where SQL uses it. In Python it also follows web calls from one service to another, through client classes
-and a gateway. Every link keeps the files and lines that prove it, and says whether it is **certain** or
+shared packages, and the tables of databases and their columns: where SQL, migrations and model classes
+define them, and where SQL uses them. It follows web calls from Python services, through client classes and
+a gateway, and from web pages in JavaScript and TypeScript, and it pairs the fields of what a route answers
+with the fields that the page reads. Every link keeps the files and lines that prove it, and says whether it is **certain** or
 **likely**. CodeZen never links by name alone. What it is unsure of comes apart, under NOT PROVEN.
 
 ## Tools
@@ -37,6 +38,8 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 - `ship.py:12`: the smallest function or class around line 12.
 - `ship.py`: the whole file.
 - `bookings`: a table, by its name in the database.
+- `bookings.day`: a column. It finds the column of `CREATE TABLE` or of a migration, and the field of the
+  model class that is the table.
 
 A file in any other language is named the same way, such as `src/ships.ts::Vessel` or `Beacon.java:20`.
 
@@ -61,8 +64,19 @@ one you mean. When it matters which one, ask the user, or say which one you chos
 1. Call `status`. When there is no map, or the code changed after the map was made, call `index`. A folder
    that holds `.git` is one repository, and any other folder is a folder of repositories. When the
    repositories are not in the working folder, ask the user where they are.
-2. Call `breaks` on what you will change. Use `find` first when the name is short or common.
-3. For each direct use that you rely on, ask with `proof`, and read the lines it names.
+2. Call `breaks` on everything the change touches, not only the first name you were given:
+   - A field or a column: ask for the field of the model class, as `Ship.berth`, and for the column, as
+     `ships.berth`, so that SQL that names it counts too.
+   - What a function or a route gives back: ask for the function, for the type it gives back, as
+     `ShipResponse`, and for each field that changes, as `ShipResponse.status`. The fields of a web page's
+     type that read it come in as uses of that field.
+   - A function whose work is done by a helper, as `get_ship` calling `_load_ship`: ask for the helper too.
+     Other functions that call the helper, such as another version of the same route, change with it. Use
+     `links(path=...)` to see what a function uses.
+   Use `find` first when a name is short or common.
+3. For each direct use that you rely on, ask with `proof`, and read the code around the lines it names. Say
+   what happens there: a type that no longer fits fails where the object is made, while a check that only
+   compares a value keeps running with another result.
 4. Make the change, and change the direct uses that it breaks. Tell the user about the indirect places and
    tests that may behave differently, and about each NOT PROVEN use and what you found there.
 5. After the change, call `index` again before you ask `breaks` again.
@@ -85,7 +99,8 @@ uses.
   the age of the map.
 - **Full:** a bounded set of symbols or one diff. `all` and `proof` for each. Read every proof line and every
   NOT PROVEN line. Search with Grep for the name where CodeZen does not read: languages it does not read,
-  settings, strings, scripts. Say what was left out.
+  settings, strings, scripts, and a column's name as the key of a dict or a data frame. Say what was left
+  out.
 
 The agents `codezen-scout`, `codezen-verifier` and `codezen-auditor` work at these three levels with
 read-only tools. Before you hand them work, call `status` yourself, and give them the map, its age, the
@@ -99,10 +114,17 @@ exact names, and what you found so far.
   Julia, Objective-C and F# only at a lighter depth: definitions, imports, and calls in the same file or
   through an import. A call on a value whose type is unknown is reported as unknown.
 - SQL is read, in `.sql` files and in the strings of the code. Other languages, and settings, are not.
-- Columns of tables, stored procedures, message queues and jobs are not linked. SQL is linked to a table
-  only when CodeZen knows which database it is. Web calls are linked only in Python: FastAPI routes, with
-  `httpx`, `requests` and `aiohttp`, and gateways that list their services in YAML.
-- A web call whose address comes from a setting is not linked until somebody answers. See `questions`.
+- SQL is linked to a table and its columns only when CodeZen knows which database it is. A column's name
+  in code that is not SQL, as the key of a dict or a data frame, is not linked, and neither are stored
+  procedures, message queues and jobs.
+- Web calls are linked to FastAPI routes: from Python with `httpx`, `requests` and `aiohttp`, through
+  gateways that list their services in YAML, and from JavaScript and TypeScript with `fetch`, axios and
+  Angular's `HttpClient`. The fields of a route's answer are paired with those of the type that the
+  calling function gives back, or that the call names, as `http.get<Ship>(url)`.
+- A web call whose address comes from a setting, or a path alone in a web page, is not linked until
+  somebody answers. See `questions`.
+- A field read on a value whose type CodeZen cannot tell, as a row that an ORM query gives back, may be
+  missed. Search for it.
 - A service that installs an older version of a shared package gets the change only when it updates.
 - The map is about the code as it was when `index` last ran.
 
@@ -110,7 +132,8 @@ So when `breaks` finds nothing, say "nothing that CodeZen reads uses it", and na
 
 ## What the code does not say
 
-`questions` lists settings such as `papers_url`, and repositories whose SQL uses tables that the code does
+`questions` lists settings such as `papers_url`, `page_address` for the web pages of a repository that
+call a path alone, as `fetch("/api/ships/1")`, and repositories whose SQL uses tables that the code does
 not say the database of, under the name `database`. Each comes with the lines that use it and the likely
 answers. For `database`, the answer is the repository that defines the tables. CodeZen does not guess, and
 neither should you. Show them to the user, and call `answer` only with an answer the user gave. Then call
