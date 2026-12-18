@@ -109,7 +109,14 @@ Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constan
 or a foreign key that says how two database tables belong together), `table` (SQL that uses a table, or
 the model class that is the table), `column` (SQL that uses a column: the column of `CREATE TABLE` or of
 a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
-of a field of a class, or of a property in C#).
+of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
+it for that code).
+
+A setting of a `.env` file is `.env::LOG_LEVEL`, and one of a Docker Compose service is
+`docker-compose.yml::lantern-app.LOG_LEVEL`. A setting counts for code by the rules of `src/settings.rs`: a
+`.env` file for the code in its folder and below it, and a Compose service for the code it is built from, the
+folder of its `dockerfile` when that is in a folder of its context. A field of a pydantic settings class
+reads the setting of its name, in any case, after the class's `env_prefix`. Config files have no marks.
 
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.
