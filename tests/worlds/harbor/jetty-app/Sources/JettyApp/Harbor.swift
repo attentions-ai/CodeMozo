@@ -8,7 +8,7 @@ final class Harbor: Jetty {  // => inherits jetty-kit:Sources/JettyKit/Jetty.swi
 
     override init(name: String) {
         super.init(name: name)  // => call jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.constructor
-        onTie = { [weak self] boat in self?.log.append(boat.name) }  // => field ::Harbor.log; field jetty-kit:Sources/JettyKit/Boat.swift::Boat.name; field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.onTie
+        onTie = { [weak self] (boat: Boat) in self?.log.append(boat.name) }  // => field ::Harbor.log; ref jetty-kit:Sources/JettyKit/Boat.swift::Boat; field jetty-kit:Sources/JettyKit/Boat.swift::Boat.name; field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.onTie
     }
 
     override func welcome(_ boat: Boat) -> String {  // => overrides jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.welcome; ref jetty-kit:Sources/JettyKit/Boat.swift::Boat
@@ -17,7 +17,7 @@ final class Harbor: Jetty {  // => inherits jetty-kit:Sources/JettyKit/Jetty.swi
     }
 
     func berth(_ boat: Boat) {  // => ref jetty-kit:Sources/JettyKit/Boat.swift::Boat
-        guard let post = posts.first(where: { $0.strain() < 3 }) else { return }  // => call jetty-kit:Sources/JettyKit/Bollard.swift::Post.strain; field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.posts
+        guard let post = posts.filter({ $0.strain() < 3 }).first else { return }  // => call jetty-kit:Sources/JettyKit/Bollard.swift::Post.strain; field jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.posts
         if tie(boat, to: post) {  // => call jetty-kit:Sources/JettyKit/Jetty.swift::Jetty.tie
             print(welcome(boat))  // => call ::Harbor.welcome
         }
