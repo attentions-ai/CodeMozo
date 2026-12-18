@@ -14,7 +14,7 @@
 //! The map keeps the name and the line of each setting, never its value, which may be a password.
 
 use crate::facts::Line;
-use crate::format::Setting;
+use crate::format::{Operation, Setting};
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{ConfigFile, FileId, RepoId};
@@ -103,6 +103,17 @@ pub struct Followed {
     pub symbols: Vec<MapSymbol>,
     pub links: Vec<Link>,
     pub addresses: Addresses,
+    /// The operations of contracts, which `web.rs` links routes and web calls to
+    pub operations: Vec<OperationAt>,
+}
+
+/// An operation of a contract, and where it is in the map
+pub struct OperationAt {
+    pub symbol: SymId,
+    /// The contract's file in the map
+    pub file: FileId,
+    pub repo: RepoId,
+    pub operation: Operation,
 }
 
 /// A setting given to some code, and how that is known
@@ -209,7 +220,8 @@ fn named_service(n: &Names, config: usize, file: FileId, address: &str) -> Optio
 pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -> Followed {
     let configs = &n.world.configs;
     let mut out = Followed::default();
-    // The symbols: each service, and each setting, inside its service when it has one
+    // The symbols: each service, each setting, inside its service when it has one, and each
+    // operation of a contract
     let mut setting_of: Vec<Vec<SymId>> = Vec::new();
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
@@ -231,6 +243,12 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None });
         }
         setting_of.push(settings);
+        for operation in &config.config.operations {
+            let symbol = symbols + out.symbols.len();
+            let (qual, line) = (format!("{} {}", operation.method, operation.path), operation.line);
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Operation, line, end: line, parent: None, part_of: None });
+            out.operations.push(OperationAt { symbol, file, repo: config.repo, operation: operation.clone() });
+        }
     }
     // The files of each repository, by their path there, as Compose's `env_file` names them
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();

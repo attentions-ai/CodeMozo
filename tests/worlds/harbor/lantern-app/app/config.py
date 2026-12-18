@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     flicker: bool = False
     beacon_url: str  # => setting harbor-deploy:docker-compose.yml::lantern-app.BEACON_URL
     tide_table_url: str  # => setting .env::TIDE_TABLE_URL
+    pilot_url: str
 
 
 class WickSettings(BaseSettings):

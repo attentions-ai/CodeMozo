@@ -1,0 +1,14 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Pilots", "version": "2" },
+  "basePath": "/v2",
+  "paths": {
+    "/pilots/{pilotId}": {
+      "parameters": [{ "name": "pilotId", "in": "path", "required": true, "type": "integer" }],
+      "get": { "operationId": "readPilot" }
+    },
+    "/pilots/{pilotId}/boardings": {
+      "get": { "operationId": "listBoardings" }
+    }
+  }
+}

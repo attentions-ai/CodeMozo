@@ -269,7 +269,8 @@ impl<'a> Linker<'a> {
         reads.extend(self.settings_classes());
         reads.extend(self.spring_classes());
         let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
-        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, n.world.files.len() + settings.files.len());
+        let files = n.world.files.len() + settings.files.len();
+        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, &settings.operations, files);
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
@@ -312,6 +313,7 @@ impl<'a> Linker<'a> {
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);
         links.extend(settings.links);
+        links.extend(web.contracts);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
@@ -2837,7 +2839,7 @@ impl<'a> Linker<'a> {
                         merge(&mut out, val);
                     }
                     // Settings and services are no names of the code.
-                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service => {}
+                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service | Kind::Operation => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),

@@ -597,6 +597,7 @@ fn said(how: &Hop) -> String {
         "relation" => format!("is a table that belongs with {name}"),
         "table" => format!("uses the table {name}"),
         "column" => format!("uses the column {name}"),
+        "contract" => format!("serves {name}"),
         _ => format!("uses {name}"),
     }
 }

@@ -134,7 +134,7 @@ or a foreign key that says how two database tables belong together), `table` (SQ
 the model class that is the table), `column` (SQL that uses a column: the column of `CREATE TABLE` or of
 a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
 of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
-it for that code).
+it for that code), `contract` (a route, to the operation of a contract that it serves).
 
 A setting of a `.env` file is `.env::LOG_LEVEL`, one of a Dockerfile `Dockerfile::LOG_LEVEL`, one of Spring
 `src/main/resources/application.yml::buoy.max-depth`, one of .NET
@@ -151,6 +151,13 @@ Spring, and `Berths__Depth` is `Berths:Depth` for .NET. A program's settings cou
 project refers to too, as `Quay.Clock` for `Quay.Api`. A Kubernetes container counts for the code that its
 image is built from, by a Compose service with `image:` and `build:` or by Skaffold, and gets the settings of
 each ConfigMap that its `envFrom` names. Config files have no marks.
+
+An operation of an OpenAPI contract is its method and its path as the contract writes them:
+`openapi.yaml::GET /manifests/{manifestId}`. A route serves it when the route is in the same repository and
+has the same method and the same whole path, with the contract's base path before it; the names of the
+parts in braces may differ. The mark `contract` is on the line of the route. A web call goes to the route
+when one is known, and to the operation only when no route of the code serves it, as for a service in
+Spring, whose routes are not read.
 
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.

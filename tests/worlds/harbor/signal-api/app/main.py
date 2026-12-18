@@ -16,6 +16,6 @@ HUE = os.getenv("SIGNAL_HUE")
 app = FastAPI()
 
 
-@app.get("/signals/{signal_id}")  # => ref ::app
+@app.get("/signals/{signal_id}")  # => ref ::app; contract openapi.yaml::GET /signals/{signalId}
 def read_signal(signal_id: int):
     return {"id": signal_id}

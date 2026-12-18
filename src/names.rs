@@ -25,6 +25,8 @@ pub enum Kind {
     Setting,
     /// A program that a config file runs, as a service of Docker Compose
     Service,
+    /// A web call that a contract describes, as OpenAPI's `GET /ships/{id}`
+    Operation,
 }
 
 impl Kind {
@@ -39,6 +41,7 @@ impl Kind {
             Kind::Column => "column",
             Kind::Setting => "setting",
             Kind::Service => "service",
+            Kind::Operation => "operation",
         }
     }
 }

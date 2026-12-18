@@ -179,6 +179,11 @@ answers are linked to the fields of the type that the page reads the answer as, 
 from an answer reaches the page that reads it. A path alone, as `fetch("/api/ships/1")`, goes to the
 address of the page, which CodeZen asks about.
 
+API contracts in OpenAPI (also called Swagger), in YAML or JSON, are read too. Each operation, as
+`GET /ships/{id}`, is linked to the route of its repository that serves it, so `breaks` on an operation shows
+the route and every call that reaches it. When no route of the code serves an operation, as in a service
+written with Spring or Express, a web call to that service is linked to the operation instead.
+
 Tables in databases are followed too:
 
 - **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in SQL files and in the code, Alembic
