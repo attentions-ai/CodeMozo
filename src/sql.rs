@@ -570,6 +570,7 @@ fn in_expr(expr: &Expr, found: &mut Found) {
     }
     if let ExprKind::Call(callee, args) = &expr.kind {
         migration(callee, args, expr, found);
+        ef_migration(callee, args, expr, found);
         foreign_key(callee, args, expr.line, found);
         core_table(callee, args, expr, found);
     }
@@ -659,6 +660,43 @@ fn foreign_key(callee: &Expr, args: &[Arg], line: Line, found: &mut Found) {
     }
 }
 
+/// Entity Framework's migrations: `migrationBuilder.CreateTable(name: "Berths", schema: "harbor")`
+/// defines a table, and its other changes name their table with `table:`, or `name:` for a whole
+/// table. A foreign key names the table it refers to with `principalTable:`, in a migration or in
+/// the constraints of `CreateTable`.
+fn ef_migration(callee: &Expr, args: &[Arg], call: &Expr, found: &mut Found) {
+    let ExprKind::Attr(on, method) = &callee.kind else { return };
+    let text = |key: &str| {
+        let arg = args.iter().find(|a| a.name.as_deref() == Some(key));
+        arg.and_then(|a| if let ExprKind::Text(t) = &a.value.kind { Some(t.clone()) } else { None })
+    };
+    let in_schema = |name: String, schema: Option<String>| match schema {
+        Some(schema) => format!("{schema}.{name}"),
+        None => name,
+    };
+    let line = call.line;
+    if let Some(table) = text("principalTable") {
+        found.uses.push(TableUse { name: in_schema(table, text("principalSchema")), line, how: TableHow::Refers });
+    }
+    if !matches!(&on.kind, ExprKind::Name(n) if n == "migrationBuilder") {
+        return;
+    }
+    let (name, how) = match method.as_str() {
+        "CreateTable" => {
+            if let Some(name) = text("name") {
+                found.defs.push(TableDef { name: in_schema(name, text("schema")), line, end: call.last_line() });
+            }
+            return;
+        }
+        "DropTable" | "RenameTable" => (text("name"), TableHow::Change),
+        "InsertData" | "UpdateData" | "DeleteData" => (text("table"), TableHow::Write),
+        _ => (text("table"), TableHow::Change),
+    };
+    if let Some(name) = name {
+        found.uses.push(TableUse { name: in_schema(name, text("schema")), line, how });
+    }
+}
+
 /// Alembic: `op.create_table("berths", ...)` defines a table, and `op.add_column("berths", ...)`
 /// changes one.
 fn migration(callee: &Expr, args: &[Arg], call: &Expr, found: &mut Found) {
@@ -706,6 +744,31 @@ mod tests {
         let mut found = Found::default();
         read_text(text, 10, &mut found);
         found.uses.into_iter().map(|u| (u.name, u.line, u.how)).collect()
+    }
+
+    #[test]
+    fn a_migration_of_entity_framework_defines_and_changes_tables() {
+        let mut module = crate::csharp::read(
+            r#"
+public partial class Initial : Migration {
+    protected override void Up(MigrationBuilder migrationBuilder) {
+        migrationBuilder.CreateTable(name: "Berths", schema: "harbor", columns: table => new { Id = table.Column<int>() },
+            constraints: table => { table.ForeignKey(name: "FK_x", column: x => x.QuayId, principalTable: "Quays"); });
+        migrationBuilder.AddColumn<int>(name: "Depth", table: "Berths", schema: "harbor", nullable: true);
+        migrationBuilder.InsertData(table: "Quays", columns: new[] { "Id" }, values: new object[] { 1 });
+        migrationBuilder.DropTable(name: "Old");
+        migrationBuilder.Sql("UPDATE Quays SET Id = 2");
+    }
+}"#,
+        )
+        .unwrap();
+        find(&mut module);
+        let defs: Vec<_> = module.table_defs.iter().map(|d| (d.name.as_str(), d.line)).collect();
+        assert_eq!(defs, [("harbor.Berths", 4)]);
+        let mut used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
+        used.sort_by_key(|u| u.1);
+        use TableHow::*;
+        assert_eq!(used, [("Quays", 5, Refers), ("harbor.Berths", 6, Change), ("Quays", 7, Write), ("Old", 8, Change), ("Quays", 9, Write)]);
     }
 
     #[test]
