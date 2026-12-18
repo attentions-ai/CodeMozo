@@ -38,7 +38,7 @@ rule in the core first: ask a maintainer, and do not start them.
 |---|---|---|
 | Dockerfile (`ENV`) | Yes | Settings of no service: they count for the code in the Dockerfile's folder |
 | Other files of `NAME=value` lines, as `.flaskenv` | Yes | The same |
-| GitHub Actions, GitLab CI (`env:`) | No | A rule that a workflow's settings count for the code it runs |
+| Workflows of CI, as GitHub Actions (`env:`) | No | A rule that a workflow's settings count for the code it runs |
 | Kubernetes, Helm | No | A rule for which code a Deployment runs. Its image is only a name. |
 | `appsettings.json` (.NET) | No | C# reads `Configuration["Ships:Port"]`, which no language reads yet |
 | `application.yml`, `.properties` (Spring) | No | Java reads `@Value("${ships.port}")`, and Spring finds `SHIPS_PORT` too |
