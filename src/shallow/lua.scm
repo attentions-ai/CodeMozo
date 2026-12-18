@@ -2,9 +2,13 @@
 (function_declaration name: (identifier) @name) @def.function
 (function_declaration name: (dot_index_expression table: (identifier) @owner field: (identifier) @name)) @def.function
 (function_declaration name: (method_index_expression table: (identifier) @owner method: (identifier) @name)) @def.function
-(variable_declaration (assignment_statement
+; `f = function()`, `local f = function()` and `M.f = function()`
+(assignment_statement
   (variable_list . name: (identifier) @name)
-  (expression_list . value: (function_definition)))) @def.function
+  (expression_list . value: (function_definition))) @def.function
+(assignment_statement
+  (variable_list . name: (dot_index_expression table: (identifier) @owner field: (identifier) @name))
+  (expression_list . value: (function_definition))) @def.function
 
 (function_call name: (identifier) @name) @call
 (function_call name: (dot_index_expression table: (_) @receiver field: (identifier) @name)) @call
