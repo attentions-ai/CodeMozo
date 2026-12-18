@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Ruby files the mark is a `#` comment too. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -66,6 +66,15 @@ A few rules:
   as `"bow".tie()`, is the trait's. `mod x;` uses the module `x` only, also where a function of
   the same name is around. What `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` turns off is
   not read: the map is the one of a 64-bit Linux build.
+- In Ruby, a class or module opened in many files is one class, kept at the first file by path that the
+  repository sees. A repository sees its own files and the gems of the others: their files in a `lib`
+  folder that is in no `spec`, `test` or `examples` folder. A method of the class itself, `def self.make`
+  or one inside `class << self`, is named `self.make`. `include Rigging` makes the module a parent;
+  `extend Builder` uses the module, whose methods become methods of the class itself, and
+  `module_function` does that for the module's own methods. `attr_reader :name` makes the method
+  `name`, and `alias_method :weigh, :size` a method `weigh` that calls `size`. `Ship.new` calls the
+  class, and `initialize` when it is written in the code. A method written outside any class can be
+  called from any code. The code in `Class.new(Hull) do ... end` runs on a new kind of hull.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
