@@ -12,7 +12,7 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
-In TypeScript, JavaScript, C#, Java, PHP, Apex, Go and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go and PowerBuilder files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
 In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
 and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
 
@@ -51,6 +51,12 @@ A few rules:
   the second only names it. In a case of a type switch the value is of that case's type, and in
   `default` of the type it was declared with. A method that another file of the package declares
   belongs to its type all the same.
+- In Kotlin, a companion object's members belong to its class: `Sail.Companion.of` is `Sail.of`. A
+  property is a field, also when it has a `get()`; its `get()` and `set()` are the methods `getSize`
+  and `setSize`, as Java sees them, and Java's `sail.getName()` uses the field `name`. Extensions of one
+  name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
+  and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
+  `x` is a Ship.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
