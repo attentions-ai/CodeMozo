@@ -96,6 +96,10 @@ enum Command {
     },
 }
 
+fn many<'a>(n: usize, one: &'a str, more: &'a str) -> &'a str {
+    if n == 1 { one } else { more }
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Index { folders, only, map, answers } => {
@@ -118,8 +122,20 @@ fn main() -> Result<()> {
                 println!("{broken} files have syntax that could not be read in full");
             }
             println!("Wrote {}", map.display());
-            if !made.questions.is_empty() {
-                println!("{} addresses are not in the code. If you know them, run `codezen ask`", made.questions.len());
+            let databases = made.questions.iter().filter(|q| q.name == codezen::tables::DATABASE).count();
+            let addresses = made.questions.len() - databases;
+            let said = match (addresses, databases) {
+                (0, 0) => None,
+                (a, 0) => Some(format!("{a} {} not in the code", if a == 1 { "address is" } else { "addresses are" })),
+                (0, d) => Some(format!("For {d} {}, which database is used is not in the code", many(d, "repository", "repositories"))),
+                (a, d) => Some(format!(
+                    "{a} {} and the database of {d} {} are not in the code",
+                    many(a, "address", "addresses"),
+                    many(d, "repository", "repositories")
+                )),
+            };
+            if let Some(said) = said {
+                println!("{said}. If you know them, run `codezen ask`");
             }
         }
         Command::Ask { map, answers: file, json } => {
