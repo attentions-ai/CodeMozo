@@ -39,6 +39,7 @@ class Crossing {
       ..depart()  // => call ferry-kit:lib/src/ferry.dart::Ferry.depart
       ..moor();  // => call ferry-kit:lib/src/ferry.dart::Ferry.moor
     soundHorn(2);  // => call ferry-kit:lib/src/vessel.dart::soundHorn
+    print(route.reverse.label());  // => call ferry-kit:lib/src/route.dart::RouteTimes.label; field ::Crossing.route; ref ferry-kit:lib/src/route.dart::RouteBack.reverse
     print(Bundle<Ticket>.of(tickets));  // => call ferry-kit:lib/src/ticket.dart::Bundle.of; field ::Crossing.tickets; ref ferry-kit:lib/src/ticket.dart::Bundle; ref ferry-kit:lib/src/ticket.dart::Ticket
     Ferry.fromJson({'name': 'Gull'}).lowest.load(3);  // => call ferry-kit:lib/src/ferry.dart::Deck.load; call ferry-kit:lib/src/ferry.dart::Ferry.fromJson; ref ferry-kit:lib/src/ferry.dart::Ferry.lowest
   }

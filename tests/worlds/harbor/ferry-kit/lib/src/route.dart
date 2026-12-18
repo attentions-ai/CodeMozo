@@ -18,3 +18,13 @@ extension RouteTimes on Route {  // => ref ::Route
 }
 
 Route plan(String from, String to) => Route(from, to, 10);  // => call ::Route; call ::Route.constructor; ref ::Route
+
+/// The way back of a route
+extension RouteBack on Route {  // => ref ::Route
+  Route get reverse => Route.back(this);  // => call ::Route.back; ref ::Route
+
+  /// `label` is the one of RouteTimes, for the same route.
+  String there() => label();  // => call ::RouteTimes.label
+
+  String home() => reverse.label();  // => call ::RouteTimes.label; ref ::RouteBack.reverse
+}
