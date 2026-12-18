@@ -62,20 +62,40 @@ the method and path of a web call that stayed unclear, and the name of the setti
 A table is a symbol, as a class is. SQL that names a table uses it, so changing the table breaks
 that SQL, in every repository.
 
-- **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in a `.sql` file, a create in a
-  migration, such as Alembic's `op.create_table("berths")`, and a model class, such as one with
-  `__tablename__ = "berths"` or SQLModel's `table=True`. A model class is the table: SQL that names
-  the table uses the class.
+- **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in a `.sql` file or a string of the
+  code, a create in a migration, such as Alembic's `op.create_table("berths")` or Entity Framework's
+  `migrationBuilder.CreateTable(name: "Berths")`, SQLAlchemy's `Table("berths", metadata)`, and a
+  model class. A model class is the table: SQL that names the table uses the class.
+  - Python: `__tablename__ = "berths"`, SQLModel's `table=True`, and a Django model, named by its
+    `Meta.db_table` or else `app_model`, after the folder of its app. An abstract or proxy model
+    makes no table.
+  - C#, Entity Framework: `[Table("berths", Schema = "harbor")]`, a `DbSet<Berth> Berths` of a context,
+    and `ToTable("berths")` in an `IEntityTypeConfiguration<Berth>`, which comes first.
+  - Java and Kotlin, JPA: `@Entity` with `@Table(name = "berths")`, or else named after the class, as
+    `berth_slot` for `BerthSlot`. Its entity name names it too, because JPQL uses that.
+  - TypeScript, TypeORM: `@Entity("berths")`, `@Entity({ name: "berths" })` or `@ViewEntity`, or else
+    named after the class.
 - **Where it is used.** SQL in a `.sql` file, and SQL in any string of the code, read with a grammar
-  of SQL. Values put into the text, such as `%s`, `:name` or `{table}`, are left out. A string that
-  only looks like SQL, such as "Select a berth from the list", names no table that is defined, so
-  it links nothing.
+  of SQL, also when the code puts the string together. Values put into the text, such as `%s`,
+  `:name` or `{table}`, are left out. A string that only looks like SQL, such as "Select a berth from
+  the list", names no table that is defined, so it links nothing. The calls of an Entity Framework
+  migration that change a table, such as `DropTable` or `AddColumn(table: "berths")`, use it too.
+- **SQL the grammar cannot read.** A file is split into statements at each `;` and at SQL Server's
+  `GO`, so one statement the grammar cannot read loses only itself. Statements that no `;` ends are
+  split where the next `CREATE`, `ALTER` or `DROP` starts. Brackets that only hold joins, as Postgres
+  prints views, are read without them. What is left is read from the words before a name, such as
+  `INSERT INTO` or `DROP TABLE`.
 - **Which table.** A name is never enough, because two databases can both have a `users` table.
   Something must show which database the SQL runs on:
   - the repository defines that table itself;
   - it uses code of a repository that defines the table, such as a shared package of models; or
   - the user said which repository's database it uses.
   Otherwise the use stays unresolved, and the repository gets a question.
+- **One repository, many databases.** When a repository defines a table more than once, as a schema
+  for each database in folders of its own, SQL uses the one in its own file, or else the one in the
+  folder nearest to it.
+- **Not a use.** SQL inside the model of its own table, or a table's key to itself, uses no other
+  definition of it. Code outside tests never uses a table that only tests make.
 - **Sureness.** A table link is `likely`, because the code never proves which database it reaches.
 - **Names.** Case does not matter, as in most databases. A schema, as in `harbor.berths`, must be the
   same when both sides give one.
@@ -136,5 +156,8 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Columns of tables, the models of C#, Java and TypeScript, message queues and jobs, merge request
-checks, reading only what changed, and a connection for AI assistants.
+Columns of tables, stored procedures, message queues and jobs, merge request checks, reading only
+what changed, and a connection for AI assistants.
+
+Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops, and
+`modelBuilder.Entity<Berth>().ToTable("berths")` in C#.
