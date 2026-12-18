@@ -15,13 +15,9 @@ const VALUE: &str = "codezen_value";
 
 /// Reads a `.sql` file: its tables, views, functions and procedures, and the tables its SQL names.
 pub fn read(source: &str) -> Result<Module> {
-    let mut parser = Parser::new();
-    parser.set_language(&language())?;
-    let tree = parser.parse(source, None).ok_or_else(|| anyhow!("SQL could not be read"))?;
-    let root = tree.root_node();
-    let mut module = Module { lines: source.lines().count() as Line, has_errors: root.has_error(), ..Module::default() };
     let mut found = Found::default();
-    walk(root, source, 1, &mut found, &mut Vec::new());
+    let has_errors = read_sql(source, 1, &mut found).ok_or_else(|| anyhow!("SQL could not be read"))?;
+    let mut module = Module { lines: source.lines().count() as Line, has_errors, ..Module::default() };
     module.table_defs = found.defs;
     module.tables = found.uses;
     module.body = found.functions.into_iter().map(Stmt::Function).collect();
@@ -33,6 +29,99 @@ struct Found {
     defs: Vec<TableDef>,
     uses: Vec<TableUse>,
     functions: Vec<Function>,
+}
+
+/// Reads SQL that starts at line `first`. The body of a function in dollar quotes, as
+/// `$body$ ... $body$`, is in a language of its own, as PL/pgSQL, so each statement in it is read
+/// alone. Gives whether some of the SQL could not be read, or `None` when none could.
+fn read_sql(text: &str, first: Line, found: &mut Found) -> Option<bool> {
+    let (outer, bodies) = dollar_bodies(text);
+    let mut parser = Parser::new();
+    parser.set_language(&language()).ok()?;
+    let tree = parser.parse(&outer, None)?;
+    walk(tree.root_node(), &outer, first, found, &mut Vec::new());
+    for (start, body) in bodies {
+        let line = first + text[..start].matches('\n').count() as Line;
+        for (at, statement) in statements(body) {
+            let line = line + body[..at].matches('\n').count() as Line;
+            if let Some(tree) = parser.parse(statement, None) {
+                walk(tree.root_node(), statement, line, found, &mut Vec::new());
+            }
+        }
+    }
+    Some(tree.root_node().has_error())
+}
+
+/// The text with the body inside each pair of dollar quotes blanked, keeping its lines, and each
+/// body with where it starts
+fn dollar_bodies(text: &str) -> (String, Vec<(usize, &str)>) {
+    let mut outer = String::with_capacity(text.len());
+    let mut bodies = Vec::new();
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(at) = text[from..].find('$').map(|i| from + i) {
+        let tag_end = text[at + 1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map(|i| at + 1 + i);
+        let opens = tag_end.filter(|&e| text[e..].starts_with('$') && !text[at + 1..e].starts_with(|c: char| c.is_ascii_digit()));
+        let Some(tag_end) = opens else {
+            from = at + 1;
+            continue;
+        };
+        let tag = &text[at..=tag_end];
+        let start = tag_end + 1;
+        let Some(close) = text[start..].find(tag).map(|i| start + i) else { break };
+        outer.push_str(&text[done..start]);
+        outer.extend(text[start..close].chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+        bodies.push((start, &text[start..close]));
+        done = close;
+        from = close + tag.len();
+    }
+    outer.push_str(&text[done..]);
+    (outer, bodies)
+}
+
+/// The statements of a body, as PL/pgSQL's, each from its first word of SQL to its `;`, with where
+/// it starts. What comes before that word, as `BEGIN` or `RETURN (`, is left out.
+fn statements(body: &str) -> Vec<(usize, &str)> {
+    const FIRST: [&str; 10] = ["select", "insert", "update", "delete", "with", "merge", "create", "alter", "drop", "truncate"];
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let (mut i, mut first) = (0, None);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b';' => {
+                if let Some(f) = first.take() {
+                    out.push((f, &body[f..i]));
+                }
+            }
+            c if first.is_none() && c.is_ascii_alphabetic() && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')) => {
+                let end = body[i..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(body.len(), |e| i + e);
+                if FIRST.contains(&body[i..end].to_lowercase().as_str()) {
+                    first = Some(i);
+                }
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if let Some(f) = first {
+        out.push((f, &body[f..]));
+    }
+    out
 }
 
 /// The name of a table or a function as written, as `harbor.berths`, without quotes
@@ -69,7 +158,20 @@ fn walk<'s>(node: Node, source: &'s str, first: Line, found: &mut Found, ctes: &
         "create_table" | "create_view" | "create_materialized_view" => {
             if let Some(r) = first_reference(node) {
                 let stmt = node.parent().filter(|p| p.kind() == "statement").unwrap_or(node);
-                found.defs.push(TableDef { name: name_of(r, source), line: line(r), end: end(stmt) });
+                let name = name_of(r, source);
+                if !name.contains(VALUE) {
+                    found.defs.push(TableDef { name, line: line(r), end: end(stmt) });
+                }
+            }
+        }
+        // A create that the grammar could not read in full, as `CREATE TEMP TABLE t ()`, still has
+        // its words and its name.
+        "ERROR" => {
+            if let Some(r) = created(node) {
+                let name = name_of(r, source);
+                if !name.is_empty() && !name.contains(VALUE) {
+                    found.defs.push(TableDef { name, line: line(r), end: end(node) });
+                }
             }
         }
         "create_function" | "create_procedure" => {
@@ -106,6 +208,30 @@ fn walk<'s>(node: Node, source: &'s str, first: Line, found: &mut Found, ctes: &
     ctes.truncate(kept);
 }
 
+/// The name in `CREATE [OR REPLACE] [TEMP] TABLE [IF NOT EXISTS] name`, when these are the first
+/// parts of a piece the grammar could not read
+fn created(node: Node) -> Option<Node> {
+    const BEFORE: [&str; 11] = [
+        "keyword_or", "keyword_replace", "keyword_temp", "keyword_temporary", "keyword_unlogged", "keyword_if",
+        "keyword_not", "keyword_exists", "keyword_global", "keyword_local", "keyword_materialized",
+    ];
+    let mut cursor = node.walk();
+    let mut parts = node.children(&mut cursor);
+    if parts.next()?.kind() != "keyword_create" {
+        return None;
+    }
+    let mut table = false;
+    for part in parts {
+        match part.kind() {
+            "keyword_table" | "keyword_view" => table = true,
+            "object_reference" if table => return Some(part),
+            kind if BEFORE.contains(&kind) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// How SQL uses the table that `reference`, a child of `parent`, names. `None` when it is no table.
 fn how_used(parent: Node, reference: Node) -> Option<TableHow> {
     // Only a reference that is a child of its own, not a field of one, as a column's type
@@ -125,6 +251,29 @@ fn how_used(parent: Node, reference: Node) -> Option<TableHow> {
         | "drop_view" | "alter_materialized_view" | "drop_materialized_view" | "refresh_materialized_view"
         | "rename_object" => Some(TableHow::Change),
         "column_definition" | "constraint" => Some(TableHow::Refers),
+        // SQL that the code finishes later, as `"INSERT INTO t VALUES " + rows`, which the grammar
+        // cannot read: the words before the name still say what it is.
+        "ERROR" => {
+            let before = reference.prev_sibling();
+            let words = (before.map(|b| b.kind()), before.and_then(|b| b.prev_sibling()).map(|b| b.kind()));
+            match words {
+                (Some("keyword_into"), Some("keyword_insert")) | (Some("keyword_from"), Some("keyword_delete")) | (Some("keyword_update"), _) => {
+                    Some(TableHow::Write)
+                }
+                _ => None,
+            }
+        }
+        // `MERGE INTO t USING s` and `TRUNCATE t, u` are written right inside the statement.
+        "statement" => {
+            let first = parent.child(0).map(|c| c.kind()).unwrap_or_default();
+            let before = reference.prev_sibling().map(|c| c.kind()).unwrap_or_default();
+            match (first, before) {
+                ("keyword_truncate", _) => Some(TableHow::Write),
+                ("keyword_merge", "keyword_into") => Some(TableHow::Write),
+                ("keyword_merge", "keyword_using") => Some(TableHow::Read),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -140,7 +289,7 @@ const STARTS: [(&str, &[&str]); 10] = [
     ("alter", &["table", "view"]),
     ("drop", &["table", "view", "index"]),
     ("merge", &["into", "using"]),
-    ("truncate", &["table"]),
+    ("truncate", &[]),
 ];
 
 /// Whether text starts as SQL that names a table, as `SELECT ... FROM`
@@ -149,7 +298,12 @@ fn looks_like_sql(text: &str) -> bool {
     let words: Vec<String> =
         text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).take(400).map(str::to_lowercase).collect();
     let Some(first) = words.first() else { return false };
-    STARTS.iter().any(|(start, then)| first == start && words[1..].iter().any(|w| then.contains(&w.as_str())))
+    // A word that must come after the first, when there is one: `TRUNCATE t` needs none.
+    let after = |then: &[&str]| match then.is_empty() {
+        true => words.len() > 1,
+        false => words[1..].iter().any(|w| then.contains(&w.as_str())),
+    };
+    STARTS.iter().any(|(start, then)| first == start && after(then))
 }
 
 /// Takes the values out of SQL that code sends, as `%s`, `%(name)s`, `:name`, `?` and `@name`, so
@@ -201,13 +355,7 @@ fn read_text(text: &str, first: Line, found: &mut Found) {
     if !looks_like_sql(text) {
         return;
     }
-    let clean = without_values(text);
-    let mut parser = Parser::new();
-    if parser.set_language(&language()).is_err() {
-        return;
-    }
-    let Some(tree) = parser.parse(&clean, None) else { return };
-    walk(tree.root_node(), &clean, first, found, &mut Vec::new());
+    read_sql(&without_values(text), first, found);
 }
 
 /// Finds the SQL in the strings of a file of code, and Alembic's changes to tables, as
@@ -451,7 +599,16 @@ mod tests {
         assert_eq!(uses("WITH recent AS (SELECT * FROM bookings) SELECT * FROM recent"), [("bookings".into(), 10, Read)]);
         // A value put into the text is no table of the code.
         assert_eq!(uses("SELECT * FROM {table} JOIN docks d ON true"), [("docks".into(), 10, Read)]);
+        assert_eq!(
+            uses("MERGE INTO berths b USING staged AS s ON b.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name"),
+            [("berths".into(), 10, Write), ("staged".into(), 10, Read)]
+        );
+        assert_eq!(uses("TRUNCATE TABLE ONLY harbor.berths, docks"), [("harbor.berths".into(), 10, Write), ("docks".into(), 10, Write)]);
+        // The code finishes these.
+        assert_eq!(uses("insert into harbor.berths values {rows}"), [("harbor.berths".into(), 10, Write)]);
+        assert_eq!(uses("INSERT INTO bookings (berth_id, "), [("bookings".into(), 10, Write)]);
         assert!(uses("Selected berths will be shown").is_empty());
+        assert!(uses("Delete group view").is_empty());
         assert!(uses("Please select a berth").is_empty());
     }
 
@@ -467,6 +624,32 @@ mod tests {
         assert_eq!(used, [("docks", 3, TableHow::Refers), ("harbor.berths", 5, TableHow::Read), ("free", 8, TableHow::Read)]);
         let Stmt::Function(f) = &module.body[0] else { panic!() };
         assert_eq!((f.name.as_str(), f.line, f.end), ("count_free", 6, 10));
+    }
+
+    #[test]
+    fn each_statement_of_a_plpgsql_body_is_read() {
+        let source = "CREATE OR REPLACE FUNCTION recount(t name) RETURNS bigint AS $body$\n    DECLARE\n        n BIGINT;\n    BEGIN\n\
+                      EXECUTE format('SELECT count(*) FROM %I', t) INTO n;\n        INSERT INTO \"_stats\" VALUES (t, n)\n\
+                      ON CONFLICT (name) DO UPDATE SET rows = n;\n        RETURN n;\n    END;\n$body$ LANGUAGE plpgsql;\n\
+                      DO $$ BEGIN DELETE FROM old_stats; END $$;\n";
+        let module = read(source).unwrap();
+        let used: Vec<_> = module.tables.iter().map(|u| (u.name.as_str(), u.line, u.how)).collect();
+        assert_eq!(used, [("_stats", 6, TableHow::Write), ("old_stats", 11, TableHow::Write)]);
+        let Stmt::Function(f) = &module.body[0] else { panic!() };
+        assert_eq!((f.name.as_str(), f.line, f.end), ("recount", 1, 10));
+    }
+
+    #[test]
+    fn a_create_that_is_not_read_in_full_still_defines() {
+        let defs = |text: &str| {
+            let mut found = Found::default();
+            read_text(text, 1, &mut found);
+            found.defs.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(defs("CREATE TEMP TABLE _scratch ()"), ["_scratch"]);
+        assert_eq!(defs("CREATE TEMPORARY TABLE IF NOT EXISTS stage (id int) ON COMMIT DROP"), ["stage"]);
+        // A name that the code puts in is no table of the code.
+        assert!(defs("CREATE VIEW \"{alias}\" AS SELECT * FROM \"{main}\"").is_empty());
     }
 
     /// Prints the syntax tree of a file: `SQL_FILE=x.sql`
