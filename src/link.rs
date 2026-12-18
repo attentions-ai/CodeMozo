@@ -3069,7 +3069,7 @@ impl<'a> Linker<'a> {
                 Ty::Settings(_) => Vec::new(),
                 Ty::Text(_) if is_text_method(name) => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
                 Ty::Text(text) if text.is_param() => Vec::new(),
-                Ty::Client(class, _) => match is_verb(name) {
+                Ty::Client(class, _) => match sends(class, name) {
                     true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
                     false => outside(&format!("{class}.{name}")),
                 },
