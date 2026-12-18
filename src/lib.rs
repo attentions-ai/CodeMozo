@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod breaks;
 pub mod facts;
+pub mod format;
 pub mod hook;
 pub mod install;
 pub mod lang;
