@@ -197,6 +197,9 @@ pub enum Modules {
     Crate,
     /// As C's `#include`: a header, next to the file or on the include path
     Include,
+    /// As Dart: a path from the file, `package:name/x.dart` in the `lib` folder of the package
+    /// that a `pubspec.yaml` names, or `dart:x` of the language itself
+    Dart,
 }
 
 impl Spec {

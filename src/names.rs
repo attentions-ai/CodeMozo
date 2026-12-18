@@ -1865,6 +1865,7 @@ impl<'a> Names<'a> {
         let spec = from.lang.spec();
         match spec.modules {
             Modules::Script => return self.script_module(file, dotted),
+            Modules::Dart => return self.dart_module(file, dotted),
             Modules::Crate => return self.rust_module(file, dotted),
             // C++ names its namespaces as imports too.
             Modules::Include if !spec.spaces || up != crate::lang::c::SPACE && up != crate::lang::c::OWN => return self.c_include(file, dotted),
@@ -2160,6 +2161,68 @@ impl Names<'_> {
         let nearest =
             self.world.repos[from.repo].npm_needs.iter().filter(|(d, _)| above(d)).max_by_key(|(d, _)| d.len());
         nearest.is_some_and(|(_, needs)| needs.contains(name))
+    }
+}
+
+// ---------- Dart libraries ----------
+
+impl Names<'_> {
+    /// The file that `import "uri"` means in a Dart file
+    fn dart_module(&self, file: FileId, uri: &str) -> Where {
+        let from = &self.world.files[file];
+        let key = (from.repo, from.dir().to_string(), format!("\u{1}{uri}"));
+        if let Some(known) = self.places.borrow().get(&key) {
+            return (**known).clone();
+        }
+        let place = self.find_dart(file, uri);
+        self.places.borrow_mut().insert(key, Rc::new(place.clone()));
+        place
+    }
+
+    fn find_dart(&self, file: FileId, uri: &str) -> Where {
+        let from = &self.world.files[file];
+        let found = |target, likely| Where::Found(vec![Found { target, likely, steps: Vec::new() }]);
+        let outside = || found(Target::Outside(uri.to_string()), false);
+        let Some(rest) = uri.strip_prefix("package:") else {
+            // `dart:async`, or an address on the web
+            if uri.split('/').next().is_some_and(|scheme| scheme.contains(':')) {
+                return outside();
+            }
+            return match self.file_at(from.repo, &clean(&join(from.dir(), uri))) {
+                Some(f) => found(Target::File(f), false),
+                None => Where::Missing("no such file in this repository"),
+            };
+        };
+        let (name, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let offers: Vec<(RepoId, &crate::world::DartPackage)> = self
+            .world
+            .repos
+            .iter()
+            .enumerate()
+            .flat_map(|(id, r)| r.dart_packages.iter().filter(|p| p.name == name).map(move |p| (id, p)))
+            .collect();
+        // A package of the same repository, as in a workspace, comes first.
+        let own: Vec<_> = offers.iter().filter(|(r, _)| *r == from.repo).collect();
+        let (repo, package, likely) = match (&own[..], &offers[..]) {
+            ([(r, p)], _) => (*r, *p, false),
+            ([], []) => return outside(),
+            ([], [(r, p)]) => (*r, *p, !self.dart_asks_for(file, name)),
+            ([], _) => return Where::Missing("several repositories offer this package"),
+            _ => return Where::Missing("several packages have this name"),
+        };
+        match self.file_at(repo, &join(&package.dir, &format!("lib/{path}"))) {
+            Some(f) => found(Target::File(f), likely),
+            None => Where::Missing("the package has no such file"),
+        }
+    }
+
+    /// The nearest `pubspec.yaml` above the file asks for the package.
+    fn dart_asks_for(&self, file: FileId, name: &str) -> bool {
+        let from = &self.world.files[file];
+        let above = |dir: &str| dir.is_empty() || from.path.starts_with(&format!("{dir}/"));
+        let packages = &self.world.repos[from.repo].dart_packages;
+        let nearest = packages.iter().filter(|p| above(&p.dir)).max_by_key(|p| p.dir.len());
+        nearest.is_some_and(|p| p.needs.contains(name))
     }
 }
 
