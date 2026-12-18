@@ -887,7 +887,8 @@ impl<'a> Linker<'a> {
     /// Reads the body of a function. `env` has its class and the layers around it.
     fn function_body(&mut self, f: &'a Function, env: &mut Env<'a>) {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
-        let is_static = has_decorator(f, "staticmethod");
+        // C#: the first parameter of an extension method, `this Ship ship`, is no object of the class.
+        let is_static = has_decorator(f, "staticmethod") || has_decorator(f, "extension");
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
                 && !is_static

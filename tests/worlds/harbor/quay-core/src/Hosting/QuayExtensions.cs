@@ -13,4 +13,9 @@ public static class QuayExtensions
     }
 
     public static Barge Moor(this Barge barge) => barge;  // => ref src/Barge.cs::Barge
+
+    public static IServiceCollection AddDock(this IServiceCollection services)
+    {
+        return services.AddQuay(o => o.Register("dock"));  // => call ::QuayExtensions.AddQuay; call src/Hosting/QuayOptions.cs::QuayOptions.Register
+    }
 }
