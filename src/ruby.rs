@@ -408,6 +408,11 @@ impl Reader<'_> {
             "singleton_class" => self.singleton_class(node),
             "method" => vec![Stmt::Function(self.method(node))],
             "singleton_method" => vec![Stmt::Function(self.singleton_method(node))],
+            // `module_function` alone, for the methods below it
+            "identifier" if self.text(node) == "module_function" && self.in_class() && self.methods.get() == 0 && self.blocks.get() == 0 => {
+                self.extend_itself(line);
+                Vec::new()
+            }
             "assignment" => self.assignment(node, tail),
             "operator_assignment" => self.operator_assignment(node, tail),
             "if" | "unless" => vec![self.if_statement(node, tail)],
@@ -650,6 +655,15 @@ impl Reader<'_> {
         !self.classes.borrow().is_empty()
     }
 
+    /// `module_function` and `extend self`: the methods of the module are its own too.
+    fn extend_itself(&self, line: Line) {
+        if let Some(opened) = self.classes.borrow_mut().last_mut()
+            && !opened.extends.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if *n == opened.name))
+        {
+            opened.extends.push(name_expr(&opened.name, line));
+        }
+    }
+
     fn method(&self, node: Node) -> Function {
         let own = self.singleton.get();
         self.function(node, own)
@@ -802,11 +816,7 @@ impl Reader<'_> {
             }
             // A module whose methods are also its own
             "module_function" if at_top && self.in_class() => {
-                if let Some(opened) = self.classes.borrow_mut().last_mut()
-                    && !opened.extends.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if *n == opened.name))
-                {
-                    opened.extends.push(name_expr(&opened.name, line));
-                }
+                self.extend_itself(line);
                 let defs: Vec<Stmt> = given.into_iter().filter(|a| matches!(a.kind(), "method" | "singleton_method")).flat_map(|a| self.statement(a, Tail::Drop)).collect();
                 Some(defs)
             }
@@ -1228,7 +1238,7 @@ mod tests {
 
     #[test]
     fn reads_forms_of_ruby_3_1_the_grammar_does_not_know() {
-        let m = read("module Harbor\n  class Ship\n    def each(&) = crew.each(&)\n    def sail = raise NotImplementedError, 'no'\n    def dock; end\n  end\nend\n").unwrap();
+        let m = read("module Harbor\n  class Ship\n    def each(&) = crew.each(&)\n    def sail = raise NotImplementedError, 'no'  # not yet\n    def dock; end\n  end\nend\n").unwrap();
         assert!(!m.has_errors);
         let ship = classes(&classes(&m.body)[0].body)[0];
         let names: Vec<&str> = functions(&ship.body).iter().map(|f| f.name.as_str()).collect();
