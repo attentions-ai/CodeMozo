@@ -43,7 +43,8 @@ A few rules:
   `ShipCard` and sets its field `Ship`.
 - In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
   constructor of the parent. A record's header is its constructor. A method that takes other
-  parameters than the parent's overloads it and does not override it.
+  parameters than the parent's overloads it and does not override it. `super.label` reads the
+  parent's field.
 - In PHP, the traits a class uses are its parents, and their methods come before those of the class
   it extends. After `$x instanceof Ship &&`, and inside `if ($x instanceof Ship)`, `$x` is a Ship.
   An anonymous class is named `Parent$line`, after the class it extends and its line.
@@ -59,7 +60,9 @@ A few rules:
   and `setSize`, as Java sees them, and Java's `sail.getName()` uses the field `name`. Extensions of one
   name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
-  `x` is a Ship.
+  `x` is a Ship. An extension property, as `val Mast.stay`, gives its value; where an extension function
+  has the same name, a call calls the function. `super.length` reads the parent's property. A private
+  extension inside an object is out of reach of the code outside it.
 - In Scala, an `object` is a class whose members belong to the class itself, and the members of a
   companion object belong to its class: `Tug.of` is a method of the class `Tug`. Each parameter of a
   class is a field that its methods read. The code in the body of a class runs in its constructor,
