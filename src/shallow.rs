@@ -191,7 +191,8 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     let mut defs: Vec<Def> = Vec::new();
     // Each use, with where its name is
     let mut uses: Vec<(Use, usize)> = Vec::new();
-    // Where the name of each definition is: what names it is no call, as `def f(x)` in Elixir
+    // Where the name of each definition is: what names it is no call, as `def f(x)` in Elixir,
+    // and no local name, as `const S = struct` in Zig
     let mut heads = std::collections::HashSet::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
@@ -228,7 +229,14 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
             uses.push((Use { name: clean(&text(local)), line: line(local), how: How::Local }, local.start_byte()));
         }
     }
-    let mut uses: Vec<Use> = uses.into_iter().filter(|(u, at)| u.how == How::Local || !heads.contains(at)).map(|(u, _)| u).collect();
+    // A name that one pattern reads as a plain call and another as a call on something, as
+    // `coil` in Erlang's `rope:coil()`, is the call on something.
+    let on: std::collections::HashSet<usize> = uses.iter().filter(|(u, _)| matches!(u.how, How::OnSelf | How::Member(_))).map(|(_, at)| *at).collect();
+    let mut uses: Vec<Use> = uses
+        .into_iter()
+        .filter(|(u, at)| !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
+        .map(|(u, _)| u)
+        .collect();
     // A node that two patterns match is one definition.
     defs.sort_by_key(|d| (d.start, std::cmp::Reverse(d.end)));
     defs.dedup_by(|b, a| a.start == b.start && a.end == b.end && a.name == b.name);
@@ -376,10 +384,10 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
             let mut crossed = false;
             loop {
                 let class = n.symbols[scope].kind == Kind::Class && scope != module;
-                if !class || spec.members_bare {
-                    if let Some(&to) = members.get(&(scope, key(name))) {
-                        return Seen::Defined(to, crossed);
-                    }
+                if (!class || spec.members_bare)
+                    && let Some(&to) = members.get(&(scope, key(name)))
+                {
+                    return Seen::Defined(to, crossed);
                 }
                 if locals.contains(&(scope, key(name))) {
                     return Seen::Local;
@@ -445,6 +453,11 @@ enum Seen {
 fn import(n: &Names, file: FileId, text: &str, spec: &Spec, by_name: &HashMap<&str, Vec<FileId>>) -> Result<Option<FileId>, String> {
     let world = n.world;
     let from = &world.files[file];
+    // Dart: `package:name/x.dart` is `lib/x.dart` of that package.
+    let text = match text.strip_prefix("package:") {
+        Some(rest) => rest.split_once('/').map_or(rest.to_string(), |(_, path)| format!("lib/{path}")),
+        None => text.to_string(),
+    };
     let mut path = text.trim_start_matches("./").to_string();
     if spec.dotted && !path.contains('/') {
         path = path.replace('.', "/");
