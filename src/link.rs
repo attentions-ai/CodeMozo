@@ -3319,7 +3319,12 @@ impl<'a> Linker<'a> {
                         self.sent_inside(&call, &alt, env);
                     }
                     let step = self.step(env, e.line, "created here");
-                    because(one(Ty::Object(*c)), step, false)
+                    let mut made = because(one(Ty::Object(*c)), step, false);
+                    // A router of FastAPI made from a class of the code. Its own methods stay its own.
+                    if let Some(is_app) = self.router_class(*c) {
+                        merge(&mut made, self.new_router(is_app, e.line, args, &given, env));
+                    }
+                    made
                 }
                 Ty::Object(c) => match self.find_member(*c, "__call__") {
                     Some(m) => {

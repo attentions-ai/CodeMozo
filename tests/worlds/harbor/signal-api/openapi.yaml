@@ -6,3 +6,10 @@ paths:
   /signals/{signalId}:
     get:
       operationId: readSignal
+  /lamps/{lampId}:
+    get:
+      operationId: readLamp
+  # A route of something that is no router
+  /shelf/{lampId}:
+    get:
+      operationId: readShelf
