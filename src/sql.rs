@@ -214,11 +214,17 @@ fn read_text(text: &str, first: Line, found: &mut Found) {
 /// `op.create_table("berths", ...)`.
 pub fn find(module: &mut Module) {
     let mut found = Found::default();
-    for stmt in &module.body {
-        in_stmt(stmt, &mut found);
-    }
+    in_body(&module.body, &mut found);
     module.table_defs.extend(found.defs);
     module.tables.extend(found.uses);
+}
+
+/// A body of statements, without its docstring, which is never SQL that runs
+fn in_body(body: &[Stmt], found: &mut Found) {
+    let doc = matches!(body.first(), Some(Stmt::Expr(Expr { kind: ExprKind::Text(_), .. })));
+    for stmt in &body[doc as usize..] {
+        in_stmt(stmt, found);
+    }
 }
 
 fn in_stmt(stmt: &Stmt, found: &mut Found) {
@@ -267,13 +273,16 @@ fn in_stmt(stmt: &Stmt, found: &mut Found) {
         Stmt::Function(f) => {
             exprs.extend(f.decorators.iter());
             exprs.extend(f.params.iter().filter_map(|p| p.default.as_ref()));
-            bodies.push(&f.body);
         }
         Stmt::Class(c) => {
             exprs.extend(c.decorators.iter());
             exprs.extend(c.bases.iter().map(|a| &a.value));
-            bodies.push(&c.body);
         }
+    }
+    match stmt {
+        Stmt::Function(f) => in_body(&f.body, found),
+        Stmt::Class(c) => in_body(&c.body, found),
+        _ => {}
     }
     for e in exprs {
         in_expr(e, found);
