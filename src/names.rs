@@ -1469,6 +1469,10 @@ impl<'a> Names<'a> {
                 Binding::Symbol(s) if self.symbols[s].kind == kind => Some((s, b.until == LAST)),
                 _ => None,
             });
+            // A definition that is seen only in a block, as a helper in a test, is one of its own.
+            let scoped = &self.world.files[file].module.scoped;
+            let apart = |at: Line| scoped.iter().any(|(l, ..)| *l == at);
+            let same = same.filter(|(id, _)| !apart(line) && !apart(self.symbols[*id].line));
             if let Some((id, still)) = same {
                 self.symbols[id].defs.push(def);
                 self.symbols[id].end = self.symbols[id].end.max(end);

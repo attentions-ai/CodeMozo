@@ -46,6 +46,12 @@ pub struct Spec {
     /// A file holds a module or table, as Elixir's `defmodule` or the table a Lua file returns:
     /// what the file gives is a member of it
     pub module_in_file: bool,
+    /// The kinds of block that a definition made inside is seen only in, as a script block that
+    /// PowerShell's `It "x" { }` is given; `a>b` is a `b` right inside an `a`
+    pub scopes: &'static [&'static str],
+    /// The calls whose block shares its definitions with the code around it, as Pester's
+    /// `BeforeAll { }`
+    pub shared: &'static [&'static str],
 }
 
 macro_rules! grammar {
@@ -73,6 +79,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: true,
         module_in_file: false,
+        scopes: &["lambda_literal"],
+        shared: &[],
     },
     Spec {
         name: "scala",
@@ -89,6 +97,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &["block", "indented_block", "lambda_expression"],
+        shared: &[],
     },
     Spec {
         name: "lua",
@@ -105,6 +115,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: true,
+        scopes: &["function_definition"],
+        shared: &[],
     },
     Spec {
         name: "elixir",
@@ -121,6 +133,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: true,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "haskell",
@@ -137,6 +151,8 @@ pub static SPECS: &[Spec] = &[
         module_files: true,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "ocaml",
@@ -153,6 +169,8 @@ pub static SPECS: &[Spec] = &[
         module_files: true,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "bash",
@@ -169,6 +187,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "r",
@@ -185,6 +205,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &["argument"],
+        shared: &[],
     },
     Spec {
         name: "powershell",
@@ -201,6 +223,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &["script_block"],
+        shared: &["BeforeAll", "BeforeEach", "BeforeDiscovery", "New-Module", "begin", "process", "end"],
     },
     Spec {
         name: "dart",
@@ -217,6 +241,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "zig",
@@ -233,6 +259,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "erlang",
@@ -249,6 +277,8 @@ pub static SPECS: &[Spec] = &[
         module_files: true,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "elm",
@@ -265,6 +295,8 @@ pub static SPECS: &[Spec] = &[
         module_files: true,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "groovy",
@@ -281,6 +313,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &["closure"],
+        shared: &[],
     },
     Spec {
         name: "julia",
@@ -297,6 +331,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: true,
+        scopes: &["macro_argument_list>compound_statement", "let_statement", "do_clause"],
+        shared: &[],
     },
     Spec {
         name: "objc",
@@ -313,6 +349,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: false,
+        scopes: &[],
+        shared: &[],
     },
     Spec {
         name: "fsharp",
@@ -329,6 +367,8 @@ pub static SPECS: &[Spec] = &[
         module_files: false,
         module_wide: false,
         module_in_file: true,
+        scopes: &[],
+        shared: &[],
     },
 ];
 
@@ -350,6 +390,8 @@ struct Def {
     end: usize,
     line: Line,
     last: Line,
+    /// The block that it is made in and seen only in: its bytes and lines
+    within: Option<(usize, usize, Line, Line)>,
 }
 
 pub fn read(source: &str, spec: &Spec) -> Result<Module> {
@@ -362,6 +404,11 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     let text = |n: Node| source[n.byte_range()].to_string();
     let line = |n: Node| n.start_position().row as Line + 1;
     let mut defs: Vec<Def> = Vec::new();
+    // The name of the call that a block is given to
+    let given_to = |block: Node| {
+        let call = std::iter::successors(block.parent(), |p| p.parent()).find(|p| p.kind().ends_with("command") || p.kind().ends_with("call"))?;
+        call.named_child(0).map(text)
+    };
     let mut arity: Vec<(Line, u8)> = Vec::new();
     let mut extensions: Vec<Line> = Vec::new();
     // How many things a list holds, as the parameters of `f(A, B)`
@@ -399,6 +446,14 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                 end: node.end_byte(),
                 line: line(name),
                 last: node.end_position().row as Line + 1,
+                within: std::iter::successors(node.parent(), |p| p.parent())
+                    .find(|p| {
+                        spec.scopes.iter().any(|s| match s.split_once('>') {
+                            Some((outer, kind)) => p.kind() == kind && p.parent().is_some_and(|q| q.kind() == outer),
+                            None => p.kind() == *s,
+                        }) && !given_to(*p).is_some_and(|c| spec.shared.iter().any(|s| s.eq_ignore_ascii_case(&c)))
+                    })
+                    .map(|b| (b.start_byte(), b.end_byte(), line(b), b.end_position().row as Line + 1)),
             });
         } else if get("call").is_some() {
             let Some(name) = named else { continue };
@@ -454,9 +509,20 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     defs.sort_by_key(|d| (d.start, std::cmp::Reverse(d.end)));
     defs.dedup_by(|b, a| a.start == b.start && a.end == b.end && a.name == b.name);
     defs.retain(|d| !d.name.is_empty());
+    // A block that holds the definition seen in it, when no other definition stands between: a
+    // method of a class is seen through the class.
+    let scoped = defs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            let (from, to, first, last) = d.within?;
+            let between = defs.iter().enumerate().any(|(j, o)| j != i && o.start <= d.start && d.end <= o.end && from <= o.start && o.end <= to);
+            (!between).then_some((d.line, first, last))
+        })
+        .collect();
     let body = nest(&defs);
     uses.retain(|u| !u.name.is_empty());
-    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, extensions, ..Module::default() })
+    Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, extensions, scoped, ..Module::default() })
 }
 
 /// Quotes and spaces around a name or an import
@@ -595,6 +661,11 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     };
     // Every definition of each name in each scope, in the order of the file; the classes and
     // modules of each language by name; and what each file defines at its top, by name
+    // The block that a definition is seen only in, as a helper in a test
+    let within = |id: SymId| -> Option<(Line, Line)> {
+        let s = &n.symbols[id];
+        world.files[s.file].module.scoped.iter().find(|(at, ..)| *at == s.line).map(|&(_, first, last)| (first, last))
+    };
     let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
     let mut classes: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
     let mut tops: HashMap<(u8, String), Vec<SymId>> = HashMap::new();
@@ -611,6 +682,9 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
                 continue;
             }
             members.entry((s.parent.unwrap_or(n.modules[file]), name.clone())).or_default().push(id);
+            if within(id).is_some() {
+                continue;
+            }
             if s.kind == Kind::Class {
                 classes.entry((lang, name.clone())).or_default().push(id);
             }
@@ -624,8 +698,9 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     }
     // Which of the definitions of a name in a scope a use at a line means: in a language that
     // tells functions apart by their arguments, the one named with as many as the use gives, as
-    // `f/2`; in an ordered language, the last one above the use. `line` is None for a use from
-    // outside the scope, which sees the last one.
+    // `f/2`; of those seen where the use is, the ones in the innermost block; in an ordered
+    // language, the last one above the use. `line` is None for a use from outside the scope,
+    // which sees the last one, and none made in a block.
     let pick = |scope: SymId, name: &str, line: Option<Line>, args: Option<u8>| -> Option<SymId> {
         let file = n.symbols[scope].file;
         let (_, spec) = spec_of(file)?;
@@ -634,6 +709,13 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
             _ => name.to_string(),
         };
         let list = members.get(&(scope, key_in(file, &named)))?;
+        let seen = |id: &&SymId| match (within(**id), line) {
+            (None, _) => true,
+            (Some((first, last)), Some(line)) => first <= line && line <= last,
+            (Some(_), None) => false,
+        };
+        let inner = list.iter().filter(seen).filter_map(|&id| within(id)).map(|(first, last)| last - first).min();
+        let list: Vec<SymId> = list.iter().filter(seen).copied().filter(|&id| inner.is_none() || within(id).map(|(f, l)| l - f) == inner).collect();
         match (spec.ordered, line) {
             (true, Some(line)) => list.iter().rev().find(|id| n.symbols[**id].line <= line).copied(),
             (true, None) => list.last().copied(),
@@ -936,6 +1018,7 @@ mod tests {
         let module = read(source, spec).unwrap();
         let mut defs = Vec::new();
         outline(&module.body, &mut defs, "");
+        defs.extend(module.scoped.iter().map(|(at, first, last)| format!("seen only in {first}-{last}: the one at {at}")));
         let uses = module
             .uses
             .iter()

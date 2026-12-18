@@ -8,3 +8,9 @@ wind <- function(turns, step) {
 }
 
 walk <- function(clamp) clamp(2)
+
+test_that("the capstan winds", {
+  heave <- function() 1
+  heave()  # => call ::heave
+})
+heave()  # ??
