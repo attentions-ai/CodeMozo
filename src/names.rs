@@ -1562,7 +1562,7 @@ impl<'a> Names<'a> {
             Lang::C => crate::c::BUILTINS.contains(&name) || name.starts_with("__builtin_"),
             Lang::Cpp => crate::c::BUILTINS.contains(&name) || crate::c::CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
             Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
-            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
+            Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Shallow(_) => false,
         }
     }
 
@@ -1684,6 +1684,8 @@ impl<'a> Names<'a> {
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
             // A header passes on what the headers it includes declare.
             Lang::Rust | Lang::Ruby | Lang::C | Lang::Cpp => false,
+            // The shallow tier follows no import here.
+            Lang::Shallow(_) => true,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             let stars = match cpp {

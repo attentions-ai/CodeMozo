@@ -256,4 +256,29 @@ pub struct Module {
     pub package: Option<(String, String)>,
     /// C++: each namespace block, with its first and last lines
     pub regions: Vec<(Line, Line, String)>,
+    /// The shallow tier: the calls, imports and local names of the file, which the linker
+    /// follows only inside the file
+    pub uses: Vec<Use>,
+}
+
+/// The shallow tier: a name that a file uses or binds
+#[derive(Debug, Clone, PartialEq)]
+pub struct Use {
+    pub name: String,
+    pub line: Line,
+    pub how: How,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum How {
+    /// `name(...)`
+    Call,
+    /// `self.name(...)` or `this.name(...)`
+    OnSelf,
+    /// `thing.name(...)`, with the name of the thing when it is a plain name
+    Member(Option<String>),
+    /// The text of an import, as `a.b` or `"./x"`
+    Import,
+    /// A parameter or a local variable, which hides a definition of the same name
+    Local,
 }

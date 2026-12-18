@@ -163,6 +163,7 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
                 Some(_) if view => "  <!-- ",
                 Some(crate::world::Lang::Python | crate::world::Lang::Ruby) => "  # ",
                 Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go | crate::world::Lang::PowerBuilder | crate::world::Lang::Kotlin | crate::world::Lang::Rust | crate::world::Lang::C | crate::world::Lang::Cpp) => "  // ",
+                Some(crate::world::Lang::Shallow(i)) => crate::shallow::SPECS[i as usize].mark,
                 None => continue,
             };
             let from = format!("{repo}/{inside}");
@@ -171,6 +172,8 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
                 let found = text.rsplit_once(marker).or_else(|| text.rsplit_once("  // ").filter(|_| view));
                 let Some((_, comment)) = found else { continue };
                 let comment = if view { comment.trim_end().trim_end_matches("-->").trim_end() } else { comment };
+                // OCaml: `(* => call ::f *)`
+                let comment = comment.trim_end().strip_suffix("*)").map_or(comment, str::trim_end);
                 if !comment.starts_with("=>") && !comment.starts_with("??") {
                     continue;
                 }

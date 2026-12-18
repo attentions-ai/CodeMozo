@@ -43,6 +43,9 @@ pub enum Lang {
     Ruby,
     C,
     Cpp,
+    /// A language of the shallow tier, by its place in `shallow::SPECS`: only what each file
+    /// defines, what it imports and the calls inside it
+    Shallow(u8),
 }
 
 impl Lang {
@@ -65,7 +68,7 @@ impl Lang {
             "c" | "h" => Some(Lang::C),
             _ if crate::c::is_cpp(name) => Some(Lang::Cpp),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
-            _ => None,
+            _ => crate::shallow::spec_of(name).map(Lang::Shallow),
         }
     }
 
@@ -288,6 +291,8 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     // Folders that the Go tool leaves out
                     Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
                     Lang::PowerBuilder => true,
+                    // A large file of the shallow tier is data, as an SQL dump.
+                    Lang::Shallow(_) => p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -315,6 +320,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                     Lang::PowerBuilder => unreachable!("read below"),
+                    Lang::Shallow(i) => crate::shallow::read(source, &crate::shallow::SPECS[i as usize])?,
                 };
                 Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
             })

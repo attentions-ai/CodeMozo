@@ -229,6 +229,11 @@ impl<'a> Linker<'a> {
             env.follows_web = true;
             self.block(&n.world.files[file].module.body, &mut env);
         }
+        let (links, unclear) = crate::shallow::link(n);
+        for l in links {
+            self.links.entry((l.from, l.to, l.kind, l.line)).or_insert(l);
+        }
+        self.unresolved.extend(unclear);
     }
 
     fn finish(self, answers: &Answers) -> Map {
@@ -286,7 +291,7 @@ impl<'a> Linker<'a> {
         let mut unresolved: Vec<Unresolved> = self
             .unresolved
             .into_iter()
-            .filter(|u| u.why.starts_with("import") || known(&u.name, is_test(u.from)))
+            .filter(|u| u.why.starts_with("import") || u.why == crate::shallow::LEAVES || known(&u.name, is_test(u.from)))
             .chain(web.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
