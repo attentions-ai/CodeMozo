@@ -289,11 +289,16 @@ impl Graph {
         // `berths.name`: the field of the model class that is the table `berths`
         let other_names = self.aliases.get(&name.to_lowercase()).into_iter().flatten();
         let other: Vec<usize> = other_names.copied().filter(|s| files.contains(&self.symbols[*s].file) && !exact.contains(s)).collect();
+        let end = format!(".{name}");
+        // The same column in SQL that defines the table in a schema, as `public.berths.name`
+        if !other.is_empty() || exact.iter().any(|s| self.symbols[*s].kind == "column") {
+            let columns: Vec<usize> = all().filter(|s| self.symbols[*s].kind == "column" && self.symbols[*s].name.ends_with(&end)).collect();
+            exact.extend(columns.into_iter().filter(|s| !exact.contains(s) && !other.contains(s)).collect::<Vec<_>>());
+        }
         exact.extend(other);
         if !exact.is_empty() || name.is_empty() {
             return exact;
         }
-        let end = format!(".{name}");
         let found: Vec<usize> = all().filter(|s| self.symbols[*s].name.ends_with(&end)).collect();
         if !found.is_empty() {
             return found;

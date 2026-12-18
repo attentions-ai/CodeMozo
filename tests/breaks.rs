@@ -136,6 +136,9 @@ fn a_column_is_found_by_its_table_and_sql_that_names_it_uses_it() {
     // A column that a migration adds, and one of `CREATE TABLE`
     assert_eq!(harbor.breaks("berths.depth").direct.len(), 2);
     assert_eq!(direct(&harbor.breaks("sql/postgres/schema.sql::pilots.name")).len(), 2);
+    // A table that two models keep and SQL defines in a schema: each is one of the meanings.
+    let found: BTreeSet<String> = harbor.graph.find("tides.height").into_iter().map(|s| harbor.graph.target(s).name).collect();
+    assert_eq!(found, set(&["LiveTide.height", "OldTide.height", "ops.tides.height"]));
 }
 
 #[test]
