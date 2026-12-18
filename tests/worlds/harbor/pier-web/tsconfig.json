@@ -1,0 +1,7 @@
+{
+  // Short names for the folders of this app
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@app/*": ["src/*"] },
+  },
+}

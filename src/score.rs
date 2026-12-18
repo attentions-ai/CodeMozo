@@ -155,14 +155,25 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
     for root in repos.iter().filter(|r| r.is_dir()) {
         let repo = root.file_name().context("no folder name")?.to_string_lossy().into_owned();
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
-            if entry.path().extension().is_none_or(|e| e != "py") {
-                continue;
-            }
             let inside = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            // Marks are comments, written as the language writes them.
+            let view = crate::csharp::is_view(&inside);
+            let marker = match crate::world::Lang::of(&inside) {
+                // Razor: `<!-- => call ::Ship -->`, and C# comments in its code
+                Some(_) if view => "  <!-- ",
+                Some(crate::world::Lang::Python | crate::world::Lang::Ruby) => "  # ",
+                Some(crate::world::Lang::TypeScript | crate::world::Lang::CSharp | crate::world::Lang::Java | crate::world::Lang::Php | crate::world::Lang::Apex | crate::world::Lang::Go | crate::world::Lang::PowerBuilder | crate::world::Lang::Kotlin | crate::world::Lang::Rust | crate::world::Lang::C | crate::world::Lang::Cpp) => "  // ",
+                Some(crate::world::Lang::Shallow(i)) => crate::shallow::SPECS[i as usize].mark,
+                None => continue,
+            };
             let from = format!("{repo}/{inside}");
             for (i, text) in std::fs::read_to_string(entry.path())?.lines().enumerate() {
                 let line = i as u32 + 1;
-                let Some((_, comment)) = text.rsplit_once("  # ") else { continue };
+                let found = text.rsplit_once(marker).or_else(|| text.rsplit_once("  // ").filter(|_| view));
+                let Some((_, comment)) = found else { continue };
+                let comment = if view { comment.trim_end().trim_end_matches("-->").trim_end() } else { comment };
+                // OCaml: `(* => call ::f *)`
+                let comment = comment.trim_end().strip_suffix("*)").map_or(comment, str::trim_end);
                 if !comment.starts_with("=>") && !comment.starts_with("??") {
                     continue;
                 }

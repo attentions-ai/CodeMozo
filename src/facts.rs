@@ -42,6 +42,15 @@ pub enum ExprKind {
     /// `name := value`
     Named(String, Box<Expr>),
     Yield(Option<Box<Expr>>),
+    /// `value as Type`: the value, with what the code says it is
+    Cast(Box<Expr>, Box<Expr>),
+    /// An object and what is put in it, as C#'s `new Ship { Name = x }` or Go's `Ship{Name: x}`.
+    /// A part with a name sets that field.
+    Init(Box<Expr>, Vec<Arg>),
+    /// A function written inside an expression, as in `items.map((x) => x.id)`
+    Func(Box<Function>),
+    /// `require("./x")`: the module that the text names
+    Require(String),
     /// Anything else. Its parts are still uses.
     Other(Vec<Expr>),
 }
@@ -51,9 +60,11 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use ExprKind::*;
         match &self.kind {
-            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) => Vec::new(),
+            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) | Require(_) => Vec::new(),
+            Cast(e, hint) => vec![e, hint],
+            Func(f) => f.params.iter().filter_map(|p| p.default.as_ref()).collect(),
             Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => vec![e],
-            Call(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
+            Call(f, args) | Init(f, args) => std::iter::once(&**f).chain(args.iter().map(|a| &a.value)).collect(),
             Index(e, keys) => std::iter::once(&**e).chain(keys).collect(),
             Format(parts) => parts.iter().filter_map(|p| if let Part::Value(e) = p { Some(e) } else { None }).collect(),
             Slice(all) | List(all) | Tuple(all) | Other(all) => all.iter().collect(),
@@ -67,6 +78,44 @@ impl Expr {
                     CompPart::If(test) => vec![test],
                 });
                 items.iter().chain(inner).collect()
+            }
+        }
+    }
+
+    /// Takes away the place of this expression and of the expressions inside it, for code that
+    /// another file gives, as `_ViewImports.cshtml` gives each view: its links are that file's.
+    pub fn unplace(&mut self) {
+        use ExprKind::*;
+        self.line = 0;
+        match &mut self.kind {
+            Name(_) | Text(_) | Nothing | Int(_) | Plain | Yield(None) | Require(_) | Lambda(..) | Comprehension { .. } | Func(_) => {}
+            Attr(e, _) | Await(e) | Named(_, e) | Yield(Some(e)) => e.unplace(),
+            Cast(a, b) | Binary(_, a, b) => {
+                a.unplace();
+                b.unplace();
+            }
+            Call(f, args) | Init(f, args) => {
+                f.unplace();
+                args.iter_mut().for_each(|a| a.value.unplace());
+            }
+            Index(e, keys) => {
+                e.unplace();
+                keys.iter_mut().for_each(Expr::unplace);
+            }
+            Format(parts) => parts.iter_mut().for_each(|p| {
+                if let Part::Value(e) = p {
+                    e.unplace();
+                }
+            }),
+            Slice(all) | List(all) | Tuple(all) | Other(all) => all.iter_mut().for_each(Expr::unplace),
+            Dict(pairs) => pairs.iter_mut().for_each(|(key, value)| {
+                key.iter_mut().for_each(Expr::unplace);
+                value.unplace();
+            }),
+            Choice { yes, test, no } => {
+                yes.unplace();
+                test.unplace();
+                no.unplace();
             }
         }
     }
@@ -164,6 +213,8 @@ pub enum Stmt {
     Assign { targets: Vec<Expr>, hint: Option<Expr>, value: Option<Expr> },
     /// `x += value`
     Change(Expr, Expr),
+    /// `del x, y[0]`
+    Delete(Vec<Expr>),
     Expr(Expr),
     Return(Option<Expr>, Line),
     Raise(Vec<Expr>),
@@ -194,4 +245,63 @@ pub struct Module {
     pub lines: Line,
     /// The file has syntax the reader does not understand. The rest is still read.
     pub has_errors: bool,
+    /// The names that other files can import, when the language says so. A Python file passes
+    /// on every name.
+    pub exports: Option<std::collections::BTreeSet<String>>,
+    /// C#: each type the file declares, with its namespace and its number of type parameters
+    pub spaces: Vec<(String, String, usize)>,
+    /// C#: `global using` directives, which count in every file of the project
+    pub shared: Vec<Stmt>,
+    /// Go: the import path of the file's package, and the name that the package gives itself
+    pub package: Option<(String, String)>,
+    /// C++: each namespace block, with its first and last lines
+    pub regions: Vec<(Line, Line, String)>,
+    /// The shallow tier: the calls, imports and local names of the file, which the linker
+    /// follows only inside the file
+    pub uses: Vec<Use>,
+    /// The shallow tier: where the language tells functions apart by how many arguments they take,
+    /// as Erlang's `f/1` and `f/2`, each function by the line of its name, and how many of its
+    /// arguments a call may leave out, as Elixir's `y \\ 2`
+    pub arity: Vec<(Line, u8)>,
+    /// The shallow tier: the lines of definitions that add to a type defined elsewhere, as a Swift
+    /// `extension Data`: its members are the type's, but its name does not make the type
+    pub extensions: Vec<Line>,
+    /// The shallow tier: definitions made inside a block that a call is given, as a helper in a
+    /// test: the line of each, and the first and last line of the block, the only place it is seen
+    pub scoped: Vec<(Line, Line, Line)>,
+}
+
+/// The shallow tier: a name that a file uses or binds
+#[derive(Debug, Clone, PartialEq)]
+pub struct Use {
+    pub name: String,
+    pub line: Line,
+    pub how: How,
+    /// How many arguments a call gives, where the language tells functions apart by it
+    pub args: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum How {
+    /// `name(...)`
+    Call,
+    /// `self.name(...)` or `this.name(...)`
+    OnSelf,
+    /// `thing.name(...)`, with the name of the thing when it is a plain name
+    Member(Option<String>),
+    /// The text of an import, as `a.b` or `"./x"`
+    Import,
+    /// An import whose top-level names the file then uses bare, as `source x.sh` or Julia's
+    /// `include("x.jl")`: the name is its text
+    Include,
+    /// A module whose names the file uses bare, as `open M` or `import M`: the name is the module's
+    Open,
+    /// A name that the file gives an import or a module, as `rope` in
+    /// `local rope = require("lib.rope")`: the name is the name, and this what it names
+    Alias(String),
+    /// A name that an import brings in bare, as `map` in Elm's `import List exposing (map)`: the
+    /// name is the name, and this the module it comes from
+    Expose(String),
+    /// A parameter or a local variable, which hides a definition of the same name
+    Local,
 }

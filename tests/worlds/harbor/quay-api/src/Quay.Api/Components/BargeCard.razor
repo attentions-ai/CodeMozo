@@ -1,0 +1,11 @@
+@inject Hoist Crane  <!-- => ref quay-core:src/Hoist.Lock.cs::Hoist -->
+<div class="card">
+    <h2>@Barge.Name</h2>  <!-- => field ::BargeCard.Barge; field quay-core:src/Hull.cs::Hull.Name -->
+    <span>@Label()</span>  <!-- => call src/Quay.Api/Components/BargeCard.razor.cs::BargeCard.Label -->
+    <button @onclick="Raise">Raise</button>  <!-- => ref ::BargeCard.Raise -->
+</div>
+@code {
+    [Parameter] public Barge Barge { get; set; }  // => ref quay-core:src/Barge.cs::Barge
+
+    private void Raise() => Crane.Raise(Barge);  // => call quay-core:src/Hoist.cs::Hoist.Raise; field ::BargeCard.Barge; field ::BargeCard.Crane
+}

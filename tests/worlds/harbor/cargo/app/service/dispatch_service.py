@@ -9,8 +9,8 @@ class DispatchService:
         self.log = log
 
     async def send(self, ship):
-        await self.kit_client.berths_api.book("7", ship)  # => call harbor-kit:harbor_kit/clients/berth_client.py::_BerthRoutes.book
-        await count_free(self.kit_client.berths_api, limit=3)  # => call ::count_free
+        await self.kit_client.berths_api.book("7", ship)  # => call harbor-kit:harbor_kit/clients/berth_client.py::_BerthRoutes.book; field ::DispatchService.kit_client; field harbor-kit:harbor_kit/clients/harbor_client.py::HarborClient.berths_api
+        await count_free(self.kit_client.berths_api, limit=3)  # => call ::count_free; field ::DispatchService.kit_client; field harbor-kit:harbor_kit/clients/harbor_client.py::HarborClient.berths_api
 
     def rows(self):
         lock = None
@@ -40,7 +40,7 @@ class Lock:
         return "lock"
 
     def free(self):
-        self.config = None
+        self.config = None  # => field ::Lock.config
 
 
 def unused(thing):

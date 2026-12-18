@@ -1,0 +1,6 @@
+{
+  "name": "pier-web",
+  "dependencies": {
+    "@harbor/pier-kit": "1.0.0"
+  }
+}

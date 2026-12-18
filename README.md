@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache_2.0-111111" alt="Licence: Apache 2.0"></a>
-  <img src="https://img.shields.io/badge/reads-Python-111111" alt="Reads Python">
+  <img src="https://img.shields.io/badge/reads-31_languages-111111" alt="Reads 31 languages">
   <img src="https://img.shields.io/badge/works-offline-111111" alt="Works offline">
 </p>
 
@@ -21,6 +21,10 @@ CodeZen reads many repositories together and makes one map of them.
 
 - **Across repositories.** It follows shared packages, and web calls from one service to another, also
   through client classes and a gateway.
+- **31 languages.** From Python, TypeScript, Java and C# to Go, Rust, C++ and PowerBuilder.
+- **Measured.** On public repositories it found more of the real calls than Graphify and
+  codebase-memory-mcp in each of the 14 languages it fully supports, and far fewer wrong links between
+  repositories. [See how it compares](#how-it-compares).
 - **With proof.** Every link keeps the files and lines that prove it, and how sure CodeZen is.
 - **Never by name alone.** When CodeZen is unsure it says so, and keeps that apart from what it knows.
 - **Safe to run.** It works offline, never runs the code it reads, and never changes it.
@@ -49,6 +53,7 @@ Then give it your own folder of repositories, such as `codezen index ~/code`.
 | `codezen view` | Writes the map as one web page, `codezen.html`. |
 | `codezen ask` | Asks where addresses go that are not in the code. Every answer is optional. |
 | `codezen links` | Prints every link as JSON. |
+| `codezen score` | Compares the links with a list of right answers. |
 | `codezen mcp` | Answers an AI assistant over MCP. |
 | `codezen install` | Sets CodeZen up in Claude Code and Codex. `--plan` says what would change and writes nothing. |
 | `codezen uninstall` | Takes out what `codezen install` wrote. |
@@ -86,8 +91,7 @@ TESTS that reach it
   meaning of a field changes.
 
 The answer is about the code in the folder. A service that installs an older version of a shared
-package gets the change only when it updates. Fields of a class, such as `ship.name`, are not followed
-yet, so ask about the class instead.
+package gets the change only when it updates.
 
 ## The view
 
@@ -159,25 +163,66 @@ Any other assistant that speaks MCP can start `codezen mcp` itself.
 
 ## What it understands
 
-| | Now | Not yet |
+CodeZen reads 31 languages, at two depths.
+
+| | Languages | What it follows |
 |---|---|---|
-| Language | Python | TypeScript |
-| Inside a repository | Imports, calls, methods, parent classes, decorators, type hints, functions passed as values | Fields of a class, such as `ship.name` |
-| Between repositories | Shared packages, web calls | Databases, message queues, jobs |
-| Web services | FastAPI | Flask, Django |
-| Web calls | `httpx`, `requests`, `aiohttp` | |
-| Gateways | A list of services in YAML | |
+| **Full** | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between repositories through shared packages |
+| **Lighter** | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. A call on a value whose type is unknown is reported as unknown. Groovy and Scala also see the classes of Java and Kotlin. |
 
-[The design](docs/design.md) explains the rules, and what comes later.
+Web services and the calls between them are followed in Python: FastAPI routes, calls made with
+`httpx`, `requests` or `aiohttp`, and gateways that list their services in YAML.
 
-## Accuracy
+Not yet: databases, message queues and jobs, and web calls in the other languages.
+
+[The design](docs/design.md) explains the rules.
+
+## How it compares
+
+We ran CodeZen, [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.130 and
+[codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 on the same public
+repositories in December 2026. For each language a judge that knows the types, such as its compiler,
+named the right answers. Graphify finds no calls in Apex or PowerBuilder, and codebase-memory-mcp
+reads no PowerBuilder.
+
+| Language | Calls found inside a repository | Calls found between repositories |
+|---|---|---|
+| | **CodeZen** / Graphify / codebase-memory-mcp | **CodeZen** / Graphify / codebase-memory-mcp |
+| Python | **97.5%** / 83.1% / 84.3% | **94.6%** / 36.4% / 60.5% |
+| TypeScript | **96.0%** / 64.0% / 78.2% | **88.7%** / 18.3% / 41.7% |
+| JavaScript | **93.7%** / 57.1% / 69.1% | **64.1%** / 0% / 21.8% |
+| C# | **96.5%** / 52.0% / 53.5% | **100%** / 1.0% / 5.0% |
+| Java | **98.1%** / 73.7% / 77.7% | **98.7%** / 64.6% / 79.9% |
+| Kotlin | **95.2%** / 30.6% / 53.7% | **95.0%** / 6.9% / 47.2% |
+| PHP | **97.8%** / 73.7% / 80.6% | **95.5%** / 47.6% / 30.5% |
+| Apex | **99.7%** / 0% / 69.7% | **99.0%** / 0% / 49.2% |
+| Go | **98.9%** / 57.0% / 89.8% | **99.5%** / 22.7% / 86.5% |
+| Rust | **94.7%** / 36.6% / 66.0% | **91.9%** / 0.2% / 46.3% |
+| Ruby | **96.2%** / 34.0% / 57.2% | **94.6%** / 8.8% / 46.4% |
+| C | **94.3%** / 77.1% / 77.6% | **86.7%** / 2.2% / 11.1% |
+| C++ | **85.5%** / 28.2% / 47.2% | **89.2%** / 0% / 1.1% |
+| PowerBuilder | **99.7%** / 0% / 0% | none in these repositories |
+
+Of the links between repositories that the judges checked, 5 of 2,342 of CodeZen's were wrong,
+190 of 737 of Graphify's and 1,408 of 2,530 of codebase-memory-mcp's.
+
+The 17 languages with lighter support have no such judge, so a rule and a hand-checked sample decided
+there. Over all 17, CodeZen found 92.8% of the calls, Graphify 15.5% (it reads 10 of these languages)
+and codebase-memory-mcp 54.1%.
+In Swift codebase-memory-mcp found more, but about a quarter of its Swift links were wrong.
+
+Both other tools are ahead in other ways: they read more languages, are made for AI assistants to ask,
+update their map after a change, and run on Windows. [The accuracy page](docs/accuracy.md) has every
+number, the judges, the repositories and how they were counted.
+
+## Accuracy on its own tests
 
 `cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line has
-its right answer. A missing link and an extra link both fail. It finds all 328 links there, 52 of them
-between repositories, and no wrong one.
+its right answer. A missing link and an extra link both fail. It finds all 1,223 links in 32 small
+repositories, 358 of them between repositories, and no wrong one.
 
 Those repositories were written together with CodeZen, so your code can still hold something it gets
-wrong. You can check that yourself:
+wrong. For Python you can check that yourself:
 
 - [`import_answers.py`](accuracy/import_answers.py) makes right answers for the imports in your code with
   Python's own parser, and `codezen score` compares them.
@@ -196,3 +241,7 @@ in `codezen.answers.toml`, and the next `codezen index` uses them.
 ## Licence
 
 CodeZen is free to use, change and share under the [Apache License 2.0](LICENSE).
+
+It builds two tree-sitter grammars that are not on crates.io, each under the MIT License: one for
+PowerBuilder in [`grammars/powerscript`](grammars/powerscript), which started from the grammar by
+Mortimer Gibbons, and one for Groovy in [`grammars/groovy`](grammars/groovy), by Murtaza Javaid.

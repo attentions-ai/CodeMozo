@@ -1,8 +1,8 @@
 //! Finds the repositories and reads every file in them. Never runs or changes anything.
 
-use crate::facts::{ExprKind, Module, Stmt};
+use crate::facts::{Expr, ExprKind, Module, Stmt};
 use crate::lists::{self, Entry};
-use crate::python;
+use crate::{csharp, golang, java, pbl, php, powerbuilder, python, typescript};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +16,77 @@ const SKIP: [&str; 9] = [
     ".git", "node_modules", "venv", ".venv", "site-packages", "__pycache__", ".tox", ".mypy_cache", ".nox",
 ];
 
+/// Folders of TypeScript and JavaScript that hold built or copied code, not the source.
+const BUILT: [&str; 9] =
+    ["dist", "build", "out", "coverage", ".next", "bower_components", ".angular", ".nuxt", ".svelte-kit"];
+
 /// A larger YAML file holds data, not a list of services.
 const LARGEST_LIST: u64 = 1 << 20;
+/// A larger script is made by a tool, such as a bundle.
+const LARGEST_SCRIPT: u64 = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Python,
+    /// TypeScript and JavaScript, which one reader reads
+    TypeScript,
+    CSharp,
+    Java,
+    Php,
+    /// Salesforce Apex, which the Java reader reads
+    Apex,
+    Go,
+    /// PowerBuilder's PowerScript, in `.sr?` files and in `.pbl` libraries
+    PowerBuilder,
+    Kotlin,
+    Rust,
+    Ruby,
+    C,
+    Cpp,
+    /// A language of the shallow tier, by its place in `shallow::SPECS`: only what each file
+    /// defines, what it imports and the calls inside it
+    Shallow(u8),
+}
+
+impl Lang {
+    pub fn of(path: &str) -> Option<Lang> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let ext = name.rsplit_once('.')?.1;
+        match ext {
+            "py" | "pyi" if ext == "py" => Some(Lang::Python),
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" if !name.ends_with(".min.js") => {
+                Some(Lang::TypeScript)
+            }
+            "cs" | "cshtml" | "razor" => Some(Lang::CSharp),
+            "java" => Some(Lang::Java),
+            "php" => Some(Lang::Php),
+            "cls" | "trigger" => Some(Lang::Apex),
+            "go" => Some(Lang::Go),
+            "kt" => Some(Lang::Kotlin),
+            "rs" => Some(Lang::Rust),
+            "rb" | "rake" => Some(Lang::Ruby),
+            "c" | "h" => Some(Lang::C),
+            _ if crate::c::is_cpp(name) => Some(Lang::Cpp),
+            _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
+            _ => crate::shallow::spec_of(name).map(Lang::Shallow),
+        }
+    }
+
+    /// Whether code is found by namespace, as in C#, Java, PHP, Apex and Go, and not by file
+    pub fn has_spaces(self) -> bool {
+        matches!(self, Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin | Lang::Cpp)
+    }
+
+    /// Java, Apex and Kotlin, whose types and lists are Java's
+    pub fn is_jvm(self) -> bool {
+        matches!(self, Lang::Java | Lang::Apex | Lang::Kotlin)
+    }
+
+    /// Java and Apex, which share a reader and most rules
+    pub fn is_java_like(self) -> bool {
+        matches!(self, Lang::Java | Lang::Apex)
+    }
+}
 
 pub struct World {
     pub repos: Vec<Repo>,
@@ -39,6 +108,52 @@ pub struct Repo {
     pub offers: Vec<Offer>,
     /// Names of the packages it asks for, as in `requirements.txt`
     pub needs: BTreeSet<String>,
+    /// npm packages, each with a `package.json`
+    pub packages: Vec<Package>,
+    /// What each `package.json` asks for, by its folder
+    pub npm_needs: Vec<NpmNeeds>,
+    /// `paths` and `baseUrl` from `tsconfig.json` files
+    pub aliases: Vec<Alias>,
+    /// .NET and Java: the names of the projects, which other code asks for as packages
+    pub build_offers: BTreeSet<String>,
+    /// .NET and Java: the packages that the projects ask for
+    pub build_needs: BTreeSet<String>,
+    /// .NET and Java: the projects, each a `.csproj`, `pom.xml` or `build.gradle` file
+    pub build_projects: Vec<Project>,
+    /// PowerBuilder: the libraries of each target, in the order that PowerBuilder looks in them
+    pub pb_targets: Vec<Vec<String>>,
+    /// Rust: the name and the root file of each library crate, from `Cargo.toml`
+    pub rust_crates: Vec<(String, String)>,
+}
+
+/// A .NET or Java project: the folder of its build file, and the folders of the projects it refers to
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Project {
+    pub dir: String,
+    pub refers_to: Vec<String>,
+    /// .NET: the namespace that the project's Razor components are in
+    pub space: String,
+}
+
+/// The folder of a `package.json`, and the packages it asks for
+pub type NpmNeeds = (String, BTreeSet<String>);
+
+/// An npm package that a repository holds
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
+    pub name: String,
+    pub dir: String,
+    /// The source file that the package starts from, when it is in the code
+    pub entry: Option<String>,
+}
+
+/// `"@app/*": ["src/app/*"]` in a `tsconfig.json`, for the files below `dir`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alias {
+    pub dir: String,
+    pub pattern: String,
+    /// Paths inside the repository, with `*` where the matched part goes
+    pub targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +172,10 @@ pub struct File {
     pub path: String,
     pub module: Module,
     pub is_test: bool,
+    pub lang: Lang,
+    /// Rust: the path of a module written inside the file, as `x::y`, which is read as a file of
+    /// its own with the same path. Empty for the file itself.
+    pub within: String,
 }
 
 impl File {
@@ -72,6 +191,16 @@ impl File {
 /// Each folder is one repository if it holds `.git`, else a folder of repositories.
 /// Repositories whose name does not start with `only` are left out.
 pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
+    // Code that a program writes, as SQL built from thousands of strings, can be nested deeper
+    // than a thread's usual stack allows.
+    let pool = rayon::ThreadPoolBuilder::new().stack_size(READING_STACK).build()?;
+    pool.install(|| load_all(folders, only))
+}
+
+/// The stack of each thread that reads files
+const READING_STACK: usize = 256 << 20;
+
+fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
         let found = if folder.join(".git").exists() {
@@ -81,7 +210,8 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             let mut found = Vec::new();
             for entry in entries {
                 let entry = entry?;
-                if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
+                // A link to a repository counts, so a folder of links can pick which ones to map.
+                if entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
                     found.push(entry.path());
                 }
             }
@@ -101,27 +231,111 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
         }
     }
     let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new() };
-    for (name, root) in roots {
+    let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
+        .into_iter()
+        .map(|(name, root)| {
+            let mut paths: Vec<PathBuf> = WalkDir::new(&root)
+                .into_iter()
+                .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .map(|e| e.into_path())
+                .collect();
+            paths.sort();
+            (name, root, paths)
+        })
+        .collect();
+    // Apex ignores case, so each name is written the way the code declares it, in every repository.
+    let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| is_apex(p))).collect();
+    let sources: Vec<String> = apex.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+    let spellings = java::apex_spellings(&sources);
+    // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
+    let mut powerbuilder: Vec<Vec<(String, String)>> = listed.par_iter().map(|(_, root, paths)| powerbuilder_sources(root, paths)).collect();
+    let pb_spellings = powerbuilder::spellings(powerbuilder.iter().flatten().map(|(_, s)| s.as_str()));
+    // C: the macros that tree-sitter must see through, from the `#define`s of all the code
+    let c_files: Vec<&PathBuf> = listed
+        .iter()
+        .flat_map(|(_, _, paths)| {
+            paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c" || e == "h") || crate::c::is_cpp(&p.to_string_lossy()) || crate::c::is_header(&p.to_string_lossy()))
+        })
+        .collect();
+    let c_sources: Vec<String> = c_files.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+    let c_paths: Vec<String> = c_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let macros = crate::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
+    drop(c_sources);
+    for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
-        let mut paths: Vec<PathBuf> = WalkDir::new(&root)
-            .into_iter()
-            .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
-            .collect();
-        paths.sort();
+        let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
+        // A header is C++ in a repository that has more files of C++ than of C.
+        let cpp_files = paths.iter().filter(|p| crate::c::is_cpp(&p.to_string_lossy())).count();
+        let c_files = paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c")).count();
+        let headers_are_cpp = cpp_files > c_files;
         let files: Vec<File> = paths
             .par_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "py"))
-            .map(|p| -> Result<File> {
+            .filter_map(|p| {
                 let path = relative(&root, p);
+                let lang = Lang::of(&path).filter(|l| *l != Lang::PowerBuilder)?;
+                let lang = if lang == Lang::C && headers_are_cpp && path.ends_with(".h") { Lang::Cpp } else { lang };
+                let built = match lang {
+                    Lang::TypeScript => is_built(&path) || p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
+                    // What the C# compiler writes
+                    Lang::CSharp => path.split('/').rev().skip(1).any(|d| d == "bin" || d == "obj"),
+                    Lang::Python | Lang::Java | Lang::Php | Lang::Kotlin => false,
+                    // Gems that Bundler installs into the project
+                    Lang::Ruby => path.split('/').rev().skip(1).any(|d| d == "vendor" || d == ".bundle"),
+                    // What Cargo builds
+                    Lang::Rust => path.split('/').rev().skip(1).any(|d| d == "target"),
+                    Lang::C | Lang::Cpp => false,
+                    // A `.cls` file of LaTeX
+                    Lang::Apex => !is_apex(p),
+                    // Folders that the Go tool leaves out
+                    Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
+                    Lang::PowerBuilder => true,
+                    // A large file of the shallow tier is data, as an SQL dump.
+                    Lang::Shallow(_) => p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
+                };
+                (!built).then_some((p, path, lang))
+            })
+            .map(|(p, path, lang)| -> Result<Vec<File>> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
-                let module = python::read(source.trim_start_matches('\u{feff}'))?;
-                Ok(File { repo, is_test: is_test(&path), path, module })
+                let source = source.trim_start_matches('\u{feff}');
+                if lang == Lang::Rust {
+                    let modules = crate::rust::read_all(source)?;
+                    let file = |(within, module)| File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within };
+                    return Ok(modules.into_iter().map(file).collect());
+                }
+                let module = match lang {
+                    Lang::Apex => java::read_apex(source, &spellings)?,
+                    Lang::Python => python::read(source)?,
+                    Lang::TypeScript => typescript::read(source, &path)?,
+                    Lang::CSharp if csharp::is_view(&path) => csharp::read_view(source, &path)?,
+                    Lang::CSharp => csharp::read(source)?,
+                    Lang::Java => java::read(source)?,
+                    Lang::Kotlin => crate::kotlin::read(source)?,
+                    Lang::Ruby => crate::ruby::read(source)?,
+                    Lang::C => crate::c::read(source, &macros)?,
+                    Lang::Cpp => crate::c::read_cpp(source, &macros)?,
+                    Lang::Rust => unreachable!("read above"),
+                    Lang::Php => php::read(source)?,
+                    Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
+                    Lang::PowerBuilder => unreachable!("read below"),
+                    Lang::Shallow(i) => crate::shallow::read(source, &crate::shallow::SPECS[i as usize])?,
+                };
+                Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let files: Vec<File> = files
+            .into_iter()
+            .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
+                let kind = path.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
+                let module = powerbuilder::read(&source, &kind, &pb_spellings)?;
+                Ok(File { repo, is_test: is_test(&path), path, module, lang: Lang::PowerBuilder, within: String::new() })
+            }).collect::<Result<Vec<_>>>()?)
+            .collect();
         for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "yaml" || e == "yml")) {
             let inside = relative(&root, path);
             if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
@@ -133,10 +347,391 @@ pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
             }
         }
         let (offers, needs) = packaging(&root, &paths, &files);
-        world.repos.push(Repo { name, offers, needs });
+        let (packages, npm_needs, aliases) = npm(&root, &paths, &files);
+        let (mut build_offers, mut build_needs, mut build_projects) = dotnet(&root, &paths);
+        let mut files = files;
+        views(&mut files, &build_projects);
+        let go = (go_offers, go_needs, go_projects);
+        let (pb_offers, pb_needs, pb_projects, pb_targets) = powerbuilder_targets(&root, &paths, &files);
+        let pb = (pb_offers, pb_needs, pb_projects);
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go, pb] {
+            build_offers.extend(offers);
+            build_needs.extend(needs);
+            build_projects.extend(projects);
+        }
+        world.repos.push(Repo {
+            name,
+            offers,
+            needs,
+            packages,
+            npm_needs,
+            aliases,
+            build_offers,
+            build_needs,
+            build_projects,
+            pb_targets,
+            rust_crates: cargo_crates(&root, &paths),
+        });
         world.files.extend(files);
     }
+    // Go: an import is known by the name that its package gives itself.
+    let go_names: std::collections::HashMap<String, String> =
+        world.files.iter().filter_map(|f| f.module.package.clone()).filter(|(path, _)| !path.ends_with("_test")).collect();
+    for file in world.files.iter_mut().filter(|f| f.lang == Lang::Go) {
+        golang::name_imports(&mut file.module, &go_names);
+    }
     Ok(world)
+}
+
+/// Razor: the `@using`, `@inject` and `@namespace` of a `_ViewImports.cshtml` count in the views of
+/// its folder and the folders below it, as those of an `_Imports.razor` do in components. A view is
+/// in the namespace that they give, with the folders below it, and a component in that of its
+/// project's folder if none does.
+fn views(files: &mut [File], projects: &[Project]) {
+    struct Gives {
+        dir: String,
+        component: bool,
+        uses: Vec<Stmt>,
+        fields: Vec<Stmt>,
+        space: String,
+    }
+    let dir_of = |path: &str| path.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    let below = |dir: &str, top: &str| -> Option<String> {
+        let rest = if top.is_empty() { dir } else { dir.strip_prefix(top)?.strip_prefix('/').or(dir.strip_prefix(top).filter(|r| r.is_empty()))? };
+        Some(rest.replace('/', "."))
+    };
+    let join = |space: &str, rest: &str| [space, rest].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(".");
+    let fields = |m: &Module| -> Vec<Stmt> {
+        let Some(Stmt::Class(c)) = m.body.iter().find(|s| matches!(s, Stmt::Class(_))) else { return Vec::new() };
+        let injected = |s: &&Stmt| matches!(s, Stmt::Assign { targets, hint: Some(_), .. } if !matches!(&targets[..], [Expr { kind: ExprKind::Name(n), .. }] if n == "Model"));
+        c.body.iter().filter(injected).cloned().collect()
+    };
+    let gives: Vec<Gives> = files
+        .iter()
+        .filter(|f| f.path.ends_with("/_ViewImports.cshtml") || f.path.ends_with("/_Imports.razor") || matches!(f.path.as_str(), "_ViewImports.cshtml" | "_Imports.razor"))
+        .map(|f| Gives {
+            dir: dir_of(&f.path),
+            component: f.path.ends_with(".razor"),
+            uses: f.module.body.iter().filter(|s| matches!(s, Stmt::From { .. })).cloned().collect(),
+            fields: fields(&f.module),
+            space: f.module.spaces.first().map(|s| s.1.clone()).unwrap_or_default(),
+        })
+        .collect();
+    for file in files.iter_mut().filter(|f| f.lang == Lang::CSharp && csharp::is_view(&f.path)) {
+        let component = file.path.ends_with(".razor");
+        let dir = dir_of(&file.path);
+        let project = projects.iter().filter(|p| p.dir.is_empty() || file.path.starts_with(&format!("{}/", p.dir))).max_by_key(|p| p.dir.len());
+        let top = project.map_or("", |p| p.dir.as_str());
+        let mut around: Vec<&Gives> = gives.iter().filter(|g| g.component == component && g.dir.len() >= top.len() && below(&dir, &g.dir).is_some()).collect();
+        around.sort_by_key(|g| g.dir.len());
+        let own = file.module.spaces.first().map(|s| s.1.clone()).unwrap_or_default();
+        let space = if !own.is_empty() {
+            own
+        } else if let Some(g) = around.iter().rev().find(|g| !g.space.is_empty()) {
+            join(&g.space, &below(&dir, &g.dir).unwrap_or_default())
+        } else if let Some(p) = project.filter(|_| component) {
+            join(&p.space, &below(&dir, &p.dir).unwrap_or_default())
+        } else {
+            String::new()
+        };
+        if let Some(first) = file.module.spaces.first_mut() {
+            first.1 = space.clone();
+        }
+        // The namespaces around come first, the innermost first, then the imports, outermost first.
+        let mut front = Vec::new();
+        let mut name = space.as_str();
+        while !name.is_empty() {
+            front.push(Stmt::From { dotted: name.to_string(), up: 0, names: Vec::new(), all: true, line: 1 });
+            name = name.rsplit_once('.').map_or("", |(up, _)| up);
+        }
+        // What the imports files give has no place in the view.
+        for g in &around {
+            front.extend(g.uses.iter().cloned().map(|mut s| {
+                if let Stmt::From { line, .. } = &mut s {
+                    *line = 0;
+                }
+                s
+            }));
+        }
+        let mut injected: Vec<Stmt> = around.iter().flat_map(|g| g.fields.iter().cloned()).collect();
+        for stmt in &mut injected {
+            if let Stmt::Assign { targets, hint, value } = stmt {
+                targets.iter_mut().chain(hint.iter_mut()).chain(value.iter_mut()).for_each(Expr::unplace);
+            }
+        }
+        if let Some(Stmt::Class(c)) = file.module.body.iter_mut().find(|s| matches!(s, Stmt::Class(_))) {
+            c.body.splice(0..0, injected);
+        }
+        file.module.body.splice(0..0, front);
+    }
+}
+
+/// PowerBuilder: the source of each object of a repository, from `.sr?` files and from `.pbl`
+/// libraries. An object of a library is `library.pbl/w_main.srw`. It is left out when the repository
+/// also has it as a file, which is what source control keeps: in the library's own source folder, or
+/// in a folder that belongs to no library.
+fn powerbuilder_sources(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = paths
+        .iter()
+        .filter(|p| Lang::of(&p.to_string_lossy()) == Some(Lang::PowerBuilder))
+        .filter_map(|p| Some((relative(root, p), decode(&std::fs::read(p).ok()?))))
+        .collect();
+    let object = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let exported: BTreeSet<(Option<String>, String)> =
+        out.iter().map(|(path, _)| (pb_library(path).map(|(_, key)| key), object(path))).collect();
+    for library in paths.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pbl"))) {
+        let Ok(data) = std::fs::read(library) else { continue };
+        let inside = relative(root, library);
+        let key = inside.to_lowercase();
+        for entry in pbl::sources(&data) {
+            let kind = entry.name.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
+            let name = entry.name.to_lowercase();
+            let kept = [Some(key.clone()), None].into_iter().any(|at| exported.contains(&(at, name.clone())));
+            if powerbuilder::SCRIPT_KINDS.contains(&kind.as_str()) && !kept {
+                out.push((format!("{inside}/{}", entry.name), entry.source));
+            }
+        }
+    }
+    out
+}
+
+/// PowerBuilder: the library that holds an object, from its path: the folder, and the library's path
+/// in lower case. An object is inside `app.pbl/`, a library file or folder, or inside
+/// `ws_objects/app.pbl.src/`, where source control keeps the objects of `app.pbl`.
+pub fn pb_library(path: &str) -> Option<(String, String)> {
+    let lower = path.to_lowercase();
+    let end = lower.rfind(".pbl.src/").map(|at| at + ".pbl.src".len()).or_else(|| lower.rfind(".pbl/").map(|at| at + ".pbl".len()))?;
+    let dir = path[..end].to_string();
+    let key = lower[..end].trim_end_matches(".src");
+    let key = match key.rsplit_once("ws_objects/") {
+        Some((before, after)) if lower[..end].ends_with(".src") => format!("{before}{after}"),
+        _ => key.to_string(),
+    };
+    Some((dir, key))
+}
+
+/// PowerBuilder: each library is a project, which sees the libraries of the targets that list it.
+/// A target is a `.pbt` file, whose `LibList` names its libraries, or a `.pbproj` file. A library that
+/// a target lists from outside the repository is asked for by its file name, which the repository
+/// that has it offers.
+fn powerbuilder_targets(root: &Path, paths: &[PathBuf], files: &[File]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>, Vec<Vec<String>>) {
+    // The libraries that hold code, by their path in lower case
+    let mut libraries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for file in files.iter().filter(|f| f.lang == Lang::PowerBuilder) {
+        if let Some((dir, key)) = pb_library(&file.path) {
+            libraries.entry(key).or_default().insert(dir);
+        }
+    }
+    let file_name = |key: &str| key.rsplit('/').next().unwrap_or(key).to_string();
+    let offers: BTreeSet<String> = libraries.keys().map(|k| file_name(k)).collect();
+    let mut needs = BTreeSet::new();
+    let mut targets: Vec<Vec<String>> = Vec::new();
+    for path in paths {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext != "pbt" && ext != "pbproj" {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let text = decode(&bytes);
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(d, _)| d);
+        let listed: Vec<String> = match ext.as_str() {
+            "pbt" => text
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("LibList").or_else(|| l.trim().strip_prefix("liblist")))
+                .map(|l| l.trim().trim_end_matches(';').trim().trim_matches('"').split(';').map(str::to_string).collect())
+                .unwrap_or_default(),
+            _ => text.split("<Library ").filter_map(|l| l.split("Path=\"").nth(1)?.split('"').next().map(str::to_string)).collect(),
+        };
+        let mut target = Vec::new();
+        for library in listed {
+            let library = library.replace("\\\\", "/").replace('\\', "/");
+            let library = library.trim();
+            if library.is_empty() {
+                continue;
+            }
+            let wanted = normal(&join(dir, library)).to_lowercase();
+            // A library outside the repository, as `C:/pfc/pfcmain.pbl`, by its name if only one has it
+            let key = match libraries.contains_key(&wanted) {
+                true => Some(wanted),
+                false => {
+                    let name = library.rsplit('/').next().unwrap_or(library).to_lowercase();
+                    let mut same = libraries.keys().filter(|k| k.rsplit('/').next() == Some(name.as_str()));
+                    match (same.next(), same.next()) {
+                        (Some(one), None) => Some(one.clone()),
+                        (None, _) => {
+                            needs.insert(name);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+            };
+            target.extend(key);
+        }
+        if !target.is_empty() {
+            targets.push(target);
+        }
+    }
+    let mut projects = Vec::new();
+    for (key, dirs) in &libraries {
+        let mut sees: BTreeSet<&String> = BTreeSet::new();
+        for target in targets.iter().filter(|t| t.contains(key)) {
+            sees.extend(target.iter().filter(|k| *k != key));
+        }
+        let refers_to: Vec<String> = sees.into_iter().flat_map(|k| libraries[k].iter().cloned()).collect();
+        for dir in dirs {
+            projects.push(Project { dir: dir.clone(), refers_to: refers_to.clone(), ..Default::default() });
+        }
+    }
+    (offers, needs, projects, targets)
+}
+
+/// A path without `.` and `..`
+fn normal(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// The text of a PowerBuilder file: UTF-16 with a byte order mark, UTF-8, or else the Windows code
+/// page of an old export, read as Latin-1
+fn decode(bytes: &[u8]) -> String {
+    let text = match bytes {
+        [0xff, 0xfe, rest @ ..] => {
+            let (pairs, _) = rest.as_chunks::<2>();
+            String::from_utf16_lossy(&pairs.iter().map(|p| u16::from_le_bytes(*p)).collect::<Vec<_>>())
+        }
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_string(),
+            Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+        },
+    };
+    text.trim_start_matches('\u{feff}').to_string()
+}
+
+/// Go: the import path of the package of a file, from the nearest `go.mod` above it
+fn go_package(repo: &str, mods: &[(String, String)], path: &str) -> String {
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let above = mods.iter().filter(|(d, _)| d.is_empty() || dir == d || dir.starts_with(&format!("{d}/"))).max_by_key(|(d, _)| d.len());
+    match above {
+        Some((d, module)) => {
+            let rest = dir.strip_prefix(d.as_str()).unwrap_or(dir).trim_start_matches('/');
+            if rest.is_empty() { module.clone() } else { format!("{module}/{rest}") }
+        }
+        // Code outside any module is known by its folder.
+        None if dir.is_empty() => repo.to_string(),
+        None => format!("{repo}/{dir}"),
+    }
+}
+
+/// Go modules: the folder and path of each `go.mod`, the paths they offer, the modules they ask
+/// for, and the projects, each of which refers to the modules of the repository that it asks for
+#[allow(clippy::type_complexity)]
+fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "go.mod")) {
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        if dir.split('/').any(|d| d == "testdata" || d.starts_with('_')) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let (mut module, mut needs, mut block) = (String::new(), BTreeSet::new(), false);
+        for line in text.lines().map(|l| l.split("//").next().unwrap_or("").trim()) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["module", name, ..] => module = name.trim_matches('"').to_string(),
+                ["require", "("] => block = true,
+                [")"] => block = false,
+                ["require", name, ..] => {
+                    needs.insert(name.trim_matches('"').to_string());
+                }
+                [name, _version, ..] if block => {
+                    needs.insert(name.trim_matches('"').to_string());
+                }
+                _ => {}
+            }
+        }
+        if !module.is_empty() {
+            found.push((dir, module, needs));
+        }
+    }
+    let mut projects = Vec::new();
+    for (dir, _, asks) in &found {
+        let refers_to = found.iter().filter(|(d, m, _)| d != dir && asks.contains(m)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
+    }
+    let mods = found.iter().map(|(d, m, _)| (d.clone(), m.clone())).collect();
+    let offers = found.iter().map(|(_, m, _)| m.clone()).collect();
+    let needs = found.into_iter().flat_map(|(.., n)| n).collect();
+    (mods, offers, needs, projects)
+}
+
+/// Rust: the library crate of each `Cargo.toml`, by the name that code uses for it, and its root
+/// file: `[lib] path`, or `src/lib.rs`
+fn cargo_crates(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let inside: BTreeSet<String> = paths.iter().map(|p| relative(root, p)).collect();
+    let mut out = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let at = relative(root, path);
+        let dir = at.rsplit_once('/').map_or("", |(d, _)| d);
+        let (mut section, mut package, mut lib_name, mut lib_path) = (String::new(), None, None, None);
+        for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()) {
+            if line.starts_with('[') {
+                section = line.trim_matches(['[', ']']).trim().to_string();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim().trim_matches('"').to_string();
+            match (section.as_str(), key.trim()) {
+                ("package", "name") => package = Some(value),
+                ("lib", "name") => lib_name = Some(value),
+                ("lib", "path") => lib_path = Some(value),
+                _ => {}
+            }
+        }
+        let Some(package) = package else { continue };
+        let name = lib_name.unwrap_or(package).replace('-', "_");
+        let file = join_path(dir, lib_path.as_deref().unwrap_or("src/lib.rs"));
+        if inside.contains(&file) {
+            out.push((name, file));
+        }
+    }
+    out
+}
+
+fn join_path(dir: &str, path: &str) -> String {
+    let path = path.trim_start_matches("./");
+    if dir.is_empty() { path.to_string() } else { format!("{dir}/{path}") }
+}
+
+/// Apex, and not a `.cls` file of LaTeX, which starts with `\` or `%`
+fn is_apex(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("trigger") => true,
+        Some("cls") => {
+            let Ok(bytes) = std::fs::read(path) else { return false };
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+            let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            !lines.next().is_some_and(|l| l.starts_with('\\') || l.starts_with('%'))
+        }
+        _ => false,
+    }
+}
+
+/// The packages that Composer or Go copies into a repository: code of others
+fn is_vendor(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "vendor") && (dir.join("autoload.php").is_file() || dir.join("modules.txt").is_file())
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -146,10 +741,189 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn is_test(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    dir.split('/').any(|d| d == "tests" || d == "test")
+    dir.split('/').any(|d| matches!(d, "tests" | "test" | "__tests__" | "e2e" | "spec") || d.ends_with("Tests") || d.ends_with(".Test"))
         || name == "conftest.py"
         || name.starts_with("test_")
         || name.ends_with("_test.py")
+        || name.ends_with("_spec.rb")
+        || name.ends_with("_test.rb")
+        || [".spec.", ".test.", ".e2e-spec."].iter().any(|t| name.contains(t))
+}
+
+/// .NET projects: what each `.csproj` is named and the packages it asks for
+fn dotnet(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "csproj")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let refers_to = xml_values(&text, "<ProjectReference Include=\"", "\"")
+            .into_iter()
+            .map(|r| {
+                let file = clean(&join(&dir, &r.replace('\\', "/")));
+                file.rsplit_once('/').map_or("", |(d, _)| d).to_string()
+            })
+            .collect();
+        let space = xml_values(&text, "<RootNamespace>", "</RootNamespace>").into_iter().find(|v| !v.contains("$("));
+        let space = space.unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        projects.push(Project { dir, refers_to, space });
+        if let Some(stem) = path.file_stem() {
+            offers.insert(stem.to_string_lossy().to_lowercase());
+        }
+        for key in ["AssemblyName", "PackageId"] {
+            for value in xml_values(&text, &format!("<{key}>"), &format!("</{key}>")) {
+                if !value.contains("$(") {
+                    offers.insert(value.to_lowercase());
+                }
+            }
+        }
+        for value in xml_values(&text, "<PackageReference Include=\"", "\"") {
+            needs.insert(value.to_lowercase());
+        }
+    }
+    // Older projects list their packages in `packages.config`.
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "packages.config")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for value in xml_values(&text, "<package id=\"", "\"") {
+            needs.insert(value.to_lowercase());
+        }
+    }
+    (offers, needs, projects)
+}
+
+/// Java projects: the artifact each `pom.xml` makes and the ones it asks for, and the modules of
+/// Gradle builds. A project refers to the projects of the repository that it asks for.
+fn java_builds(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let mut needs = BTreeSet::new();
+        let artifact = if name == "pom.xml" {
+            let own = without(&without(&without(&without(&text, "parent"), "dependencyManagement"), "build"), "reporting");
+            for dependency in xml_values(&without(&text, "dependencyManagement"), "<dependency>", "</dependency>") {
+                if let Some(a) = xml_values(&dependency, "<artifactId>", "</artifactId>").first() {
+                    needs.insert(a.trim().to_lowercase());
+                }
+            }
+            xml_values(&own, "<artifactId>", "</artifactId>").first().map(|a| a.trim().to_lowercase())
+        } else {
+            // `project(':core')` and `"group:artifact:1.0"`
+            for quote in ['\'', '"'] {
+                for value in xml_values(&text, &quote.to_string(), &quote.to_string()) {
+                    let parts: Vec<&str> = value.split(':').collect();
+                    if parts.len() >= 2 && !value.contains(' ') && !value.contains('/') {
+                        needs.insert(parts[if parts[0].is_empty() { parts.len() - 1 } else { 1 }].to_lowercase());
+                    }
+                }
+            }
+            Some(dir.rsplit('/').next().unwrap_or("").to_lowercase()).filter(|n| !n.is_empty())
+        };
+        match found.iter_mut().find(|(d, ..)| *d == dir) {
+            Some((_, _, known)) => known.extend(needs),
+            None => found.push((dir, artifact.unwrap_or_default(), needs)),
+        }
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, artifact, asks) in &found {
+        let refers_to = found.iter().filter(|(d, a, _)| d != dir && !a.is_empty() && asks.contains(a)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
+        if !artifact.is_empty() {
+            offers.insert(artifact.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// Salesforce projects: the packages each `sfdx-project.json` makes, and the packages they ask for
+fn salesforce(paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "sfdx-project.json")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let json = loose_json(&text);
+        let package = |v: &serde_json::Value| v.as_str().map(|n| n.split('@').next().unwrap_or(n).to_string());
+        for dir in json.get("packageDirectories").and_then(|d| d.as_array()).into_iter().flatten() {
+            offers.extend(dir.get("package").and_then(package));
+            for dep in dir.get("dependencies").and_then(|d| d.as_array()).into_iter().flatten() {
+                needs.extend(dep.get("package").and_then(package));
+            }
+        }
+    }
+    (offers, needs, Vec::new())
+}
+
+/// PHP projects: the package each `composer.json` makes and the packages it asks for
+fn composer(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "composer.json")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let json = loose_json(&text);
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let name = json.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
+        let needs = ["require", "require-dev"]
+            .iter()
+            .filter_map(|k| json.get(*k).and_then(|r| r.as_object()))
+            .flat_map(|r| r.keys().map(|k| k.to_lowercase()))
+            .collect();
+        found.push((dir, name, needs));
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, name, asks) in &found {
+        let refers_to = found.iter().filter(|(d, n, _)| d != dir && !n.is_empty() && asks.contains(n)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
+        if !name.is_empty() {
+            offers.insert(name.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// The text without each `<tag>...</tag>`
+fn without(text: &str, tag: &str) -> String {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(&open) {
+        out.push_str(&rest[..at]);
+        match rest[at..].find(&close) {
+            Some(end) => rest = &rest[at + end + close.len()..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text between each `start` and the `end` after it
+fn xml_values(text: &str, start: &str, end: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(start) {
+        rest = &rest[at + start.len()..];
+        let Some(stop) = rest.find(end) else { break };
+        out.push(rest[..stop].trim().to_string());
+        rest = &rest[stop..];
+    }
+    out
+}
+
+fn is_built(path: &str) -> bool {
+    path.split('/').rev().skip(1).any(|d| BUILT.contains(&d))
 }
 
 // ---------- shared packages ----------
@@ -239,6 +1013,195 @@ fn packaging(root: &Path, paths: &[PathBuf], files: &[File]) -> (Vec<Offer>, BTr
     (offers, needs)
 }
 
+// ---------- npm packages ----------
+
+/// `package.json` files give npm packages, `tsconfig.json` files give other names for folders.
+fn npm(root: &Path, paths: &[PathBuf], files: &[File]) -> (Vec<Package>, Vec<NpmNeeds>, Vec<Alias>) {
+    let scripts: BTreeSet<&str> =
+        files.iter().filter(|f| f.lang == Lang::TypeScript).map(|f| f.path.as_str()).collect();
+    let (mut packages, mut needs, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
+    for path in paths {
+        let inside = relative(root, path);
+        if is_built(&inside) {
+            continue;
+        }
+        let (dir, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
+        match name {
+            "package.json" => {
+                let Ok(json) = std::fs::read_to_string(path).map(|t| loose_json(&t)) else { continue };
+                let mut asked = BTreeSet::new();
+                for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+                    if let Some(list) = json.get(key).and_then(|v| v.as_object()) {
+                        asked.extend(list.keys().cloned());
+                    }
+                }
+                needs.push((dir.to_string(), asked));
+                if let Some(name) = json.get("name").and_then(|v| v.as_str()) {
+                    let entry = entry(dir, &json, &scripts);
+                    packages.push(Package { name: name.to_string(), dir: dir.to_string(), entry });
+                }
+            }
+            _ if name.starts_with("tsconfig") && name.ends_with(".json") || name == "jsconfig.json" => {
+                let options = compiler_options(path, 0);
+                let at = |key: &str| options.get(key).and_then(|v| v.as_str()).map(|s| s.to_string());
+                let base = at("baseUrl").map(|b| clean(&join(dir, &b)));
+                let paths = options.get("paths").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                let start = base.clone().unwrap_or_else(|| dir.to_string());
+                for (pattern, targets) in paths {
+                    let targets: Vec<String> = targets
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| t.as_str())
+                        .map(|t| clean(&join(&start, t)))
+                        .collect();
+                    aliases.push(Alias { dir: dir.to_string(), pattern, targets });
+                }
+                if let Some(base) = base {
+                    aliases.push(Alias { dir: dir.to_string(), pattern: "*".into(), targets: vec![join(&base, "*")] });
+                }
+            }
+            _ => {}
+        }
+    }
+    // The nearest folder first
+    aliases.sort_by_key(|a| std::cmp::Reverse(a.dir.len()));
+    aliases.dedup();
+    (packages, needs, aliases)
+}
+
+/// `compilerOptions`, with what an `extends` file in the same repository adds
+fn compiler_options(path: &Path, depth: usize) -> serde_json::Map<String, serde_json::Value> {
+    let json = std::fs::read_to_string(path).map(|t| loose_json(&t)).unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    if let Some(parent) = json.get("extends").and_then(|v| v.as_str())
+        && parent.starts_with('.')
+        && depth < 5
+    {
+        let parent = path.parent().unwrap_or(Path::new("")).join(parent);
+        let parent = if parent.extension().is_none() { parent.with_extension("json") } else { parent };
+        let mut inherited = compiler_options(&parent, depth + 1);
+        // Paths in the parent are relative to the parent's folder.
+        let from =
+            parent.parent().and_then(|p| p.strip_prefix(path.parent()?).ok()).map(|p| p.to_string_lossy().into_owned());
+        if let (Some(from), Some(serde_json::Value::String(base))) = (from, inherited.get_mut("baseUrl")) {
+            *base = join(&from, base);
+        }
+        out.append(&mut inherited);
+    }
+    if let Some(own) = json.get("compilerOptions").and_then(|v| v.as_object()) {
+        out.extend(own.clone());
+    }
+    out
+}
+
+/// The source file an npm package starts from: what `package.json` names, else `index`
+fn entry(dir: &str, json: &serde_json::Value, scripts: &BTreeSet<&str>) -> Option<String> {
+    let mut tried = Vec::new();
+    // The code itself before a file that only describes its types
+    for key in ["source", "main", "module", "types", "typings"] {
+        let Some(field) = json.get(key).and_then(|v| v.as_str()) else { continue };
+        let plain = field.trim_start_matches("./");
+        tried.push(plain.to_string());
+        let plain =
+            ["d.ts", "js", "cjs", "mjs"].iter().find_map(|e| plain.strip_suffix(&format!(".{e}"))).unwrap_or(plain);
+        tried.push(plain.to_string());
+        for built in ["dist/", "lib/", "build/", "out/"] {
+            if let Some(rest) = plain.strip_prefix(built) {
+                tried.push(rest.to_string());
+                tried.push(format!("src/{rest}"));
+            }
+        }
+    }
+    tried.extend(["index", "src/index", "lib/index"].map(String::from));
+    tried.iter().find_map(|base| script_at(&clean(&join(dir, base)), scripts))
+}
+
+/// The script file for a path written without its ending, or a folder with an `index` file
+pub fn script_at(path: &str, scripts: &BTreeSet<&str>) -> Option<String> {
+    // A file that only describes the types of JavaScript code comes after that code.
+    const ENDINGS: [&str; 10] = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts"];
+    for ending in ENDINGS {
+        let p = format!("{path}{ending}");
+        if scripts.contains(p.as_str()) {
+            return Some(p);
+        }
+    }
+    ENDINGS[1..].iter().map(|e| join(path, &format!("index{e}"))).find(|p| scripts.contains(p.as_str()))
+}
+
+/// `a/./b/../c` is `a/c`. Paths that go above the repository keep their `..`.
+pub fn clean(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
+}
+
+/// JSON with comments and trailing commas, as `tsconfig.json` allows
+pub fn loose_json(text: &str) -> serde_json::Value {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_text = false;
+    while let Some(c) = chars.next() {
+        if in_text {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            } else if c == '"' {
+                in_text = false;
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_text = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                while chars.peek().is_some_and(|c| *c != '\n') {
+                    chars.next();
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    // Trailing commas
+    let mut clean = String::with_capacity(out.len());
+    let bytes: Vec<char> = out.chars().collect();
+    let mut in_text = false;
+    for (i, c) in bytes.iter().enumerate() {
+        if *c == '"' && (i == 0 || bytes[i - 1] != '\\') {
+            in_text = !in_text;
+        }
+        if *c == ','
+            && !in_text
+            && bytes[i + 1..].iter().find(|c| !c.is_whitespace()).is_some_and(|n| *n == '}' || *n == ']')
+        {
+            continue;
+        }
+        clean.push(*c);
+    }
+    serde_json::from_str(&clean).unwrap_or_default()
+}
+
 pub fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
 }
@@ -278,8 +1241,19 @@ mod tests {
     }
 
     #[test]
+    fn json_with_comments() {
+        let json = loose_json("{ // a\n \"a\": \"x//y\", /* b */ \"c\": [1, 2,], }");
+        assert_eq!(json["a"], "x//y");
+        assert_eq!(json["c"][1], 2);
+        assert_eq!(clean("a/./b/../c"), "a/c");
+        assert_eq!(clean("../a"), "../a");
+    }
+
+    #[test]
     fn test_files() {
         assert!(is_test("tests/a.py") && is_test("app/test_x.py") && is_test("app/conftest.py"));
         assert!(!is_test("app/contest.py") && !is_test("app/latest/x.py"));
+        assert!(is_test("src/a.spec.ts") && is_test("e2e/a.ts") && !is_test("src/testing.ts"));
+        assert!(is_built("dist/a.js") && !is_built("src/a.ts") && !is_built("dist"));
     }
 }

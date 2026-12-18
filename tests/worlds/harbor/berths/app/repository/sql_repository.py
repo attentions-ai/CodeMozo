@@ -7,7 +7,7 @@ from app.repository.base import BerthRepository  # => import app/repository/base
 
 class SqlBerthRepository(BerthRepository):  # => inherits app/repository/base.py::BerthRepository
     def __init__(self) -> None:
-        self._url = settings.database_url  # => ref app/config.py::settings
+        self._url = settings.database_url  # => ref app/config.py::settings; field app/config.py::Settings.database_url
 
     async def get(self, berth_id: str) -> Optional[Berth]:  # => ref app/models.py::Berth; overrides app/repository/base.py::BerthRepository.get
         return Berth(berth_id)  # => call app/models.py::Berth

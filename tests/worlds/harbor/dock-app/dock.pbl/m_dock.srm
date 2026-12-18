@@ -1,0 +1,18 @@
+$PBExportHeader$m_dock.srm
+forward
+global type m_dock from m_base
+end type
+type m_close from m_base`m_close within m_file
+end type
+end forward
+
+global type m_dock from m_base  // => inherits dock-kit:kit.pbl/m_base.srm::m_base
+end type
+global m_dock m_dock
+
+type m_close from m_base`m_close within m_file  // => inherits dock-kit:kit.pbl/m_base.srm::m_base.m_close
+end type
+
+on m_close.create  // => overrides dock-kit:kit.pbl/m_base.srm::m_base.m_close.create
+call super::create  // => call dock-kit:kit.pbl/m_base.srm::m_base.m_close.create
+end on

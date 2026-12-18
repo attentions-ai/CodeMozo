@@ -1,0 +1,6 @@
+@foreach (var barge in Barges) {  <!-- => field ::BargeList.Barges -->
+    <BargeCard Barge="barge" />  <!-- => ref src/Quay.Api/Components/BargeCard.razor::BargeCard; field src/Quay.Api/Components/BargeCard.razor::BargeCard.Barge -->
+}
+@code {
+    [Parameter] public List<Barge> Barges { get; set; }  // => ref quay-core:src/Barge.cs::Barge
+}

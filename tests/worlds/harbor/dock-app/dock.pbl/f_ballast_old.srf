@@ -1,0 +1,11 @@
+$PBExportHeader$f_ballast_old.srf
+global type f_ballast_old from function_object
+end type
+
+forward prototypes
+global function long f_ballast (long al_tons)
+end prototypes
+
+global function long f_ballast (long al_tons);// Saved under another name: PowerBuilder finds no function by this object's name.
+return 0
+end function

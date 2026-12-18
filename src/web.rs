@@ -433,7 +433,7 @@ impl<'a> Matcher<'a> {
             let mut list = Vec::new();
             for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
                 let file = world.files.len() + files.len();
-                files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false });
+                files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
                 list.extend(yaml.entries.iter().map(|e| Behind {
                     name: e.name.clone(),
                     address: plain_address(&e.address),

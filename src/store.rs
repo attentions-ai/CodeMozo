@@ -106,36 +106,54 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
     let mut db = Connection::open(&new).with_context(|| format!("cannot write {}", new.display()))?;
     db.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
     let tx = db.transaction()?;
+    // A Go method's class may be written after the method: the references are checked at the end.
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     tx.execute_batch(TABLES)?;
     {
         let mut add = tx.prepare("INSERT INTO repository VALUES (?, ?)")?;
         for (id, name) in map.repos.iter().enumerate() {
             add.execute(params![id as i64, name])?;
         }
+        // The files are numbered from 0 with no gap. A Rust module written inside a file is no
+        // file, and the map gives its symbols and links to the file.
+        let mut file_number = vec![0i64; map.files.len()];
         let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?)")?;
-        for (id, f) in map.files.iter().enumerate() {
-            add.execute(params![id as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
+        for (next, (id, f)) in map.files.iter().enumerate().filter(|(_, f)| !f.part).enumerate() {
+            file_number[id] = next as i64;
+            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
         }
-        let mut add = tx.prepare("INSERT INTO symbol VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+        let file_number = |f: usize| file_number[f];
+        // The symbols are numbered from 0 with no gap. A Go part of a type has the number of the type.
+        let mut number = vec![0i64; map.symbols.len()];
+        for (next, (id, _)) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none()).enumerate() {
+            number[id] = next as i64;
+        }
         for (id, s) in map.symbols.iter().enumerate() {
-            let parent = s.parent.map(|p| p as i64);
-            add.execute(params![id as i64, s.file as i64, s.qual, s.kind.as_str(), s.line, s.end, parent])?;
+            if let Some(real) = s.part_of {
+                number[id] = number[real];
+            }
+        }
+        let number = |s: usize| number[s];
+        let mut add = tx.prepare("INSERT INTO symbol VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+        for (id, s) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none()) {
+            let parent = s.parent.map(number);
+            add.execute(params![number(id), file_number(s.file), s.qual, s.kind.as_str(), s.line, s.end, parent])?;
         }
         let mut add = tx.prepare("INSERT INTO link VALUES (?, ?, ?, ?, ?, ?)")?;
         let mut step = tx.prepare("INSERT INTO proof VALUES (?, ?, ?, ?, ?)")?;
         for (id, l) in map.links.iter().enumerate() {
             let sureness = if l.likely { "likely" } else { "certain" };
-            add.execute(params![id as i64, l.from as i64, l.to as i64, l.kind.as_str(), l.line, sureness])?;
+            add.execute(params![id as i64, number(l.from), number(l.to), l.kind.as_str(), l.line, sureness])?;
             for (i, s) in l.proof.iter().enumerate() {
-                step.execute(params![id as i64, i as i64, s.file as i64, s.line, s.what])?;
+                step.execute(params![id as i64, i as i64, file_number(s.file), s.line, s.what])?;
             }
         }
         let mut add = tx.prepare("INSERT INTO unresolved VALUES (?, ?, ?, ?, ?)")?;
         let mut add_maybe = tx.prepare("INSERT INTO unresolved_target VALUES (?, ?)")?;
         for (id, u) in map.unresolved.iter().enumerate() {
-            add.execute(params![id as i64, u.from as i64, u.line, u.name, u.why])?;
+            add.execute(params![id as i64, number(u.from), u.line, u.name, u.why])?;
             for symbol in &u.maybe {
-                add_maybe.execute(params![id as i64, *symbol as i64])?;
+                add_maybe.execute(params![id as i64, number(*symbol)])?;
             }
         }
         let mut add = tx.prepare("INSERT INTO question VALUES (?, ?, ?)")?;
@@ -144,7 +162,7 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         for (id, q) in map.questions.iter().enumerate() {
             add.execute(params![id as i64, q.repo as i64, q.name])?;
             for u in &q.uses {
-                add_use.execute(params![id as i64, u.from as i64, u.line, u.call])?;
+                add_use.execute(params![id as i64, number(u.from), u.line, u.call])?;
             }
             for c in &q.choices {
                 add_choice.execute(params![id as i64, c])?;
@@ -171,6 +189,8 @@ pub struct SavedLink {
     pub to: String,
     /// Empty for a whole module
     pub name: String,
+    /// The line where `name` is defined
+    pub to_line: u32,
     pub sureness: String,
 }
 
@@ -187,7 +207,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
     let mut query = db.prepare(
-        "SELECT fr.name || '/' || ff.path, l.line, fs.name, l.kind, tr.name || '/' || tf.path, ts.name, l.sureness
+        "SELECT fr.name || '/' || ff.path, l.line, fs.name, l.kind, tr.name || '/' || tf.path, ts.name, l.sureness, ts.line
          FROM link l
          JOIN symbol fs ON fs.id = l.from_symbol JOIN file ff ON ff.id = fs.file JOIN repository fr ON fr.id = ff.repository
          JOIN symbol ts ON ts.id = l.to_symbol JOIN file tf ON tf.id = ts.file JOIN repository tr ON tr.id = tf.repository
@@ -202,6 +222,7 @@ pub fn links(db: &Connection, kinds: &[String]) -> Result<Vec<SavedLink>> {
             to: r.get(4)?,
             name: r.get(5)?,
             sureness: r.get(6)?,
+            to_line: r.get(7)?,
         })
     })?;
     let mut out = Vec::new();

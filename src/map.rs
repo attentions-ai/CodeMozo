@@ -9,6 +9,8 @@ pub enum LinkKind {
     Import,
     Call,
     Ref,
+    /// A read or a write of a field of a class
+    Field,
     /// A field that only says how two database tables belong together
     Relation,
     Inherits,
@@ -17,10 +19,11 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 7] = [
+    pub const ALL: [LinkKind; 8] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
+        LinkKind::Field,
         LinkKind::Relation,
         LinkKind::Inherits,
         LinkKind::Overrides,
@@ -32,6 +35,7 @@ impl LinkKind {
             LinkKind::Import => "import",
             LinkKind::Call => "call",
             LinkKind::Ref => "ref",
+            LinkKind::Field => "field",
             LinkKind::Relation => "relation",
             LinkKind::Inherits => "inherits",
             LinkKind::Overrides => "overrides",
@@ -77,6 +81,8 @@ pub struct MapFile {
     pub path: String,
     pub is_test: bool,
     pub has_errors: bool,
+    /// Rust: a module written inside a file, which the map keeps as part of that file
+    pub part: bool,
 }
 
 pub struct MapSymbol {
@@ -86,6 +92,9 @@ pub struct MapSymbol {
     pub line: Line,
     pub end: Line,
     pub parent: Option<SymId>,
+    /// Go: the methods of a type that another file declares belong to that type. Such a part is
+    /// not kept in the map.
+    pub part_of: Option<SymId>,
 }
 
 #[derive(Debug, Clone)]

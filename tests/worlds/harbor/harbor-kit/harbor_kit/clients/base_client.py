@@ -23,11 +23,11 @@ class BaseClient:
         return base_url.rstrip("/")
 
     async def close(self) -> None:
-        await self._http.aclose()
+        await self._http.aclose()  # => field ::BaseClient._http
 
     async def _request(self, method: str, path: str, json_body: Optional[Any] = None) -> Dict[str, Any]:
-        url = f"{self._prefix}{path}"
-        response = await self._http.request(method=method, url=url, json=json_body)
+        url = f"{self._prefix}{path}"  # => field ::BaseClient._prefix
+        response = await self._http.request(method=method, url=url, json=json_body)  # => field ::BaseClient._http
         if response.status_code in _ERRORS:  # => ref ::_ERRORS
             raise _ERRORS[response.status_code](url)  # => ref ::_ERRORS; call harbor_kit/errors/not_found.py::NotFound; call harbor_kit/errors/not_found.py::NotFound.__init__
         if response.status_code >= 400:

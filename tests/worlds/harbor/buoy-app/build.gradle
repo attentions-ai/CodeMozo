@@ -1,0 +1,8 @@
+plugins {
+    id 'java'
+}
+
+dependencies {
+    implementation 'harbor:buoy-core:1.0'
+    implementation project(':charts')
+}

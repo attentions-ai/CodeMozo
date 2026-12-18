@@ -1,0 +1,10 @@
+$PBExportHeader$f_ballast.srf
+global type f_ballast from function_object
+end type
+
+forward prototypes
+global function long f_ballast (long al_tons)
+end prototypes
+
+global function long f_ballast (long al_tons);return al_tons
+end function

@@ -571,6 +571,7 @@ fn said(how: &Hop) -> String {
         _ if how.through_parent => format!("uses {name} through its parent class"),
         "import" => format!("imports {name}"),
         "call" => format!("calls {name}"),
+        "field" => format!("uses the field {name}"),
         "inherits" => format!("is built on {name}"),
         "overrides" => format!("replaces {name}"),
         "web" => format!("calls {name} over the web"),

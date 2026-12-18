@@ -7,7 +7,7 @@ class Berth:
     ship: str = ""
 
     def is_free(self) -> bool:
-        return not self.ship
+        return not self.ship  # => field ::Berth.ship
 
     @classmethod
     def empty(cls) -> "Berth":  # => ref ::Berth

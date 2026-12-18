@@ -15,6 +15,11 @@ pub fn read(source: &str) -> Result<Module> {
         body: reader.block(root),
         lines: source.lines().count() as Line,
         has_errors: root.has_error(),
+        exports: None,
+        spaces: Vec::new(),
+        shared: Vec::new(),
+        package: None,
+        ..Module::default()
     })
 }
 
@@ -110,8 +115,14 @@ impl<'s> Reader<'s> {
                 out.push(Stmt::Return(value, self.line(node)));
             }
             "raise_statement" => out.push(Stmt::Raise(self.exprs(node))),
-            "assert_statement" | "delete_statement" => {
-                out.push(Stmt::Expr(self.other_expr(node)));
+            "assert_statement" => out.push(Stmt::Expr(self.other_expr(node))),
+            "delete_statement" => {
+                // `del a, b` is one list of two things.
+                let targets = self.exprs(node).into_iter().flat_map(|e| match e.kind {
+                    ExprKind::Tuple(all) | ExprKind::List(all) | ExprKind::Other(all) => all,
+                    _ => vec![e],
+                });
+                out.push(Stmt::Delete(targets.collect()));
             }
             "global_statement" | "nonlocal_statement" => {
                 out.push(Stmt::Global(children(node).into_iter().map(|n| self.text(n)).collect()));

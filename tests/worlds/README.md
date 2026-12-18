@@ -12,6 +12,10 @@ raise NotFound("x")               # => call harbor-kit:harbor_kit/errors/not_fou
 thing.save()                      # ??
 ```
 
+In Ruby, Bash, R, PowerShell, Elixir and Julia files the mark is a `#` comment too, in Lua, Haskell and Elm a `--` comment, in Erlang a `%` comment, and in OCaml `(* => ... *)`. In TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, C, C++, PowerBuilder, Swift, Scala, Dart, Zig, Groovy, Objective-C and F# files the mark is a `//` comment: `ship.sail();  // => call ::Ship.sail`.
+In Razor views (`.cshtml`, `.razor`) it is an HTML comment, `<p>@Ship.Name</p>  <!-- => field ::Ship.Name -->`,
+and a `//` comment inside `@{ }`, `@code { }` and `@functions { }`.
+
 - `=>` lists every link that must be found on that line, separated by `;`.
 - A target is `path::Name` in the same repository, `repository:path::Name` in another one,
   `::Name` in the same file, and a path alone for a whole module.
@@ -20,15 +24,91 @@ thing.save()                      # ??
 
 A few rules:
 
-- Making an object links to the class, and to `__init__` when it is written in the code.
+- Making an object links to the class, and to `__init__` (`constructor` in TypeScript) when it is
+  written in the code.
 - `with Thing()` calls `__enter__` and `__exit__`.
 - A web call belongs to the line where the full path is known. When a helper gets the path or the
   address from its callers, each caller has the link.
 - An address that the code sets to an outside host is no use of ours, so it needs no mark.
 - A constructor does not override the one above it, because nobody calls it through the parent.
+- In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
+  partial parts is the part in the first file by path.
+- A Razor view is a class: `Show.cshtml` is `Show_cshtml`, and a component `ShipCard.razor` is the
+  class `ShipCard`, one with its `ShipCard.razor.cs`. `@model Ship` gives it the field `Model`, and
+  `@inject` and `@code` give it fields and methods. What `_ViewImports.cshtml` or `_Imports.razor`
+  gives is linked there, once, and not in each view. `<ShipCard Ship="..." />` uses the class
+  `ShipCard` and sets its field `Ship`.
+- In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
+  constructor of the parent. A record's header is its constructor. A method that takes other
+  parameters than the parent's overloads it and does not override it.
+- In PHP, the traits a class uses are its parents, and their methods come before those of the class
+  it extends. After `$x instanceof Ship &&`, and inside `if ($x instanceof Ship)`, `$x` is a Ship.
+  An anonymous class is named `Parent$line`, after the class it extends and its line.
+- In Apex, a name may be written in any case: it means the class or method declared with that name.
+  A trigger is a function named after the trigger. A property whose `get` or `set` runs code is a
+  function of the class, and reading it is a use of that function.
+- In Go, an embedded type is a parent. `T{...}` and `new(T)` make a `T`: the first calls the class,
+  the second only names it. In a case of a type switch the value is of that case's type, and in
+  `default` of the type it was declared with. A method that another file of the package declares
+  belongs to its type all the same.
+- In Kotlin, a companion object's members belong to its class: `Sail.Companion.of` is `Sail.of`. A
+  property is a field, also when it has a `get()`; its `get()` and `set()` are the methods `getSize`
+  and `setSize`, as Java sees them, and Java's `sail.getName()` uses the field `name`. Extensions of one
+  name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
+  and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
+  `x` is a Ship.
+- In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
+  holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
+  pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its
+  fields `0`, `1`. A tuple variant is a class inside its enum, whose parent is the enum. An `impl`
+  block adds its methods to the type; one for a type of another file keeps its own place, and
+  `impl Knot for Hull` makes `Hull` inherit `Knot`. A trait's method called on a type from outside,
+  as `"bow".tie()`, is the trait's. `mod x;` uses the module `x` only, also where a function of
+  the same name is around. What `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` turns off is
+  not read: the map is the one of a 64-bit Linux build.
+- In Ruby, a class or module opened in many files is one class, kept at the first file by path that the
+  repository sees. A repository sees its own files and the gems of the others: their files in a `lib`
+  folder that is in no `spec`, `test` or `examples` folder. A method of the class itself, `def self.make`
+  or one inside `class << self`, is named `self.make`. `include Rigging` makes the module a parent;
+  `extend Builder` uses the module, whose methods become methods of the class itself, and
+  `module_function` does that for the module's own methods. `attr_reader :name` makes the method
+  `name`, and `alias_method :weigh, :size` a method `weigh` that calls `size`. `Ship.new` calls the
+  class, and `initialize` when it is written in the code. A method written outside any class can be
+  called from any code. The code in `Class.new(Hull) do ... end` runs on a new kind of hull.
+- In C, `#include` imports the header beside the file, or else the one of that name in the repository,
+  or else in another repository. A function declared in a header, or with `extern` in a file, is the
+  function that defines it with code; a `static` one only its own file sees. A function that no header
+  declares is the one of the repository, or of a library whose headers the file includes. A macro that
+  takes arguments is a function and one that does not a variable, and one that stands for words of C,
+  as `#define local static`, is read through. `typedef struct hawser { ... } hawser_t` makes `hawser_t`
+  another name of the class `hawser`, whose fields are its members, and a pointer is what it points to.
+- In C++, a name is looked up in the namespaces around it, innermost first, then through the
+  `#include`s and `using namespace` directives of the file, and `a::b::f` is `f` in namespace `a::b`. A
+  member function written outside its class, as `int Drum::haul()`, is where its class's declaration
+  of it leads, and the one that overrides. Making an object calls its constructor; when that is
+  written in another file than the class, the class is only named. `Drum::make()` calls the
+  function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
+  `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
+- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang,
+  Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
+  there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
+  in a class or module names its members without `self` in Swift, Scala, Elixir, OCaml, Dart, Zig,
+  Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
+  module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
+  the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
+- In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
+  as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
+  and overloads share one name, so a call of another overload is no link. `create X` calls the class
+  `X`. `Open(w_main)` and `TriggerEvent("ue_x")` call the event they name. A name in any case means
+  the one declared. A library sees the libraries of the targets (`.pbt`, `.pbproj`) that list it.
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
-that says how two database tables belong together), `inherits`, `overrides`, `web`.
+that says how two database tables belong together), `inherits`, `overrides`, `web`, `field` (a read or a
+write of a field of a class, or of a property in C#).
+
+A field is where its class declares it. In Python, TypeScript, JavaScript and PHP, a method that sets
+`self.x` or `this.x` declares `x` too, if the class does not, and that first place is no use of it. In C#,
+Java and Go a function sets only the names it declares: `Name = x` in a constructor sets the field.
 
 `harbor.answers.toml` holds what a user could answer about addresses that are not in the code. The tests
 score the links without it, and then check what changes with it.
