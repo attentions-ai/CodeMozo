@@ -37,6 +37,11 @@ fn harbor(test: &str) -> Harbor {
 }
 
 impl Harbor {
+    /// How much the map holds, which grows with the invented harbor
+    fn counts(&self) -> store::Counts {
+        store::counts(&store::open(&self.folder.join(store::FILE)).unwrap()).unwrap()
+    }
+
     fn send(&self, message: Value) -> Option<Value> {
         self.server.reply(&message.to_string())
     }
@@ -144,8 +149,10 @@ fn a_name_that_means_nothing_fails_with_similar_names() {
 fn links_come_a_page_at_a_time() {
     let harbor = harbor("links");
     let page = |args: Value| -> Value { serde_json::from_str(&harbor.ok("links", args)).unwrap() };
-    let all = page(json!({ "limit": 1000 }));
-    assert_eq!(all["total"], 328);
+    let links = harbor.counts().links;
+    let all = page(json!({ "limit": links }));
+    assert_eq!(all["total"], links);
+    assert_eq!(all["links"].as_array().unwrap().len(), links);
     assert!(all["next_offset"].is_null());
 
     let web = page(json!({ "kind": ["web"], "limit": 5 }));
@@ -153,10 +160,10 @@ fn links_come_a_page_at_a_time() {
     assert!(total > 5);
     assert_eq!(web["next_offset"], 5);
     assert!(web["links"].as_array().unwrap().iter().all(|l| l["kind"] == "web"));
-    let rest = page(json!({ "kind": "web", "limit": 1000, "offset": 5 }));
+    let rest = page(json!({ "kind": "web", "limit": links, "offset": 5 }));
     assert_eq!(rest["links"].as_array().unwrap().len() as u64, total - 5);
 
-    let cargo = page(json!({ "path": "cargo/", "limit": 1000 }));
+    let cargo = page(json!({ "path": "cargo/", "limit": links }));
     let links = cargo["links"].as_array().unwrap();
     assert!(!links.is_empty());
     assert!(links.iter().all(|l| l["from"].as_str().unwrap().contains("cargo/") || l["to"].as_str().unwrap().contains("cargo/")));
@@ -169,8 +176,9 @@ fn links_come_a_page_at_a_time() {
 fn status_says_what_the_map_holds() {
     let harbor = harbor("status");
     let text = harbor.ok("status", json!({}));
-    assert!(text.contains("7 repositories: berths, cargo"), "{text}");
-    assert!(text.contains("328 links (52 between repositories)"), "{text}");
+    let c = harbor.counts();
+    assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, berths", c.repositories)), "{text}");
+    assert!(text.contains(&format!("{} links ({} between repositories)", c.links, c.between)), "{text}");
     assert!(text.contains("5 addresses are not in the code"), "{text}");
 
     let empty = harbor.folder.join("empty");
@@ -207,7 +215,7 @@ fn an_answer_is_kept_and_the_question_goes_away() {
 fn index_and_view_write_their_files_in_the_working_folder() {
     let harbor = harbor("index");
     std::fs::remove_file(harbor.folder.join(store::FILE)).unwrap();
-    let text = harbor.ok("index", json!({ "folders": [world()], "only": "ca" }));
+    let text = harbor.ok("index", json!({ "folders": [world()], "only": "car" }));
     assert!(text.starts_with("1 repositories"), "{text}");
     assert!(harbor.folder.join(store::FILE).is_file());
 

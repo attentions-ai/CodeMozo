@@ -117,7 +117,7 @@ Claude Code and Codex can ask CodeZen before they change your code. They get:
 | | |
 |---|---|
 | **Tools** | `status`, `index`, `find`, `breaks`, `links`, `questions`, `answer` and `view`, over MCP from `codezen mcp`. They give the same answers as the commands. |
-| **Hooks** | When a session or a subagent starts: where the map is. Before an edit to a Python file that the map holds: what other code uses the functions and classes that the edit changes. |
+| **Hooks** | When a session or a subagent starts: where the map is. Before an edit to a file that the map holds, in any language: what other code uses the functions and classes that the edit changes. |
 | **Skill** | `codezen`: when to ask what breaks, how to name things, and how to read the answer. |
 | **Agents** | A scout for a quick first look, a verifier that reads the proof of each use in the source, and an auditor for a full audit of a change. They only read. |
 

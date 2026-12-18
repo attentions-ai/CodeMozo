@@ -131,7 +131,9 @@ fn a_session_hears_where_the_map_is() {
     let map = map("session");
     let start = json!({ "hook_event_name": "SessionStart", "source": "startup", "cwd": env!("CARGO_MANIFEST_DIR") });
     let text = context(&map, start).unwrap();
-    assert!(text.contains("7 repositories, 55 files, 328 links, 52 of them between repositories"), "{text}");
+    let c = store::counts(&store::open(&map.0).unwrap()).unwrap();
+    let held = format!("{} repositories, {} files, {} links, {} of them between repositories", c.repositories, c.files, c.links, c.between);
+    assert!(text.contains(&held), "{text}");
     assert!(text.contains("`breaks`"), "{text}");
     let agent = json!({ "hook_event_name": "SubagentStart", "cwd": env!("CARGO_MANIFEST_DIR") });
     assert!(context(&map, agent).unwrap().starts_with("CodeZen map:"));
@@ -149,4 +151,30 @@ fn without_a_map_only_a_session_in_python_code_hears_of_it() {
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(said.unwrap().contains("`index`"));
     assert!(quiet.is_none());
+}
+
+#[test]
+fn an_edit_in_another_language_says_who_uses_it() {
+    let map = map("java");
+    let beacon = harbor().join("buoy-core/src/main/java/harbor/buoy/Beacon.java");
+    let text = context(&map, edit(&beacon.to_string_lossy(), "        return new Signal(Color.RED, label);")).unwrap();
+    assert!(text.contains("method Beacon.signal at buoy-core/src/main/java/harbor/buoy/Beacon.java:20"), "{text}");
+    assert!(text.contains("direct uses in buoy-app"), "{text}");
+    assert!(text.contains("`buoy-core/src/main/java/harbor/buoy/Beacon.java::Beacon.signal`"), "{text}");
+}
+
+#[test]
+fn a_patch_that_deletes_a_file_in_another_language_speaks_of_the_file() {
+    let map = map("delete");
+    let patch = "*** Begin Patch\n*** Delete File: tests/worlds/harbor/pier-kit/src/ships.ts\n*** End Patch\n";
+    let event = json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": env!("CARGO_MANIFEST_DIR"),
+        "tool_name": "apply_patch",
+        "tool_input": { "command": patch },
+    });
+    let text = context(&map, event).unwrap();
+    assert!(text.contains("the file at pier-kit/src/ships.ts:1"), "{text}");
+    assert!(text.contains("pier-web"), "{text}");
+    assert!(text.contains("Ask `breaks` with `pier-kit/src/ships.ts`"), "{text}");
 }

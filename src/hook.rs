@@ -2,13 +2,15 @@
 //! gives what to add to what the assistant knows, or nothing.
 //!
 //! - **SessionStart, SubagentStart:** where the map is, and when to ask what breaks.
-//! - **PreToolUse** of Edit, MultiEdit or Write (Claude Code) or `apply_patch` (Codex) on a Python
-//!   file: what other code uses the functions and classes that the edit changes.
+//! - **PreToolUse** of Edit, MultiEdit or Write (Claude Code) or `apply_patch` (Codex) on a file of
+//!   code in a language that CodeZen reads: what other code uses the functions and classes that the
+//!   edit changes.
 //!
 //! It never stops the assistant, and when anything goes wrong it says nothing.
 
 use crate::breaks::{Breaks, Graph};
 use crate::store;
+use crate::world::Lang;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -35,11 +37,11 @@ pub fn hook(event: &str, map: Option<&Path>) -> Option<String> {
 
 fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     let Some(map) = map else {
-        // Only a session in Python code hears about a map it does not have.
-        return (session && has_python(here)).then(|| {
+        // Only a session in code that CodeZen reads hears about a map it does not have.
+        return (session && has_code(here)).then(|| {
             format!(
                 "CodeZen: there is no map in {} or a folder above it. To learn what breaks in every repository \
-                 when Python code changes, make one with the codezen `index` tool. Give it a repository, or a \
+                 when the code changes, make one with the codezen `index` tool. Give it a repository, or a \
                  folder of repositories.",
                 here.display()
             )
@@ -52,8 +54,9 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     let c = store::counts(&db).ok()?;
     Some(format!(
         "CodeZen map: {} ({} repositories, {} files, {} links, {} of them between repositories), made {} ago. \
-         Before you change a Python function, class, method or file that other code may use, ask the codezen \
-         `breaks` tool what breaks. Name it as `Class.method`, `file.py::name`, `file.py:line` or `file.py`. \
+         Before you change a function, class, method or file that other code may use, ask the codezen \
+         `breaks` tool what breaks. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
+         `path/file`. \
          DIRECT uses can break when the name or the parameters change, INDIRECT places may behave differently, \
          and NOT PROVEN uses must be checked by hand. Run `index` again after the code changes.",
         map.display(),
@@ -97,18 +100,19 @@ fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBu
     Some(out)
 }
 
-/// One Python file that an edit changes: the lines of the old text, or the whole file
+/// One file of code that an edit changes: the lines of the old text, or the whole file
 struct Change {
     file: PathBuf,
     whole: bool,
     lines: Vec<(u32, u32)>,
 }
 
-/// The Python files that an edit changes. Claude Code edits with Edit, MultiEdit and Write, and
-/// Codex with a patch, through `apply_patch`. A new file is left out: nothing can use it yet.
+/// The files of code that an edit changes, in the languages that CodeZen reads. Claude Code edits
+/// with Edit, MultiEdit and Write, and Codex with a patch, through `apply_patch`. A new file is
+/// left out: nothing can use it yet.
 fn changes(event: &Value, here: &Path) -> Option<Vec<Change>> {
     let input = event.get("tool_input")?;
-    let python = |path: &str| Some(here.join(path)).filter(|f| f.extension().is_some_and(|x| x == "py"));
+    let code = |path: &str| Some(here.join(path)).filter(|f| Lang::of(&f.to_string_lossy()).is_some());
     let whole = match event.get("tool_name")?.as_str()? {
         "Edit" | "MultiEdit" => false,
         "Write" => true,
@@ -121,7 +125,7 @@ fn changes(event: &Value, here: &Path) -> Option<Vec<Change>> {
             let changes = patch(text)
                 .into_iter()
                 .filter_map(|(path, hunks)| {
-                    let file = python(&path)?;
+                    let file = code(&path)?;
                     let source = std::fs::read_to_string(&file).ok()?;
                     let lines = hunks.iter().flatten().flat_map(|old| spans(&source, old, false)).collect();
                     Some(Change { file, whole: hunks.is_none(), lines })
@@ -131,7 +135,7 @@ fn changes(event: &Value, here: &Path) -> Option<Vec<Change>> {
         }
         _ => return None,
     };
-    let file = python(input.get("file_path")?.as_str()?)?;
+    let file = code(input.get("file_path")?.as_str()?)?;
     let source = std::fs::read_to_string(&file).ok()?;
     let edits: Vec<&Value> = match input.get("edits").and_then(Value::as_array) {
         Some(edits) => edits.iter().collect(),
@@ -267,16 +271,19 @@ fn spans(source: &str, old: &str, every: bool) -> Vec<(u32, u32)> {
     if every { found.collect() } else { found.take(1).collect() }
 }
 
-/// Whether a folder has Python files near the top. It looks at a few thousand files at most.
-fn has_python(folder: &Path) -> bool {
-    let hidden = |name: &str| name.starts_with('.') || ["node_modules", "venv", "target", "site-packages"].contains(&name);
+/// Whether a folder has code that CodeZen reads near the top. It looks at a few thousand files at
+/// most.
+fn has_code(folder: &Path) -> bool {
+    let hidden = |name: &str| {
+        name.starts_with('.') || ["node_modules", "venv", "target", "site-packages", "vendor", "dist", "build"].contains(&name)
+    };
     WalkDir::new(folder)
         .max_depth(3)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !hidden(&e.file_name().to_string_lossy()))
         .take(5000)
         .filter_map(Result::ok)
-        .any(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "py"))
+        .any(|e| e.file_type().is_file() && Lang::of(&e.file_name().to_string_lossy()).is_some())
 }
 
 #[cfg(test)]

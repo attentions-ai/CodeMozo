@@ -1,13 +1,14 @@
 ---
 name: codezen
-description: "Use CodeZen's map of many Python repositories to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a Python function, class, method or file that other code may use, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
+description: "Use CodeZen's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field or file that other code may use, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codezen.db map is in the working folder or a folder above it."
 ---
 
 # CodeZen: what breaks, in every repository, and why
 
-CodeZen reads many repositories together and makes one map of them, `codezen.db`. It follows imports,
-calls, methods, parent classes, decorators, type hints, shared packages, and web calls from one service to
-another, also through client classes and a gateway. Every link keeps the files and lines that prove it, and
+CodeZen reads many repositories together, in many languages, and makes one map of them, `codezen.db`. It
+follows imports, calls, methods, parent classes and overrides, fields of a class, decorators, type hints,
+and shared packages, and in Python also web calls from one service to another, through client classes and a
+gateway. Every link keeps the files and lines that prove it, and
 says whether it is **certain** or **likely**. CodeZen never links by name alone. What it is unsure of comes
 apart, under NOT PROVEN.
 
@@ -31,10 +32,12 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 
 ## How to name something
 
-- `Ship.sail`: a method. `sail`: every function or method with that name.
+- `Ship.sail`: a method or a field, in every language. `sail`: every function or method with that name.
 - `ship.py::Ship.sail`: in one file. A path can start with its repository: `berths/app/ship.py::Ship.sail`.
 - `ship.py:12`: the smallest function or class around line 12.
 - `ship.py`: the whole file.
+
+A file in any other language is named the same way, such as `src/ships.ts::Vessel` or `Beacon.java:20`.
 
 When a name can mean several things, `breaks` lists the exact way to ask for each one. Ask again with the
 one you mean. When it matters which one, ask the user, or say which one you chose.
@@ -63,12 +66,12 @@ one you mean. When it matters which one, ask the user, or say which one you chos
    tests that may behave differently, and about each NOT PROVEN use and what you found there.
 5. After the change, call `index` again before you ask `breaks` again.
 
-A hook adds a short note before an edit to a Python file that the map holds, when other code uses what
-the edit changes. Take it as a reason to call `breaks`, not as the whole answer.
+A hook adds a short note before an edit to a file that the map holds, when other code uses what the edit
+changes. Take it as a reason to call `breaks`, not as the whole answer.
 
 ## What a diff breaks
 
-For each changed part of a `.py` file, name it `<repository>/<path>:<line>`, where the repository is the
+For each changed part of a file of code, name it `<repository>/<path>:<line>`, where the repository is the
 name of the folder that holds `.git`. When the map was made before the change, use the line numbers of the
 old code (the `-` side of the hunk), because the map holds the old code. After `index`, use the new ones.
 Ask `breaks` for each, put together what belongs to the same symbol, and leave out symbols that nothing
@@ -80,19 +83,23 @@ uses.
 - **Checked** (the usual one): `proof` for each direct use you rely on, the lines read in the source, and
   the age of the map.
 - **Full:** a bounded set of symbols or one diff. `all` and `proof` for each. Read every proof line and every
-  NOT PROVEN line. Search with Grep for the name where CodeZen does not read: other languages, settings,
-  strings, scripts. Say what was left out.
+  NOT PROVEN line. Search with Grep for the name where CodeZen does not read: languages it does not read,
+  settings, SQL, strings, scripts. Say what was left out.
 
 The agents `codezen-scout`, `codezen-verifier` and `codezen-auditor` work at these three levels with
 read-only tools. Before you hand them work, call `status` yourself, and give them the map, its age, the
 exact names, and what you found so far.
 
-## What CodeZen does not see yet
+## What CodeZen reads, and what it does not see yet
 
-- Only Python. Not TypeScript or other languages.
-- Fields of a class, such as `ship.name`, are not followed. Ask about the class instead.
-- Databases, message queues and jobs between services are not linked. Web calls are: FastAPI routes, with
-  `httpx`, `requests` and `aiohttp`, and gateways that list their services in YAML.
+- It reads Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++,
+  PowerBuilder and Razor views in full.
+- It reads Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy,
+  Julia, Objective-C and F# only at a lighter depth: definitions, imports, and calls in the same file or
+  through an import. A call on a value whose type is unknown is reported as unknown.
+- Other languages, and files that are not code, such as SQL and settings, are not read.
+- Databases, message queues and jobs between services are not linked. Web calls are linked only in Python:
+  FastAPI routes, with `httpx`, `requests` and `aiohttp`, and gateways that list their services in YAML.
 - A web call whose address comes from a setting is not linked until somebody answers. See `questions`.
 - A service that installs an older version of a shared package gets the change only when it updates.
 - The map is about the code as it was when `index` last ran.

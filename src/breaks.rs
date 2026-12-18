@@ -4,6 +4,7 @@
 //! - **Indirect:** code that reaches it through something else. It may behave differently.
 //! - **Not proven:** uses that could be this one. They are never mixed with the others.
 
+use crate::world::Lang;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -212,20 +213,21 @@ impl Graph {
         }
     }
 
-    /// Everything that `text` can mean: a name, `file.py::name`, `file.py:line` or `file.py`.
+    /// Everything that `text` can mean: a name, `file.py::name`, `file.py:line` or `file.py`, with
+    /// a file in any language that the map reads. A path of a file that the map does not hold is a
+    /// name, as `Ship.go` for the method `go`.
     pub fn find(&self, text: &str) -> Vec<usize> {
         let text = text.trim().trim_start_matches("./");
         let on_line = text.rsplit_once(':').and_then(|(path, line)| Some((path, line.parse::<u32>().ok()?)));
         let mut found = match (text.split_once("::"), on_line) {
             (Some((path, name)), _) => self.named(name, &self.files_at(path)),
             (None, Some((path, line))) => self.smallest(&self.files_at(path), line),
-            _ if text.ends_with(".py") => {
-                let files = self.files_at(text);
-                (0..self.symbols.len())
+            _ => match Lang::of(text).map(|_| self.files_at(text)).filter(|files| !files.is_empty()) {
+                Some(files) => (0..self.symbols.len())
                     .filter(|s| self.symbols[*s].kind == "module" && files.contains(&self.symbols[*s].file))
-                    .collect()
-            }
-            _ => self.named(text, &(0..self.files.len()).collect()),
+                    .collect(),
+                None => self.named(text, &(0..self.files.len()).collect()),
+            },
         };
         // A fake in a test often has the name of the real thing.
         let is_test = |s: &usize| self.files[self.symbols[*s].file].is_test;

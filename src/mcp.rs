@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// Versions of the protocol that this server speaks, the newest first
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "CodeZen reads many Python repositories together and makes one map of them. \
+const INSTRUCTIONS: &str = "CodeZen reads many repositories together, in many languages, and makes one map of them. \
 It answers: if I change this function, class, method or file, what breaks, in every repository, and why? \
 Call `status` first. Without a map, make one with `index`. Then call `breaks` before you change something \
 that other code may use. DIRECT uses can break when the name or the parameters change, INDIRECT places \
@@ -428,7 +428,7 @@ fn tools() -> Value {
         {
             "name": "index",
             "title": "Make the map",
-            "description": "Reads Python repositories and writes the map, codezen.db. A folder that holds .git is one \
+            "description": "Reads the code of repositories, in every language that CodeZen knows, and writes the map, codezen.db. A folder that holds .git is one \
                 repository, and any other folder is a folder of repositories. Run it again after the code changes. \
                 It reads the code and never runs or changes it.",
             "inputSchema": {
@@ -478,8 +478,9 @@ fn tools() -> Value {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "`Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`. A path can start \
-                            with the name of its repository, such as `berths/app/ship.py::Ship.sail`",
+                        "description": "`Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`, with a file in any \
+                            language. A path can start with the name of its repository, such as \
+                            `berths/app/ship.py::Ship.sail`",
                     },
                     "proof": { "type": "boolean", "description": "Show the files and lines that prove each direct use" },
                     "all": { "type": "boolean", "description": "Show every place, however many there are" },
