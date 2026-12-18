@@ -7,6 +7,10 @@ public struct Boat {
     /// What a boat carries.
     public struct Crate {
         public let weight: Int
+
+        public init(weight: Int) {
+            self.weight = weight  // => field ::Boat.Crate.weight
+        }
     }
 
     public init(name: String, lines: Int = 2) {
