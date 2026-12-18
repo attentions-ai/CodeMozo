@@ -465,12 +465,12 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// `typealias Fleet = [Ship]`
+    /// `typealias Fleet = [Ship]`: a name whose value is the type, as Rust's `type`
     fn typealias(&self, node: Node) -> Option<Stmt> {
         let name = node.child_by_field_name("name")?;
         let line = self.line(name);
         let value = self.with_generics(node, || children(node).into_iter().find(|n| is_type(n.kind())).map(|t| self.hint(t)));
-        Some(Stmt::Assign { targets: vec![name_expr(&self.text(name), line)], hint: Some(name_expr(DECLARES, line)), value })
+        Some(Stmt::Assign { targets: vec![name_expr(&self.text(name), line)], hint: None, value })
     }
 
     /// The parameters of a function, with their default values
@@ -1097,7 +1097,7 @@ impl<'s> Reader<'s> {
                 let no = node.child_by_field_name("if_nil").map(|v| self.expr_as(v, Some(&other))).unwrap_or(self.plain(node));
                 Expr { line, kind: Choice { yes: Box::new(value), test: Box::new(Expr { line, kind: Plain }), no: Box::new(no) } }
             }
-            "try_expression" | "await_expression" => match node.child_by_field_name("expr") {
+            "try_expression" | "await_expression" | "unsafe_expression" | "consume_expression" => match node.child_by_field_name("expr") {
                 Some(e) => self.expr_as(e, expected),
                 None => self.plain(node),
             },
@@ -1272,7 +1272,7 @@ impl<'s> Reader<'s> {
                 Some(t) => return self.expr(t),
                 None => Other(Vec::new()),
             },
-            "try_expression" | "await_expression" => match node.child_by_field_name("expr") {
+            "try_expression" | "await_expression" | "unsafe_expression" | "consume_expression" => match node.child_by_field_name("expr") {
                 Some(e) => return self.expr(e),
                 None => Other(Vec::new()),
             },
