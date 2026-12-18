@@ -306,6 +306,7 @@ impl<'a> Names<'a> {
             names.scopes.insert(symbol, Scope::default());
             names.define(&file.module.body, id, symbol);
         }
+        names.c_file_names();
         names.namespaces();
         names.rust_modules();
         names.ruby_classes();
@@ -400,15 +401,20 @@ impl<'a> Names<'a> {
         self.ruby_top.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// C: the files by name, the functions with code by name, and the function that defines what
-    /// each declaration declares: the only one of the repository, or the only one in the folder of
-    /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
-    fn c_functions(&mut self) {
+    /// C: the files by name, before any `#include` is followed
+    fn c_file_names(&mut self) {
         let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
         for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| c_like(f)) {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
             self.c_files.entry(name).or_default().push(id);
         }
+    }
+
+    /// C: the functions with code by name, and the function that defines what
+    /// each declaration declares: the only one of the repository, or the only one in the folder of
+    /// the declaration or in the file of the same name, as `deflate.c` for `deflate.h`.
+    fn c_functions(&mut self) {
+        let c_like = |f: &crate::world::File| matches!(f.lang, Lang::C | Lang::Cpp);
         let mut declared = Vec::new();
         let mut homes = Vec::new();
         for (id, s) in self.symbols.iter().enumerate() {
