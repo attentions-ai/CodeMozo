@@ -2,6 +2,7 @@ package harbor.tug
 
 case class Line(length: Int, knots: Int = 0) {
   def longer(by: Int): Line = Line(length + by, knots)  // => call ::Line; call ::Line.constructor; field ::Line.knots; field ::Line.length; ref ::Line
+  def ++(other: Line): Line = longer(other.length)  // => call ::Line.longer; field ::Line.length; ref ::Line
 }
 
 sealed trait Cargo

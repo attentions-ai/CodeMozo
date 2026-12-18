@@ -27,6 +27,7 @@ class Dispatch(fleet: List[Tug]) {  // => ref tug-kit:src/main/scala/harbor/tug/
   } yield l.knots + t.tow(1)  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; field tug-kit:src/main/scala/harbor/tug/Line.scala::Line.knots
 
   def retie(line: Line): Line = line.copy(knots = 2)  // => ref tug-kit:src/main/scala/harbor/tug/Line.scala::Line
+  def spliced(a: Line, b: Line): Line = a ++ b  // => call tug-kit:src/main/scala/harbor/tug/Line.scala::Line.++; ref tug-kit:src/main/scala/harbor/tug/Line.scala::Line
   def spareBerth: String = spare.berth(2)  // => call tug-kit:src/main/scala/harbor/tug/syntax.scala::berth; field ::Dispatch.spare
   def flag: Int = Fleet.flagship.tow(3)  // => call tug-kit:src/main/scala/harbor/tug/Tug.scala::Tug.tow; field tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet.flagship; ref tug-kit:src/main/scala/harbor/tug/Fleet.scala::Fleet
 }

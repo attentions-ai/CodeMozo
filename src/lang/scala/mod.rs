@@ -181,13 +181,17 @@ fn is_assigning(op: &str) -> bool {
     op.len() >= 2 && op.ends_with('=') && !matches!(op, "==" | "!=" | "<=" | ">=" | "===" | "=!=")
 }
 
-/// The operators of numbers, text and truth, which call no method of the code
+/// The operators that compare and join truths, and `-`. Every other operator is a method, which a
+/// class of the code may have, as `path / "a"` or `str ++ other`. The test framework utest writes
+/// `test("a") - { ... }`, where `-` is a method of what `test.apply` gives: the linker takes calling
+/// an object for making one, and would link the `-` of `test` itself.
 fn is_plain_operator(op: &str) -> bool {
-    matches!(
-        op,
-        "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" | "&" | "|" | "^" | "<<" | ">>"
-            | ">>>" | "eq" | "ne" | "++" | ":+" | "+:" | "::" | ":::" | "++:" | "to" | "until" | "by" | "max" | "min"
-    )
+    matches!(op, "==" | "!=" | "eq" | "ne" | "&&" | "||" | "-")
+}
+
+/// Whether an expression is text written in the code, as `"a"` or `s"a $b"`
+fn is_text(node: Node) -> bool {
+    matches!(node.kind(), "string" | "interpolated_string_expression")
 }
 
 /// Code that gives the value of its last statement: a function written there and called at once,
@@ -1626,19 +1630,20 @@ impl<'s> Reader<'s> {
         if is_assigning(&name) {
             return Expr { line, kind: Other(vec![self.expr(left), self.expr(right)]) };
         }
-        if is_plain_operator(&name) {
+        // `"a" + b` joins texts, and the linker knows what text it gives.
+        if is_plain_operator(&name) || name == "+" && (is_text(left) || is_text(right)) {
             let op = match name.as_str() {
                 "&&" => "and".to_string(),
                 "||" => "or".to_string(),
-                "++" | ":+" | "+:" | ":::" | "++:" => "+".to_string(),
                 _ => name,
             };
             return Expr { line, kind: Binary(op, Box::new(self.expr(left)), Box::new(self.expr(right))) };
         }
         let at = self.line(op);
+        // A `_` on either side belongs to the expression around: `_ + _.size` takes two values.
         let (object, arg) = match name.ends_with(':') {
-            true => (self.expr(right), self.argument(left)),
-            false => (self.expr(left), self.argument(right)),
+            true => (self.expr(right), self.expr(left)),
+            false => (self.expr(left), self.expr(right)),
         };
         let callee = Expr { line: at, kind: Attr(Box::new(object), name) };
         Expr { line: at, kind: Call(Box::new(callee), vec![Arg { name: None, spread: false, value: arg }]) }
@@ -1907,7 +1912,8 @@ pub fn method(container: &crate::types::Ty, name: &str) -> Option<crate::types::
             | "dropWhile" | "distinct" | "distinctBy" | "slice" | "reverse" | "tail" | "init" | "toList" | "toSeq" | "toVector"
             | "toSet" | "toArray" | "toIndexedSeq" | "toBuffer" | "orElse" | "padTo" | "updated" | "appended" | "prepended"
             | "concat" | "diff" | "intersect" | "union" | "withFilter" | "find" | "headOption" | "lastOption" | "maxByOption"
-            | "minByOption" | "lift" | "view" | "iterator" | "tapEach",
+            | "minByOption" | "lift" | "view" | "iterator" | "tapEach" | "++" | ":+" | "+:" | "::" | ":::" | "++:" | ":++"
+            | "--" | "-" | "+" | "&" | "|",
         ) => one(container.clone()),
         (
             Ty::Each(v),
@@ -1921,7 +1927,9 @@ pub fn method(container: &crate::types::Ty, name: &str) -> Option<crate::types::
         (Ty::Dict(_, v), "get") => each(v.clone()),
         (Ty::Dict(_, v), "values" | "valuesIterator") => each(v.clone()),
         (Ty::Dict(k, _), "keys" | "keySet" | "keysIterator") => each(k.clone()),
-        (Ty::Dict(..), "filter" | "filterNot" | "filterKeys" | "view" | "toMap" | "updated" | "removed" | "concat") => one(container.clone()),
+        (Ty::Dict(..), "filter" | "filterNot" | "filterKeys" | "view" | "toMap" | "updated" | "removed" | "concat" | "++" | "+" | "-" | "--") => {
+            one(container.clone())
+        }
         _ => return None,
     })
 }
