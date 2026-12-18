@@ -164,6 +164,12 @@ pub struct Names<'a> {
     rust_parent: HashMap<FileId, FileId>,
     /// Rust: the root file of each library crate, by the name that code uses for it
     crates: HashMap<String, Vec<FileId>>,
+    /// Ruby: the part of each class that stands for it, in the first file by path that opens it
+    ruby_homes: HashMap<SymId, SymId>,
+    /// Ruby: the classes, modules and constants at the top, by name
+    ruby_top: HashMap<String, Vec<SymId>>,
+    /// Ruby: the part of each class that code of a repository sees, or code of any, by its name
+    ruby_seen: HashMap<(String, Option<RepoId>), SymId>,
     /// Rust: how deep the search for a path goes, which a module that passes on its own names
     /// with `use` could make endless
     rust_depth: std::cell::Cell<usize>,
@@ -201,6 +207,9 @@ impl<'a> Names<'a> {
             rust_children: HashMap::new(),
             rust_parent: HashMap::new(),
             crates: HashMap::new(),
+            ruby_homes: HashMap::new(),
+            ruby_top: HashMap::new(),
+            ruby_seen: HashMap::new(),
             rust_depth: std::cell::Cell::new(0),
             rust_busy: RefCell::new(HashSet::new()),
         };
@@ -246,7 +255,94 @@ impl<'a> Names<'a> {
         }
         names.namespaces();
         names.rust_modules();
+        names.ruby_classes();
         names
+    }
+
+    /// Ruby: a class or a module that many files open is one, of which each file holds a part. A
+    /// repository sees the parts in its own files and in the gems of others. Of those, the part in
+    /// the first file by path stands for the class, unless that file only passes through it, as
+    /// `class A::B` does with `A`.
+    fn ruby_classes(&mut self) {
+        let world = self.world;
+        let gem = |s: SymId| crate::ruby::is_gem(&world.files[self.symbols[s].file].path);
+        let repo = |s: SymId| world.files[self.symbols[s].file].repo;
+        let is_path = |s: SymId| {
+            self.symbols[s].defs.iter().all(|d| matches!(d, Def::Class(c) if crate::ruby::has_decorator(c, crate::ruby::PATH)))
+        };
+        let place = |s: SymId| {
+            let file = &world.files[self.symbols[s].file];
+            (is_path(s), format!("{}/{}", world.repos[file.repo].name, file.path), self.symbols[s].line)
+        };
+        let mut groups: HashMap<&str, Vec<SymId>> = HashMap::new();
+        for (id, s) in self.symbols.iter().enumerate() {
+            if s.kind == Kind::Class && world.files[s.file].lang == Lang::Ruby {
+                groups.entry(s.qual.as_str()).or_default().push(id);
+            }
+        }
+        let mut parts = Vec::new();
+        let mut homes = Vec::new();
+        let mut seen = Vec::new();
+        for (qual, mut all) in groups {
+            all.sort_by_key(|s| place(*s));
+            let repos: BTreeSet<RepoId> = all.iter().map(|s| repo(*s)).collect();
+            for r in repos {
+                let view: Vec<SymId> = all.iter().copied().filter(|s| repo(*s) == r || gem(*s)).collect();
+                let own: Vec<SymId> = all.iter().copied().filter(|s| repo(*s) == r).collect();
+                seen.push(((qual.to_string(), Some(r)), own[0]));
+                for &part in &own {
+                    if view.len() > 1 {
+                        parts.push((part, view.iter().copied().filter(|p| *p != part).collect::<Vec<_>>()));
+                    }
+                    if part != view[0] {
+                        homes.push((part, view[0]));
+                    }
+                }
+            }
+            if let Some(first) = all.iter().copied().find(|s| gem(*s)) {
+                seen.push(((qual.to_string(), None), first));
+            }
+        }
+        self.parts.extend(parts);
+        self.ruby_homes.extend(homes);
+        self.ruby_seen.extend(seen);
+        let mut top: HashMap<String, Vec<SymId>> = HashMap::new();
+        for (id, s) in self.symbols.iter().enumerate() {
+            let top_level = s.parent.is_none_or(|p| self.symbols[p].kind == Kind::Module);
+            let constant = s.kind == Kind::Variable && s.qual.starts_with(|c: char| c.is_ascii_uppercase());
+            if top_level && (constant || s.kind == Kind::Class) && world.files[s.file].lang == Lang::Ruby {
+                top.entry(s.qual.clone()).or_default().push(id);
+            }
+        }
+        self.ruby_top = top;
+    }
+
+    /// Ruby: the part of a class that code in this file sees, or none when the class is only in
+    /// other repositories' own code. A constant is seen in the same repository and in gems.
+    pub fn ruby_seen(&self, s: SymId, file: FileId) -> Option<SymId> {
+        let symbol = &self.symbols[s];
+        let repo = self.world.files[file].repo;
+        if symbol.kind != Kind::Class || self.world.files[symbol.file].lang != Lang::Ruby {
+            let there = &self.world.files[symbol.file];
+            return (there.repo == repo || crate::ruby::is_gem(&there.path)).then_some(s);
+        }
+        let key = |r| (symbol.qual.clone(), r);
+        self.ruby_seen.get(&key(Some(repo))).or_else(|| self.ruby_seen.get(&key(None))).copied()
+    }
+
+    /// Ruby: the part that stands for a class in the map
+    pub fn ruby_home(&self, s: SymId) -> SymId {
+        self.ruby_homes.get(&s).copied().unwrap_or(s)
+    }
+
+    /// Ruby: each part of a class that another part stands for, with that one
+    pub fn ruby_homes(&self) -> impl Iterator<Item = (SymId, SymId)> + '_ {
+        self.ruby_homes.iter().map(|(a, b)| (*a, *b))
+    }
+
+    /// Ruby: the classes, modules and constants of this name at the top
+    pub fn ruby_top(&self, name: &str) -> &[SymId] {
+        self.ruby_top.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// Rust: the file of each module that a file declares with `mod x;`, the crates, and the

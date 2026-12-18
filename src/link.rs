@@ -238,6 +238,8 @@ impl<'a> Linker<'a> {
             .filter(|s| n.symbols[*s].kind == Kind::Class && is_part(*s))
             .filter_map(|s| n.parts_of(s).iter().copied().find(|p| !is_part(*p)).map(|real| (s, real)))
             .collect();
+        // Ruby: a class that many files open is in the map once, in the first of them.
+        part_of.extend(n.ruby_homes());
         // Rust: a module written inside a file is in the map as a part of that file.
         let mut whole: HashMap<(usize, &str), FileId> = HashMap::new();
         for (id, f) in n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()) {
