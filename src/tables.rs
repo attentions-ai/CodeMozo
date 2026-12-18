@@ -118,7 +118,8 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
             let kind = if used.how == TableHow::Refers { LinkKind::Relation } else { LinkKind::Table };
             // The first of these that shows a database: the repository's own tables, the user's
             // answer, the models it uses
-            let own: Vec<(&Table, Option<Step>)> = fit.iter().filter(|t| t.repo == f.repo).map(|t| (*t, None)).collect();
+            let own: Vec<&Table> = fit.iter().copied().filter(|t| t.repo == f.repo).collect();
+            let own: Vec<(&Table, Option<Step>)> = nearest(n, file, own).into_iter().map(|t| (t, None)).collect();
             let chosen = if !own.is_empty() {
                 own
             } else if let Some(Answer::Goes { repo, .. }) = answered(f.repo) {
@@ -155,6 +156,25 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         out.questions.push(Question { repo, name: DATABASE.to_string(), uses, choices: ranked.into_iter().map(|(_, r)| r.to_string()).collect() });
     }
     out
+}
+
+/// Of a repository's own definitions of a table, the ones nearest to the SQL that names it: in its
+/// file, or else in the folder that shares the most of its path. A repository that keeps a schema
+/// for each database it runs on, in a folder for each, means the one beside the SQL. Definitions
+/// equally near are all kept, as a table that later migrations make again.
+fn nearest<'t>(n: &Names, file: FileId, own: Vec<&'t Table>) -> Vec<&'t Table> {
+    let files = &n.world.files;
+    let folders = |f: FileId| files[f].path.rsplit_once('/').map_or("", |(dir, _)| dir).split('/').collect::<Vec<_>>();
+    let here = folders(file);
+    let near = |t: &Table| {
+        let def = n.symbols[t.symbol].file;
+        match def == file {
+            true => usize::MAX,
+            false => here.iter().zip(folders(def)).take_while(|(a, b)| *a == b).count(),
+        }
+    };
+    let best = own.iter().map(|t| near(t)).max();
+    own.into_iter().filter(|t| Some(near(t)) == best).collect()
 }
 
 /// The innermost symbol of a file that holds a line: a function, a class, a view, or the file.
