@@ -22,3 +22,8 @@ def fetch_boardings(pilot_id: int):
 # keep is no route of it.
 def fetch_signal_by_path(signal_id: int):
     return httpx.get(f"{os.environ['HARBOR_URL']}/signals/{signal_id}").json()  # => web signal-api:app/main.py::read_signal
+
+
+# A route of a router made from a class of the code that is FastAPI's router
+def fetch_lamp(lamp_id: int):
+    return httpx.get(f"{settings.beacon_url}/lamps/{lamp_id}").json()  # => ref app/config.py::settings; field app/config.py::Settings.beacon_url; web signal-api:app/lamps.py::read_lamp

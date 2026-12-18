@@ -172,7 +172,8 @@ CodeZen reads 31 languages, at two depths.
 | **Full** | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between repositories through shared packages |
 | **Lighter** | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. A call on a value whose type is unknown is reported as unknown. Groovy and Scala also see the classes of Java and Kotlin. |
 
-Web services and the calls between them are followed to FastAPI routes: from Python with `httpx`,
+Web services and the calls between them are followed to FastAPI routes, also those of a router made from a
+class of the code that inherits from FastAPI's, as `class LampRouter(APIRouter)`: from Python with `httpx`,
 `requests` or `aiohttp`, through gateways that list their services in YAML, and from web pages in
 JavaScript and TypeScript with `fetch`, axios and Angular's `HttpClient`. The fields of what a route
 answers are linked to the fields of the type that the page reads the answer as, so removing a field

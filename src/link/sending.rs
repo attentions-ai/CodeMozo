@@ -736,6 +736,37 @@ impl<'a> Linker<'a> {
         None
     }
 
+    /// A router or an app of FastAPI, made at this line, with the prefix it is given
+    pub(super) fn new_router(&mut self, is_app: bool, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Val {
+        let site: Site = (env.file, line);
+        let prefix = arg(args, given, "prefix", None).map(|(e, val)| self.known_parts(e, val, env));
+        self.traffic.routers.entry(site).or_insert((is_app, prefix.unwrap_or(vec![Text::default()])));
+        one(Ty::Router(site, is_app))
+    }
+
+    /// A class of the code that is FastAPI's router or app, because it inherits from it at any depth,
+    /// as `class AirflowRouter(APIRouter)`: whether it is an app. None for any other class.
+    pub(super) fn router_class(&mut self, class: SymId) -> Option<bool> {
+        let n = self.n;
+        for c in self.order(class).classes.clone() {
+            let s = &n.symbols[c];
+            // The names of the parents are those of the code around the class.
+            let mut env = self.env(s.file, s.parent.unwrap_or(n.modules[s.file]));
+            for d in s.defs.iter().filter_map(|d| if let Def::Class(d) = d { Some(d) } else { None }) {
+                for base in d.bases.iter().filter(|b| b.name.is_none()) {
+                    for alt in self.quiet(&base.value, Role::Use, &mut env) {
+                        match &alt.ty {
+                            Ty::Outside(name) if is_app_class(name) => return Some(true),
+                            Ty::Outside(name) if is_router_class(name) => return Some(false),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Outside functions and classes that matter for web calls
     pub(super) fn made_for_web(
         &mut self,
@@ -777,10 +808,7 @@ impl<'a> Linker<'a> {
             return Some(one(Ty::Client(name.into(), Text::default())));
         }
         if is_app_class(name) || is_router_class(name) {
-            let site: Site = (env.file, line);
-            let prefix = arg(args, given, "prefix", None).map(|(e, val)| self.known_parts(e, val, env));
-            self.traffic.routers.entry(site).or_insert((is_app_class(name), prefix.unwrap_or(vec![Text::default()])));
-            return Some(one(Ty::Router(site, is_app_class(name))));
+            return Some(self.new_router(is_app_class(name), line, args, given, env));
         }
         let (owner, last) = name.rsplit_once('.').unwrap_or(("", name));
         if matches!(owner, "httpx" | "requests" | "requests.api") && is_verb(last)

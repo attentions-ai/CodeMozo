@@ -333,7 +333,7 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
     for at in operations {
         let op = &at.operation;
         let paths: Vec<Vec<Seg>> = op.full.iter().map(|p| segs(p)).collect();
-        let fits = |r: &&Route| r.takes(Some(&op.method)) && paths.contains(&r.path);
+        let fits = |r: &&Route| r.takes(Some(&op.method)) && paths.iter().any(|p| same_path(p, &r.path));
         let mut serving: Vec<&Route> = Vec::new();
         for app in apps.iter().filter(|a| !a.is_test && a.repo == at.repo) {
             // The first route that fits gets the call.
@@ -355,7 +355,11 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
                 // The line of the route when it is in the function's file, as a decorator is
                 let set = route.why.last().filter(|s| s.file == handler.file);
                 let line = set.map_or(handler.line, |s| s.line);
-                let proof = route.why.iter().cloned().chain([describes]).collect();
+                // The proof starts at the route, then says how its prefixes are added.
+                let first = Step { file: handler.file, line, what: set.map_or("the function of the route", |s| s.what) };
+                let own = (first.file, first.line);
+                let rest = route.why.iter().filter(|s| (s.file, s.line) != own).cloned();
+                let proof = std::iter::once(first).chain(rest).chain([describes]).collect();
                 links.push(Link { from: route.handler, to: at.symbol, kind: LinkKind::Contract, line, likely: false, proof });
             }
             // Several services of the repository serve it: which one the contract is about is unclear.
@@ -364,6 +368,17 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
     }
     apps.extend(stand_ins.into_values());
     links
+}
+
+/// Whether a route has the path that a contract writes. FastAPI's `{name:path}`, which takes the rest
+/// of the path, is `{name}` in the contract that FastAPI makes.
+fn same_path(contract: &[Seg], route: &[Seg]) -> bool {
+    let last = route.len().saturating_sub(1);
+    contract.len() == route.len()
+        && contract.iter().zip(route).enumerate().all(|(i, pair)| match pair {
+            (Seg::Param, Seg::Rest) => i == last,
+            (c, r) => c == r,
+        })
 }
 
 // ---------- matching ----------

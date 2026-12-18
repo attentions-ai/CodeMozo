@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info:
+  title: Berths
+  version: "1.0"
+servers:
+  - url: https://harbor.example.org/berths
+paths:
+  /berth/free:
+    get:
+      operationId: listFreeBerths
+  /berth/{berthId}:
+    get:
+      operationId: readBerth
