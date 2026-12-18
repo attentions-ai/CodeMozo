@@ -15,3 +15,11 @@ class Ticket {
 
   int get price => _fare(route);  // => call lib/src/ticket_fare.dart::_fare; field ::Ticket.route
 }
+
+/// The part of a ticket that the buyer keeps. Stubs sort as dart:core's Comparable says.
+abstract class Stub implements Comparable<Stub> {}
+
+class PaperStub implements Stub {  // => inherits ::Stub
+  @override
+  int compareTo(Stub other) => 0;  // => ref ::Stub
+}

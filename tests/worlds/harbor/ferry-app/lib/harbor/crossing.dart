@@ -29,6 +29,9 @@ class Crossing {
     return ticket;
   }
 
+  // `compareTo` is dart:core's, which Stub takes from Comparable: not PaperStub's.
+  bool before(Stub a, Stub b) => a.compareTo(b) < 0;  // => ref ferry-kit:lib/src/ticket.dart::Stub
+
   Future<void> run() async {
     final ticket = await sell(1);  // => call ::Crossing.sell
     print('${ticket.price} for ${route.label()}');  // => call ferry-kit:lib/src/route.dart::RouteTimes.label; field ::Crossing.route; ref ferry-kit:lib/src/ticket.dart::Ticket.price

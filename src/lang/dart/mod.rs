@@ -41,6 +41,8 @@ pub static SPEC: Spec = Spec {
     java_types: true,
     methods: Some(method),
     passes_items: Some(passes_items),
+    // A method that a class and its parents lack is never one of its children.
+    typed: true,
     ..Spec::DEFAULT
 };
 
