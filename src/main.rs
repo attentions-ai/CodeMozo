@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{link, score, store, view, world};
+use codezen::{hook, install, link, mcp, score, store, view, world};
 use std::path::PathBuf;
 
 /// Reads many repositories together and says what breaks when you change something.
@@ -77,6 +77,45 @@ enum Command {
         #[arg(long)]
         kind: Vec<String>,
     },
+    /// Answer an AI assistant over MCP, on standard input and output
+    Mcp {
+        /// The map to read when a call names none. Without it: CODEZEN_MAP, else codezen.db here or in a folder above
+        #[arg(long)]
+        map: Option<PathBuf>,
+    },
+    /// Tell an AI assistant what the map knows, for one hook event as JSON on standard input
+    Hook {
+        /// The map to read. Without it: CODEZEN_MAP, else codezen.db in the folder of the event or a folder above
+        #[arg(long)]
+        map: Option<PathBuf>,
+    },
+    /// Set CodeZen up in Claude Code and Codex: the MCP server, the hooks, the skill and the agents
+    Install {
+        /// The tools: claude-code, codex. Without it: the ones on this computer
+        #[arg(long, value_delimiter = ',')]
+        clients: Vec<String>,
+        /// Say what would change, and write nothing
+        #[arg(long)]
+        plan: bool,
+        /// Leave the hooks out, and take out the ones that are there
+        #[arg(long)]
+        no_hooks: bool,
+        /// Replace files and entries that codezen did not write, or that somebody edited
+        #[arg(long)]
+        force: bool,
+    },
+    /// Take out what `codezen install` wrote
+    Uninstall {
+        /// The tools: claude-code, codex. Without it: both
+        #[arg(long, value_delimiter = ',')]
+        clients: Vec<String>,
+        /// Say what would change, and write nothing
+        #[arg(long)]
+        plan: bool,
+        /// Also remove files that codezen wrote and somebody edited
+        #[arg(long)]
+        force: bool,
+    },
     /// Compare the links with right answers
     Score {
         /// A folder of repositories
@@ -94,6 +133,40 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         show: usize,
     },
+}
+
+/// The map that `CODEZEN_MAP` names, for the commands that an assistant starts
+fn map_from_env() -> Option<PathBuf> {
+    std::env::var_os("CODEZEN_MAP").filter(|m| !m.is_empty()).map(PathBuf::from)
+}
+
+/// Installs or uninstalls, and says what happened
+fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
+    let place = install::Place::here()?;
+    let clients = if !clients.is_empty() {
+        clients.iter().map(|c| install::Client::parse(c)).collect::<Result<Vec<_>>>()?
+    } else if how.remove {
+        install::Client::ALL.to_vec()
+    } else {
+        let found = place.found();
+        if found.is_empty() {
+            anyhow::bail!("found neither Claude Code nor Codex. Name them with --clients claude-code,codex");
+        }
+        found
+    };
+    if !how.remove && place.program_is_a_build() {
+        eprintln!(
+            "The tools will start {}, a build that the next build replaces. Install codezen with \
+             `cargo install --path .` and run `codezen install` from there, so that it stays.\n",
+            place.program.display()
+        );
+    }
+    let outcomes = install::run(&place, &clients, how, plan);
+    print!("{}", install::report(&place, &outcomes, plan));
+    if outcomes.iter().any(|o| o.error.is_some()) {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -183,6 +256,29 @@ fn main() -> Result<()> {
         Command::Links { map, kind } => {
             let links = store::links(&store::open(&map)?, &kind)?;
             serde_json::to_writer(std::io::stdout().lock(), &links)?;
+        }
+        Command::Mcp { map } => {
+            let map = map.or_else(map_from_env);
+            let server = mcp::Server::new(std::env::current_dir()?, map);
+            server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+        }
+        Command::Hook { map } => {
+            let map = map.or_else(map_from_env);
+            // A hook that fails must not stop the assistant, so it says nothing instead.
+            let mut event = String::new();
+            if std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut event).is_ok()
+                && let Some(out) = hook::hook(&event, map.as_deref())
+            {
+                println!("{out}");
+            }
+        }
+        Command::Install { clients, plan, no_hooks, force } => {
+            let how = install::How { remove: false, hooks: !no_hooks, force };
+            set_up(clients, how, plan)?;
+        }
+        Command::Uninstall { clients, plan, force } => {
+            let how = install::How { remove: true, hooks: false, force };
+            set_up(clients, how, plan)?;
         }
         Command::Score { folder, only, answers, addresses, show } => {
             let answers = match answers {

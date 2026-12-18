@@ -3,10 +3,30 @@
 use crate::map::Map;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
 pub const VERSION: i64 = 3;
+
+/// The name of the map when nobody gives another
+pub const FILE: &str = "codezen.db";
+
+/// `codezen.db` in this folder, or in the nearest folder above it
+pub fn nearest(folder: &Path) -> Option<PathBuf> {
+    folder.ancestors().map(|f| f.join(FILE)).find(|p| p.is_file())
+}
+
+/// How long ago a file was written, such as `3 hours`
+pub fn age(path: &Path) -> String {
+    let seconds = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let many = |n: u64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match seconds.map_or(0, |s| s.as_secs()) {
+        s if s < 60 => "less than a minute".into(),
+        s if s < 60 * 60 => many(s / 60, "minute"),
+        s if s < 24 * 60 * 60 => many(s / (60 * 60), "hour"),
+        s => many(s / (24 * 60 * 60), "day"),
+    }
+}
 
 const TABLES: &str = "
 CREATE TABLE repository (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -237,4 +257,47 @@ pub fn repositories(db: &Connection) -> Result<Vec<String>> {
     let mut query = db.prepare("SELECT name FROM repository ORDER BY id")?;
     let names = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(names)
+}
+
+/// How much the map holds
+#[derive(Debug, serde::Serialize)]
+pub struct Counts {
+    pub repositories: usize,
+    pub files: usize,
+    /// Files with syntax that could not be read in full
+    pub unreadable: usize,
+    pub symbols: usize,
+    pub links: usize,
+    /// Links from one repository to another
+    pub between: usize,
+    pub unresolved: usize,
+}
+
+pub fn counts(db: &Connection) -> Result<Counts> {
+    let count = |sql: &str| -> Result<usize> { Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize) };
+    Ok(Counts {
+        repositories: count("SELECT count(*) FROM repository")?,
+        files: count("SELECT count(*) FROM file")?,
+        unreadable: count("SELECT count(*) FROM file WHERE has_errors")?,
+        symbols: count("SELECT count(*) FROM symbol")?,
+        links: count("SELECT count(*) FROM link")?,
+        between: count(
+            "SELECT count(*) FROM link l
+             JOIN symbol fs ON fs.id = l.from_symbol JOIN file ff ON ff.id = fs.file
+             JOIN symbol ts ON ts.id = l.to_symbol JOIN file tf ON tf.id = ts.file
+             WHERE ff.repository != tf.repository",
+        )?,
+        unresolved: count("SELECT count(*) FROM unresolved")?,
+    })
+}
+
+/// Whether the map holds a file whose path ends with `repository/path/file.py`
+pub fn has_file(db: &Connection, path: &str) -> Result<bool> {
+    let found = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM file f JOIN repository r ON r.id = f.repository
+         WHERE ?1 = r.name || '/' || f.path OR substr(?1, -length(r.name || '/' || f.path) - 1) = '/' || r.name || '/' || f.path)",
+        [path],
+        |r| r.get(0),
+    )?;
+    Ok(found)
 }

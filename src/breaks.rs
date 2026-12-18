@@ -218,27 +218,7 @@ impl Graph {
         let on_line = text.rsplit_once(':').and_then(|(path, line)| Some((path, line.parse::<u32>().ok()?)));
         let mut found = match (text.split_once("::"), on_line) {
             (Some((path, name)), _) => self.named(name, &self.files_at(path)),
-            (None, Some((path, line))) => {
-                let files = self.files_at(path);
-                let inside = |s: &&usize| {
-                    let s = &self.symbols[**s];
-                    files.contains(&s.file) && (s.kind == "module" || (s.line..=s.end).contains(&line))
-                };
-                // The smallest one around the line
-                let all: Vec<usize> = (0..self.symbols.len()).collect();
-                let mut best: BTreeMap<usize, usize> = BTreeMap::new();
-                for s in all.iter().filter(inside) {
-                    let size = |s: usize| match &*self.symbols[s].kind {
-                        "module" => u32::MAX,
-                        _ => self.symbols[s].end - self.symbols[s].line,
-                    };
-                    let old = best.entry(self.symbols[*s].file).or_insert(*s);
-                    if size(*s) < size(*old) {
-                        *old = *s;
-                    }
-                }
-                best.into_values().collect()
-            }
+            (None, Some((path, line))) => self.smallest(&self.files_at(path), line),
             _ if text.ends_with(".py") => {
                 let files = self.files_at(text);
                 (0..self.symbols.len())
@@ -253,6 +233,35 @@ impl Graph {
             found.retain(|s| !is_test(s));
         }
         found
+    }
+
+    /// What lines of a file are in, as `file.py:line` finds it for each line. A whole file is a
+    /// module, and only lines outside every function and class are in nothing smaller.
+    pub fn around(&self, path: &str, lines: &[(u32, u32)]) -> Vec<usize> {
+        let files = self.files_at(path);
+        let lines: BTreeSet<u32> = lines.iter().flat_map(|&(from, to)| from..=to).collect();
+        let found: BTreeSet<usize> = lines.into_iter().flat_map(|line| self.smallest(&files, line)).collect();
+        found.into_iter().collect()
+    }
+
+    /// The smallest symbol around a line, in each of these files
+    fn smallest(&self, files: &HashSet<usize>, line: u32) -> Vec<usize> {
+        let inside = |s: &usize| {
+            let s = &self.symbols[*s];
+            files.contains(&s.file) && (s.kind == "module" || (s.line..=s.end).contains(&line))
+        };
+        let size = |s: usize| match &*self.symbols[s].kind {
+            "module" => u32::MAX,
+            _ => self.symbols[s].end - self.symbols[s].line,
+        };
+        let mut best: BTreeMap<usize, usize> = BTreeMap::new();
+        for s in (0..self.symbols.len()).filter(inside) {
+            let old = best.entry(self.symbols[s].file).or_insert(s);
+            if size(s) < size(*old) {
+                *old = s;
+            }
+        }
+        best.into_values().collect()
     }
 
     fn files_at(&self, path: &str) -> HashSet<usize> {

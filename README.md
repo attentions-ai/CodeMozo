@@ -24,6 +24,7 @@ CodeZen reads many repositories together and makes one map of them.
 - **With proof.** Every link keeps the files and lines that prove it, and how sure CodeZen is.
 - **Never by name alone.** When CodeZen is unsure it says so, and keeps that apart from what it knows.
 - **Safe to run.** It works offline, never runs the code it reads, and never changes it.
+- **For AI assistants.** Claude Code and Codex can ask it what breaks before they change your code.
 
 ## Try it
 
@@ -48,6 +49,10 @@ Then give it your own folder of repositories, such as `codezen index ~/code`.
 | `codezen view` | Writes the map as one web page, `codezen.html`. |
 | `codezen ask` | Asks where addresses go that are not in the code. Every answer is optional. |
 | `codezen links` | Prints every link as JSON. |
+| `codezen mcp` | Answers an AI assistant over MCP. |
+| `codezen install` | Sets CodeZen up in Claude Code and Codex. `--plan` says what would change and writes nothing. |
+| `codezen uninstall` | Takes out what `codezen install` wrote. |
+| `codezen hook` | What the hooks of an assistant run: it reads one event and says what the map knows. |
 
 ## What breaks
 
@@ -100,6 +105,57 @@ network.
 
 The map and the page hold names, places and the paths of web calls, never source code. These can still be
 private, so share them only with people who may see them.
+
+## With an AI assistant
+
+Claude Code and Codex can ask CodeZen before they change your code. They get:
+
+| | |
+|---|---|
+| **Tools** | `status`, `index`, `find`, `breaks`, `links`, `questions`, `answer` and `view`, over MCP from `codezen mcp`. They give the same answers as the commands. |
+| **Hooks** | When a session or a subagent starts: where the map is. Before an edit to a Python file that the map holds: what other code uses the functions and classes that the edit changes. |
+| **Skill** | `codezen`: when to ask what breaks, how to name things, and how to read the answer. |
+| **Agents** | A scout for a quick first look, a verifier that reads the proof of each use in the source, and an auditor for a full audit of a change. They only read. |
+
+### Setting it up
+
+```bash
+cargo install --path .
+codezen install --plan
+codezen install
+```
+
+Without `--clients claude-code,codex`, it sets up the tools that are on your computer. The tools start the
+program that ran `codezen install`, so run the one that `cargo install` made, not a build in `target`. Then
+restart the tool.
+
+| | Claude Code | Codex |
+|---|---|---|
+| **Server** | `~/.claude.json` | its own part of `~/.codex/config.toml` |
+| **Hooks** | `~/.claude/settings.json`, before Edit, MultiEdit and Write | `config.toml`, or `hooks.json` when there is one, before `apply_patch` |
+| **Skill** | `~/.claude/skills/codezen/` | `~/.agents/skills/codezen/`, and a line in `~/.codex/AGENTS.md` |
+| **Agents** | `codezen-scout`, `codezen-verifier`, `codezen-auditor` in `~/.claude/agents/` | `codezen_scout`, `codezen_verifier`, `codezen_auditor` in `~/.codex/agents/` |
+
+It follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when they are set, and `--no-hooks` leaves the hooks out. It
+changes only what is its own:
+
+- In a file that other things are in too, such as `~/.claude.json`, it changes only its own entry. The rest
+  stays as the tool wrote it.
+- A skill or an agent keeps a hash of what was written, so it is updated or removed only while nobody has
+  edited it.
+- A file, or a server named codezen, that it did not write is left alone. `--force` replaces it.
+- When it cannot read the settings of a tool, it changes nothing in that tool.
+
+`codezen uninstall` takes out what it wrote and nothing else. `--plan` works there too.
+
+### The map
+
+The tools and the hooks use `CODEZEN_MAP` when it is set, and else `codezen.db` in the working folder or the
+nearest folder above it. So when your repositories are side by side in `~/code`, run `codezen index ~/code`
+in `~/code`, and every session inside it finds the map. You can also ask the assistant to make it. Make it
+again after the code changes.
+
+Any other assistant that speaks MCP can start `codezen mcp` itself.
 
 ## What it understands
 

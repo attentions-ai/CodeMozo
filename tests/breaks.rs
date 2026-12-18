@@ -178,7 +178,8 @@ fn the_json_has_a_version_and_every_link_is_in_it() {
     let json = serde_json::to_value(harbor.breaks("book_berth")).unwrap();
     assert_eq!(json["version"], 1);
     assert_eq!(json["target"]["kind"], "function");
-    let keys: Vec<&str> = json["direct"][0].as_object().unwrap().keys().map(|k| &**k).collect();
+    let mut keys: Vec<&str> = json["direct"][0].as_object().unwrap().keys().map(|k| &**k).collect();
+    keys.sort_unstable();
     let wanted = ["file", "how", "is_test", "kind", "line", "name", "proof", "repository", "sureness", "through_parent", "uses"];
     assert_eq!(keys, wanted);
 }

@@ -1,0 +1,317 @@
+//! `codezen install` sets CodeZen up in Claude Code and Codex, changes only its own part of the
+//! files that other things share, and `codezen uninstall` leaves them as they were.
+
+use codezen::install::{Act, Client, How, Outcome, Place, agent, report, run};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A home folder of its own for one test
+struct Home(PathBuf);
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Home {
+    fn new(test: &str) -> Home {
+        let home = std::env::temp_dir().join(format!("codezen-install-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        Home(home)
+    }
+
+    fn place(&self) -> Place {
+        Place {
+            home: self.0.clone(),
+            claude: None,
+            codex: None,
+            path: Vec::new(),
+            program: PathBuf::from(env!("CARGO_BIN_EXE_codezen")),
+        }
+    }
+
+    fn put(&self, file: &str, text: &str) {
+        let path = self.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn get(&self, file: &str) -> String {
+        std::fs::read_to_string(self.0.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+    }
+
+    fn json(&self, file: &str) -> Value {
+        serde_json::from_str(&self.get(file)).unwrap()
+    }
+
+    fn toml(&self, file: &str) -> toml::Table {
+        toml::from_str(&self.get(file)).unwrap()
+    }
+
+    /// Every file and folder, with the text of each file
+    fn all(&self) -> BTreeMap<String, Option<String>> {
+        walkdir::WalkDir::new(&self.0)
+            .min_depth(1)
+            .into_iter()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                let name = e.path().strip_prefix(&self.0).unwrap().to_string_lossy().into_owned();
+                let text = e.file_type().is_file().then(|| std::fs::read_to_string(e.path()).unwrap());
+                (name, text)
+            })
+            .collect()
+    }
+}
+
+const BOTH: [Client; 2] = [Client::ClaudeCode, Client::Codex];
+const INSTALL: How = How { remove: false, hooks: true, force: false };
+const UNINSTALL: How = How { remove: true, hooks: false, force: false };
+
+fn force(how: How) -> How {
+    How { force: true, ..how }
+}
+
+/// What happened to each thing, as `verb what`
+fn acts(outcome: &Outcome) -> Vec<String> {
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    outcome.steps.iter().map(|s| format!("{} {}", s.act.verb(), s.what)).collect()
+}
+
+fn find<'a>(outcome: &'a Outcome, what: &str) -> &'a Act {
+    &outcome.steps.iter().find(|s| s.what == what).unwrap_or_else(|| panic!("no step for {what}")).act
+}
+
+#[test]
+fn it_sets_up_both_tools_and_a_second_time_changes_nothing() {
+    let home = Home::new("both");
+    let place = home.place();
+    let done = run(&place, &BOTH, INSTALL, false);
+    assert!(acts(&done[0]).iter().all(|a| a.starts_with("add ")), "{:?}", acts(&done[0]));
+    assert_eq!(acts(&done[1]).len(), 7, "{:?}", acts(&done[1]));
+    let program = env!("CARGO_BIN_EXE_codezen");
+
+    // Claude Code: the server, the hooks, the skill and the agents, with its own names for the tools
+    let server = &home.json(".claude.json")["mcpServers"]["codezen"];
+    assert_eq!(server, &json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} }));
+    let hooks = &home.json(".claude/settings.json")["hooks"];
+    assert_eq!(hooks["PreToolUse"][0]["matcher"], "Edit|MultiEdit|Write");
+    let skill = home.get(".claude/skills/codezen/SKILL.md");
+    assert!(skill.contains("`mcp__codezen__<tool>`") && skill.contains("`codezen-verifier`"), "{skill}");
+    let scout = home.get(".claude/agents/codezen-scout.md");
+    assert!(scout.starts_with("---\nname: codezen-scout\n"), "{scout}");
+    assert!(scout.contains("tools: Read, Grep, Glob, mcp__codezen__status, mcp__codezen__find, mcp__codezen__breaks\n"));
+
+    // Codex: its own TOML, a line in AGENTS.md, the skill where Codex reads skills, and its agents
+    let config = home.toml(".codex/config.toml");
+    assert_eq!(config["mcp_servers"]["codezen"]["command"].as_str(), Some(program));
+    assert_eq!(config["mcp_servers"]["codezen"]["env_vars"][0].as_str(), Some("CODEZEN_MAP"));
+    assert_eq!(config["hooks"]["PreToolUse"][0]["matcher"].as_str(), Some("apply_patch"));
+    assert!(home.get(".codex/AGENTS.md").contains("use the `codezen` skill"));
+    let skill = home.get(".agents/skills/codezen/SKILL.md");
+    assert!(skill.contains("In Codex the tools come from the `codezen` MCP server.") && skill.contains("`codezen_auditor`"));
+    assert!(!skill.contains("mcp__codezen__") && !skill.contains("codezen-"), "{skill}");
+    let scout = home.toml(".codex/agents/codezen-scout.toml");
+    assert_eq!(scout["name"].as_str(), Some("codezen_scout"));
+    let instructions = scout["developer_instructions"].as_str().unwrap();
+    assert!(instructions.starts_with("Level: quick.") && instructions.contains("such as `rg`"), "{instructions}");
+    assert!(!instructions.contains("Read, Grep and Glob"), "{instructions}");
+    assert!(agent(Client::Codex, "auditor").unwrap().contains("name = \"codezen_auditor\""));
+
+    // Again: everything is as it should be, and no file changes
+    let before = home.all();
+    let again = run(&place, &BOTH, INSTALL, false);
+    for outcome in &again {
+        assert!(acts(outcome).iter().all(|a| a.starts_with("keep ")), "{:?}", acts(outcome));
+    }
+    assert_eq!(home.all(), before);
+    assert!(!report(&place, &again, false).contains("Restart"));
+}
+
+#[test]
+fn the_hook_that_it_writes_runs() {
+    let home = Home::new("runs");
+    run(&home.place(), &[Client::ClaudeCode], INSTALL, false);
+    let command = home.json(".claude/settings.json")["hooks"]["SessionStart"][0]["hooks"][0]["command"].clone();
+    // A folder of Python code without a map
+    home.put("work/app/main.py", "x = 1\n");
+    let event = json!({ "hook_event_name": "SessionStart", "cwd": home.0.join("work") }).to_string();
+    let mut child = Command::new("sh")
+        .args(["-c", command.as_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .env_remove("CODEZEN_MAP")
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), event.as_bytes()).unwrap();
+    let out: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    let said = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(said.contains("there is no map"), "{said}");
+}
+
+#[test]
+fn taking_it_out_leaves_every_file_as_it_was() {
+    let home = Home::new("out");
+    // Files as the tools write them, with things of their own
+    home.put(
+        ".claude.json",
+        "{\n  \"numStartups\": 7,\n  \"tip\": \"a \\u2014 b\",\n  \"cost\": 0.18457135000000002,\n  \"mcpServers\": {\n    \
+         \"other\": {\n      \"type\": \"stdio\",\n      \"command\": \"other\",\n      \"args\": []\n    }\n  }\n}",
+    );
+    home.put(
+        ".claude/settings.json",
+        "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"matcher\": \"startup\",\n        \
+         \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"/bin/other start\"\n          \
+         }\n        ]\n      }\n    ]\n  }\n}\n",
+    );
+    home.put(".codex/config.toml", "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other\"\n");
+    home.put(".codex/AGENTS.md", "# Mine\n\nBe brief.\n");
+    let before = home.all();
+
+    let place = home.place();
+    run(&place, &BOTH, INSTALL, false);
+    // The other things are still there.
+    assert_eq!(home.json(".claude.json")["mcpServers"]["other"]["command"], "other");
+    assert!(home.get(".claude.json").contains("\"a \\u2014 b\"") && home.get(".claude.json").contains("0.18457135000000002"));
+    assert_eq!(home.json(".claude/settings.json")["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert_eq!(home.toml(".codex/config.toml")["model"].as_str(), Some("gpt-5"));
+
+    run(&place, &BOTH, UNINSTALL, false);
+    assert_eq!(home.all(), before);
+}
+
+#[test]
+fn a_table_that_codex_adds_inside_its_part_is_kept() {
+    let home = Home::new("table");
+    home.put(".codex/config.toml", "model = \"gpt-5\"\n");
+    let place = home.place();
+    run(&place, &[Client::Codex], INSTALL, false);
+    // Codex adds a table after the last one, which is in CodeZen's part.
+    let text = home.get(".codex/config.toml").replace("# <<< codezen <<<", "[projects.\"/work\"]\ntrust_level = \"trusted\"\n# <<< codezen <<<");
+    home.put(".codex/config.toml", &text);
+    assert_eq!(acts(&run(&place, &[Client::Codex], INSTALL, false)[0])[0], "update the codezen MCP server");
+    let config = home.toml(".codex/config.toml");
+    assert_eq!(config["projects"]["/work"]["trust_level"].as_str(), Some("trusted"));
+    assert!(config["mcp_servers"].get("codezen").is_some());
+    run(&place, &[Client::Codex], UNINSTALL, false);
+    assert_eq!(home.get(".codex/config.toml"), "model = \"gpt-5\"\n\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n");
+}
+
+#[test]
+fn files_that_somebody_edited_or_that_codezen_did_not_write_are_left_alone() {
+    let home = Home::new("alone");
+    let place = home.place();
+    home.put(".claude.json", r#"{"mcpServers": {"codezen": {"command": "npx", "args": ["other"]}}}"#);
+    home.put(".claude/agents/codezen-auditor.md", "---\nname: codezen-auditor\n---\nMine\n");
+    let done = run(&place, &[Client::ClaudeCode], INSTALL, false);
+    assert!(matches!(find(&done[0], "the codezen MCP server"), Act::Skip(why) if why.contains("--force replaces it")));
+    assert!(matches!(find(&done[0], "the codezen-auditor agent"), Act::Skip(_)));
+    assert_eq!(home.json(".claude.json")["mcpServers"]["codezen"]["command"], "npx");
+    assert_eq!(home.get(".claude/agents/codezen-auditor.md"), "---\nname: codezen-auditor\n---\nMine\n");
+
+    // Somebody edits the skill: it stays, also when CodeZen is taken out.
+    let skill = ".claude/skills/codezen/SKILL.md";
+    home.put(skill, &format!("{}\nMy note\n", home.get(skill)));
+    assert!(matches!(find(&run(&place, &[Client::ClaudeCode], INSTALL, false)[0], "the codezen skill"), Act::Skip(_)));
+    let out = run(&place, &[Client::ClaudeCode], UNINSTALL, false);
+    assert!(matches!(find(&out[0], "the codezen skill"), Act::Skip(why) if why.contains("--force removes it")));
+    // A server and a file that codezen did not write are never taken out.
+    assert!(matches!(find(&out[0], "the codezen MCP server"), Act::Skip(_)));
+    assert!(home.get(skill).ends_with("My note\n"));
+    assert!(home.0.join(".claude/agents/codezen-auditor.md").exists());
+
+    // --force replaces them, and removes the edited skill.
+    let forced = run(&place, &[Client::ClaudeCode], force(INSTALL), false);
+    assert_eq!(find(&forced[0], "the codezen MCP server"), &Act::Update);
+    assert!(home.get(".claude/agents/codezen-auditor.md").contains("Made by codezen install"));
+    home.put(skill, &format!("{}\nMy note\n", home.get(skill)));
+    run(&place, &[Client::ClaudeCode], force(UNINSTALL), false);
+    assert!(!home.0.join(".claude/skills").exists());
+    assert!(home.json(".claude.json")["mcpServers"].get("codezen").is_none());
+}
+
+#[test]
+fn a_file_that_cannot_be_read_leaves_that_tool_alone() {
+    let home = Home::new("unread");
+    home.put(".claude.json", "{ not json");
+    // A table that Codex's hooks cannot be added to
+    home.put(".codex/config.toml", "hooks = { SessionStart = [] }\n");
+    let before = home.all();
+    let done = run(&home.place(), &BOTH, INSTALL, false);
+    assert!(done[0].error.as_ref().unwrap().contains("cannot read"), "{:?}", done[0].error);
+    assert!(done[1].error.as_ref().unwrap().contains("would not be TOML"), "{:?}", done[1].error);
+    assert_eq!(home.all(), before);
+    assert!(report(&home.place(), &done, false).contains("Nothing is changed, because"));
+}
+
+#[test]
+fn codex_gets_its_hooks_where_it_keeps_them() {
+    let home = Home::new("hooksjson");
+    let place = home.place();
+    home.put(".codex/hooks.json", "{\n  \"hooks\": {}\n}\n");
+    run(&place, &[Client::Codex], INSTALL, false);
+    assert_eq!(home.json(".codex/hooks.json")["hooks"]["PreToolUse"][0]["matcher"], "apply_patch");
+    assert!(home.toml(".codex/config.toml").get("hooks").is_none());
+    // Without hooks, the ones that are there go.
+    let done = run(&place, &[Client::Codex], How { hooks: false, ..INSTALL }, false);
+    assert_eq!(find(&done[0], "3 hooks"), &Act::Remove);
+    assert_eq!(home.json(".codex/hooks.json"), json!({}));
+}
+
+#[test]
+fn a_plan_writes_nothing() {
+    let home = Home::new("plan");
+    let place = home.place();
+    let done = run(&place, &BOTH, INSTALL, true);
+    assert_eq!(done.iter().map(|o| o.steps.len()).sum::<usize>(), 13);
+    assert!(home.all().is_empty());
+    let said = report(&place, &done, true);
+    assert!(said.starts_with("Nothing is written.") && said.contains("~/.codex/config.toml"), "{said}");
+}
+
+#[test]
+fn it_finds_the_tools_that_are_on_this_computer() {
+    let home = Home::new("found");
+    let mut place = home.place();
+    assert!(place.found().is_empty());
+    std::fs::create_dir_all(home.0.join(".codex")).unwrap();
+    assert_eq!(place.found(), [Client::Codex]);
+    home.put("bin/claude", "");
+    place.path = vec![home.0.join("bin")];
+    assert_eq!(place.found(), BOTH);
+}
+
+#[test]
+fn the_command_takes_tools_by_name() {
+    let home = Home::new("command");
+    let codezen = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_codezen"))
+            .args(args)
+            .env("HOME", &home.0)
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap()
+    };
+    let plan = codezen(&["install", "--clients", "codex", "--plan"]);
+    assert!(plan.status.success());
+    let said = String::from_utf8_lossy(&plan.stdout);
+    assert!(said.contains("Codex\n  add     the codezen MCP server") && !said.contains("Claude"), "{said}");
+    assert!(!Path::new(&home.0).join(".codex").exists());
+    let wrong = codezen(&["install", "--clients", "cursor"]);
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("no tool is named cursor"));
+    // With no tool on the computer, it says so.
+    let none = Command::new(env!("CARGO_BIN_EXE_codezen"))
+        .arg("install")
+        .env("HOME", &home.0)
+        .env("PATH", "")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&none.stderr).contains("found neither Claude Code nor Codex"));
+}

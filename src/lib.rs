@@ -3,9 +3,12 @@
 pub mod ask;
 pub mod breaks;
 pub mod facts;
+pub mod hook;
+pub mod install;
 pub mod link;
 pub mod lists;
 pub mod map;
+pub mod mcp;
 pub mod names;
 pub mod python;
 pub mod score;

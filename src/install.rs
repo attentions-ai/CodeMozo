@@ -1,0 +1,896 @@
+//! Sets CodeZen up in AI coding tools: the MCP server, the hooks, the skill and the three agents,
+//! each in the tool's own files and format. The skill and the agents are written once, in
+//! `install/`, as Claude Code reads them, and made into what Codex reads from there.
+//!
+//! It works out every change before it writes anything, and leaves a tool alone when one of its
+//! files cannot be read. In files that other things share, it changes only its own part. A file of
+//! its own carries the hash of what it wrote, so it updates or removes the file only while nobody
+//! has edited it.
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+/// A tool that CodeZen can be set up in
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    ClaudeCode,
+    Codex,
+}
+
+impl Client {
+    pub const ALL: [Client; 2] = [Client::ClaudeCode, Client::Codex];
+
+    /// The name that `--clients` takes
+    pub fn id(self) -> &'static str {
+        match self {
+            Client::ClaudeCode => "claude-code",
+            Client::Codex => "codex",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Client::ClaudeCode => "Claude Code",
+            Client::Codex => "Codex",
+        }
+    }
+
+    pub fn parse(name: &str) -> Result<Client> {
+        Client::ALL
+            .into_iter()
+            .find(|c| c.id() == name.trim())
+            .ok_or_else(|| anyhow!("no tool is named {name}. Use claude-code or codex"))
+    }
+}
+
+/// Where the tools keep their files, and the program that they start
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub home: PathBuf,
+    /// `CLAUDE_CONFIG_DIR`, when it is set
+    pub claude: Option<PathBuf>,
+    /// `CODEX_HOME`, when it is set
+    pub codex: Option<PathBuf>,
+    /// The folders of `PATH`
+    pub path: Vec<PathBuf>,
+    /// The codezen program
+    pub program: PathBuf,
+}
+
+impl Place {
+    /// This computer's, from the environment
+    pub fn here() -> Result<Place> {
+        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Ok(Place {
+            home: var("HOME").or_else(|| var("USERPROFILE")).context("HOME is not set")?,
+            claude: var("CLAUDE_CONFIG_DIR"),
+            codex: var("CODEX_HOME"),
+            path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
+            program: std::env::current_exe().context("cannot find the codezen program")?,
+        })
+    }
+
+    fn claude_dir(&self) -> PathBuf {
+        self.claude.clone().unwrap_or_else(|| self.home.join(".claude"))
+    }
+
+    /// Claude Code keeps its MCP servers in `.claude.json`, beside its folder or, when the folder
+    /// is set, in it
+    fn claude_json(&self) -> PathBuf {
+        match &self.claude {
+            Some(dir) => dir.join(".claude.json"),
+            None => self.home.join(".claude.json"),
+        }
+    }
+
+    fn codex_dir(&self) -> PathBuf {
+        self.codex.clone().unwrap_or_else(|| self.home.join(".codex"))
+    }
+
+    fn has_program(&self, name: &str) -> bool {
+        self.path.iter().any(|dir| dir.join(name).is_file())
+    }
+
+    /// The tools that are on this computer
+    pub fn found(&self) -> Vec<Client> {
+        Client::ALL
+            .into_iter()
+            .filter(|c| match c {
+                Client::ClaudeCode => {
+                    self.claude.is_some()
+                        || self.claude_dir().is_dir()
+                        || self.claude_json().is_file()
+                        || self.has_program("claude")
+                }
+                Client::Codex => self.codex.is_some() || self.codex_dir().is_dir() || self.has_program("codex"),
+            })
+            .collect()
+    }
+
+    /// A path as people write it, with `~` for the home folder
+    pub fn show(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
+    /// Whether the program is a build in a project folder, which the next build replaces
+    pub fn program_is_a_build(&self) -> bool {
+        let parts: Vec<_> = self.program.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        parts.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release"))
+    }
+}
+
+/// What to do
+#[derive(Clone, Copy, Debug)]
+pub struct How {
+    /// Take CodeZen out instead of putting it in
+    pub remove: bool,
+    /// Put the hooks in too. Without them, the hooks that are there are taken out.
+    pub hooks: bool,
+    /// Replace files and entries that codezen did not write or that somebody edited, and remove
+    /// files that somebody edited
+    pub force: bool,
+}
+
+/// What happens to one thing
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Add,
+    Update,
+    Remove,
+    /// It is already as it should be
+    Keep,
+    /// It is left alone, for this reason
+    Skip(String),
+}
+
+impl Act {
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Act::Add => "add",
+            Act::Update => "update",
+            Act::Remove => "remove",
+            Act::Keep => "keep",
+            Act::Skip(_) => "skip",
+        }
+    }
+}
+
+/// One thing in one file
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub act: Act,
+    /// What the thing is, such as "the codezen MCP server"
+    pub what: String,
+    pub path: PathBuf,
+    /// The new text of the file, or nothing to delete it. Left out when the file stays as it is.
+    write: Option<Option<String>>,
+    /// The folder that stays when the file goes. The empty folders between the two go with it.
+    stays: Option<PathBuf>,
+}
+
+impl Step {
+    fn apply(&self) -> Result<()> {
+        match &self.write {
+            None => Ok(()),
+            Some(Some(text)) => write(&self.path, text),
+            Some(None) => {
+                std::fs::remove_file(&self.path).with_context(|| format!("cannot remove {}", self.path.display()))?;
+                if let Some(stays) = &self.stays {
+                    let mut folder = self.path.parent();
+                    while let Some(f) = folder.filter(|f| f != stays && f.starts_with(stays)) {
+                        if std::fs::remove_dir(f).is_err() {
+                            break;
+                        }
+                        folder = f.parent();
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// What happens in one tool
+#[derive(Debug)]
+pub struct Outcome {
+    pub client: Client,
+    pub steps: Vec<Step>,
+    /// Why this tool was left alone, or stopped
+    pub error: Option<String>,
+}
+
+/// Works out what to change in each tool and, unless `plan`, changes it
+pub fn run(place: &Place, clients: &[Client], how: How, plan: bool) -> Vec<Outcome> {
+    clients
+        .iter()
+        .map(|&client| {
+            let steps = match client {
+                Client::ClaudeCode => claude(place, how),
+                Client::Codex => codex(place, how),
+            };
+            let steps = match steps {
+                Ok(steps) => steps,
+                Err(e) => return Outcome { client, steps: Vec::new(), error: Some(format!("{e:#}")) },
+            };
+            let error = if plan { None } else { steps.iter().try_for_each(Step::apply).err().map(|e| format!("{e:#}")) };
+            Outcome { client, steps, error }
+        })
+        .collect()
+}
+
+/// What `run` did or, with `plan`, would do, for people to read
+pub fn report(place: &Place, outcomes: &[Outcome], plan: bool) -> String {
+    let mut out = String::new();
+    if plan {
+        out.push_str("Nothing is written. This is what would change:\n\n");
+    }
+    for o in outcomes {
+        out.push_str(&format!("{}\n", o.client.title()));
+        if let Some(error) = &o.error {
+            let done = if o.steps.is_empty() || plan { "Nothing is changed" } else { "It stopped" };
+            out.push_str(&format!("  {done}, because {error}\n"));
+        }
+        if o.steps.is_empty() && o.error.is_none() {
+            out.push_str("  nothing to do\n");
+        }
+        for s in &o.steps {
+            out.push_str(&format!("  {:<7} {:<26} {}\n", s.act.verb(), s.what, place.show(&s.path)));
+            if let Act::Skip(why) = &s.act {
+                out.push_str(&format!("          because {why}\n"));
+            }
+        }
+    }
+    let changed: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.steps.iter().any(|s| matches!(s.act, Act::Add | Act::Update | Act::Remove)))
+        .map(|o| o.client.title())
+        .collect();
+    if !plan && !changed.is_empty() {
+        out.push_str(&format!("\nRestart {} to load the change.\n", changed.join(" and ")));
+    }
+    out
+}
+
+/// The skill and the agents, as Claude Code reads them
+const SKILL: &str = include_str!("install/skill.md");
+const AGENTS: [(&str, &str); 3] = [
+    ("scout", include_str!("install/scout.md")),
+    ("verifier", include_str!("install/verifier.md")),
+    ("auditor", include_str!("install/auditor.md")),
+];
+/// The lines of the skill that name the tools and the agents as Claude Code names them
+const CLAUDE_TOOLS_LINE: &str = "In Claude Code the tools are named `mcp__codezen__<tool>`.";
+const CLAUDE_AGENTS_LINE: &str = "The agents `codezen-scout`, `codezen-verifier` and `codezen-auditor`";
+
+/// The name of an agent. Codex's own agents are named with `_`, and Claude Code's with `-`.
+fn agent_name(client: Client, level: &str) -> String {
+    match client {
+        Client::ClaudeCode => format!("codezen-{level}"),
+        Client::Codex => format!("codezen_{level}"),
+    }
+}
+
+/// The skill, with the tools and agents named as the tool names them
+pub fn skill(client: Client) -> Result<String> {
+    match client {
+        Client::ClaudeCode => Ok(SKILL.to_string()),
+        Client::Codex => {
+            let [a, b, c] = AGENTS.map(|(level, _)| agent_name(client, level));
+            let text = swap(SKILL, CLAUDE_TOOLS_LINE, "In Codex the tools come from the `codezen` MCP server.")?;
+            swap(&text, CLAUDE_AGENTS_LINE, &format!("The agents `{a}`, `{b}` and `{c}`"))
+        }
+    }
+}
+
+/// One agent, in the tool's own format
+pub fn agent(client: Client, level: &str) -> Result<String> {
+    let (_, source) = AGENTS.iter().find(|(l, _)| *l == level).context("no such agent")?;
+    let name = agent_name(client, level);
+    match client {
+        Client::ClaudeCode => Ok(source.to_string()),
+        Client::Codex => {
+            // The tools of an agent of Codex are the ones of the session that starts it, and it reads
+            // files with commands.
+            let source = swap(
+                source,
+                "Use only the CodeZen tools you have, Read, Grep and Glob.",
+                "Use only the CodeZen tools and commands that only read, such as `rg`, `sed -n` and `cat`.",
+            )?;
+            let (head, body) =
+                source.strip_prefix("---\n").and_then(|s| s.split_once("\n---\n")).context("an agent has no front matter")?;
+            let description = head.lines().find_map(|l| l.strip_prefix("description: ")).context("an agent has no description")?;
+            if body.contains("'''") {
+                bail!("the {level} agent has ''' in it, which its TOML cannot hold");
+            }
+            Ok(format!(
+                "name = {}\ndescription = {}\ndeveloper_instructions = '''\n{body}'''\n",
+                toml_string(&name),
+                toml_string(description)
+            ))
+        }
+    }
+}
+
+/// The text with `from`, which must be in it once, made `to`
+fn swap(text: &str, from: &str, to: &str) -> Result<String> {
+    if text.matches(from).count() != 1 {
+        bail!("the text in install/ does not have {from:?} once");
+    }
+    Ok(text.replacen(from, to, 1))
+}
+
+fn toml_string(text: &str) -> String {
+    toml::Value::String(text.to_string()).to_string()
+}
+
+/// The words that start the line that says codezen made a file
+const MADE: &str = "Made by codezen install, hash ";
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The text with a line that says codezen made it, after its front matter
+fn stamp_markdown(text: &str) -> String {
+    let line = format!(
+        "<!-- {MADE}{:016x}. It updates and removes this file until somebody edits it. -->\n",
+        fnv(text.as_bytes())
+    );
+    match text.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n")) {
+        Some(at) => {
+            let end = "---\n".len() + at + "\n---\n".len();
+            format!("{}{line}{}", &text[..end], &text[end..])
+        }
+        None => format!("{line}{text}"),
+    }
+}
+
+fn stamp_toml(text: &str) -> String {
+    format!("# {MADE}{:016x}. It updates and removes this file until somebody edits it.\n{text}", fnv(text.as_bytes()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Owner {
+    /// codezen made it, and nobody edited it since
+    Ours,
+    Edited,
+    Foreign,
+}
+
+fn owner(text: &str) -> Owner {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(i) = line.find(MADE) {
+            let hash = line[i + MADE.len()..].get(..16).unwrap_or("");
+            let rest = format!("{}{}", &text[..at], &text[at + line.len()..]);
+            return if format!("{:016x}", fnv(rest.as_bytes())) == hash { Owner::Ours } else { Owner::Edited };
+        }
+        at += line.len();
+    }
+    Owner::Foreign
+}
+
+fn read(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// Writes a file whole or not at all, through a link, keeping its permissions
+fn write(path: &Path, text: &str) -> Result<()> {
+    let path = if path.is_symlink() { std::fs::canonicalize(path)? } else { path.to_path_buf() };
+    let folder = path.parent().context("a file has no folder")?;
+    std::fs::create_dir_all(folder).with_context(|| format!("cannot make {}", folder.display()))?;
+    let name = path.file_name().context("a file has no name")?.to_string_lossy();
+    let temp = folder.join(format!(".{name}.codezen-{}", std::process::id()));
+    std::fs::write(&temp, text).with_context(|| format!("cannot write {}", temp.display()))?;
+    let done = std::fs::metadata(&path)
+        .map_or(Ok(()), |meta| std::fs::set_permissions(&temp, meta.permissions()))
+        .and_then(|()| std::fs::rename(&temp, &path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done.with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// A file that is CodeZen's alone, such as the skill, somewhere in the folder `stays`. `want` is
+/// its text, or nothing to take it out.
+fn own_file(path: PathBuf, stays: &Path, what: String, want: Option<String>, force: bool) -> Result<Option<Step>> {
+    let replace = want.is_some();
+    let done = if replace { Act::Update } else { Act::Remove };
+    let (act, write) = match (read(&path)?, want) {
+        (None, None) => return Ok(None),
+        (None, Some(text)) => (Act::Add, Some(Some(text))),
+        (Some(now), Some(text)) if now == text => (Act::Keep, None),
+        (Some(now), want) => match owner(&now) {
+            Owner::Ours => (done, Some(want)),
+            Owner::Edited if force => (done, Some(want)),
+            Owner::Edited => {
+                let does = if replace { "replaces" } else { "removes" };
+                (Act::Skip(format!("somebody edited it. --force {does} it")), None)
+            }
+            Owner::Foreign if force && replace => (done, Some(want)),
+            Owner::Foreign => {
+                let force = if replace { ". --force replaces it" } else { "" };
+                (Act::Skip(format!("codezen install did not write it{force}")), None)
+            }
+        },
+    };
+    Ok(Some(Step { act, what, path, write, stays: Some(stays.to_path_buf()) }))
+}
+
+/// A JSON file that other things are in too, such as `~/.claude.json`. `edit` changes CodeZen's
+/// part and says what it did. The rest stays as it was, in the same order.
+fn json_file(
+    path: PathBuf,
+    edit: impl FnOnce(&mut Map<String, Value>) -> Result<Option<(Act, String)>>,
+) -> Result<Option<Step>> {
+    let now = read(&path)?;
+    let mut root = match &now {
+        None => Map::new(),
+        Some(text) => match serde_json::from_str(text) {
+            Ok(Value::Object(root)) => root,
+            Ok(_) => bail!("{} does not hold a JSON object", path.display()),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {} as JSON", path.display())),
+        },
+    };
+    let before = root.clone();
+    let Some((act, what)) = edit(&mut root).with_context(|| format!("in {}", path.display()))? else {
+        return Ok(None);
+    };
+    let write = (root != before)
+        .then(|| {
+            let mut text = serde_json::to_string_pretty(&root)?;
+            if now.as_ref().is_none_or(|t| t.ends_with('\n')) {
+                text.push('\n');
+            }
+            // Claude Code writes `.claude.json` with every character past ASCII as `\uXXXX`.
+            if now.as_ref().is_some_and(|t| t.is_ascii()) {
+                text = ascii(&text);
+            }
+            Ok::<_, serde_json::Error>(Some(text))
+        })
+        .transpose()?;
+    Ok(Some(Step { act, what, path, write, stays: None }))
+}
+
+/// JSON with every character past ASCII written as `\uXXXX`. Such characters can only be in
+/// strings, where the two mean the same.
+fn ascii(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a command starts the codezen program
+fn is_codezen(program: &str) -> bool {
+    Path::new(program).file_stem().is_some_and(|s| s == "codezen")
+}
+
+fn is_our_server(server: &Value) -> bool {
+    server.get("command").and_then(Value::as_str).is_some_and(is_codezen) && server.get("args") == Some(&json!(["mcp"]))
+}
+
+/// One hook that CodeZen puts in
+struct Hook {
+    event: &'static str,
+    matcher: Option<&'static str>,
+    timeout: u32,
+}
+
+const CLAUDE_HOOKS: [Hook; 3] = [
+    Hook { event: "SessionStart", matcher: None, timeout: 10 },
+    Hook { event: "SubagentStart", matcher: None, timeout: 10 },
+    Hook { event: "PreToolUse", matcher: Some("Edit|MultiEdit|Write"), timeout: 15 },
+];
+
+/// Codex edits files with `apply_patch`
+const CODEX_HOOKS: [Hook; 3] = [
+    Hook { event: "SessionStart", matcher: Some("startup|resume|clear|compact|fork"), timeout: 10 },
+    Hook { event: "SubagentStart", matcher: Some("*"), timeout: 10 },
+    Hook { event: "PreToolUse", matcher: Some("apply_patch"), timeout: 15 },
+];
+
+fn hooks_what(hooks: &[Hook]) -> String {
+    format!("{} hooks", hooks.len())
+}
+
+/// A word for the shell: as it is when that is safe, else in quotes
+fn shell_word(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@%:,=".contains(c)) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+fn hook_command(program: &Path) -> String {
+    format!("{} hook", shell_word(&program.to_string_lossy()))
+}
+
+/// Whether a hook runs `codezen hook`
+fn is_our_hook(handler: &Value) -> bool {
+    let Some(command) = handler.get("command").and_then(Value::as_str) else { return false };
+    let command = command.trim();
+    let split = match command.strip_prefix('\'') {
+        Some(quoted) => quoted.split_once('\''),
+        None => command.split_once(char::is_whitespace),
+    };
+    split.is_some_and(|(program, rest)| is_codezen(program) && rest.trim() == "hook")
+}
+
+/// Takes CodeZen's hooks out of the `hooks` of a JSON file and, with `add`, puts them in again at
+/// the end. Says how many there were.
+fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], command: &str, add: bool) -> Result<usize> {
+    let mut had = 0;
+    if let Some(all) = root.get_mut("hooks") {
+        let all = all.as_object_mut().context("its hooks are not a JSON object")?;
+        let mut emptied = Vec::new();
+        for (event, groups) in all.iter_mut() {
+            let Some(groups) = groups.as_array_mut() else { continue };
+            let before = had;
+            groups.retain_mut(|group| {
+                let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
+                let n = handlers.len();
+                handlers.retain(|h| !is_our_hook(h));
+                had += n - handlers.len();
+                n == handlers.len() || !handlers.is_empty()
+            });
+            if had > before && groups.is_empty() {
+                emptied.push(event.clone());
+            }
+        }
+        for event in emptied {
+            all.remove(&event);
+        }
+        if had > 0 && all.is_empty() {
+            root.remove("hooks");
+        }
+    }
+    if add {
+        let all = root.entry("hooks").or_insert_with(|| json!({}));
+        let all = all.as_object_mut().context("its hooks are not a JSON object")?;
+        for hook in hooks {
+            let mut group = Map::new();
+            if let Some(matcher) = hook.matcher {
+                group.insert("matcher".into(), json!(matcher));
+            }
+            group.insert("hooks".into(), json!([{ "type": "command", "command": command, "timeout": hook.timeout }]));
+            let groups = all.entry(hook.event).or_insert_with(|| json!([]));
+            groups.as_array_mut().with_context(|| format!("its hooks for {} are not a list", hook.event))?.push(group.into());
+        }
+    }
+    Ok(had)
+}
+
+/// The step for the hooks of a JSON file
+fn json_hooks_file(path: PathBuf, hooks: &'static [Hook], command: String, how: How) -> Result<Option<Step>> {
+    let add = !how.remove && how.hooks;
+    json_file(path, move |root| {
+        let before = root.clone();
+        let had = json_hooks(root, hooks, &command, add)?;
+        let act = match (had > 0, add) {
+            (false, false) => return Ok(None),
+            (true, false) => Act::Remove,
+            (_, true) if *root == before => Act::Keep,
+            (false, true) => Act::Add,
+            (true, true) => Act::Update,
+        };
+        Ok(Some((act, hooks_what(hooks))))
+    })
+}
+
+fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
+    let dir = place.claude_dir();
+    let settings = dir.join("settings.json");
+    let mut steps = Vec::new();
+    let program = place.program.to_string_lossy().into_owned();
+    let server = json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} });
+    steps.extend(json_file(place.claude_json(), |root| {
+        let now = root.get("mcpServers").and_then(|s| s.get("codezen")).cloned();
+        let ours = now.as_ref().is_some_and(is_our_server);
+        let act = match (&now, how.remove) {
+            (None, true) => return Ok(None),
+            (Some(_), true) if ours => Act::Remove,
+            (Some(_), true) => Act::Skip("codezen install did not write this server".into()),
+            (None, false) => Act::Add,
+            (Some(now), false) if *now == server => Act::Keep,
+            (Some(_), false) if ours || how.force => Act::Update,
+            (Some(_), false) => {
+                Act::Skip("a server named codezen is there, and codezen install did not write it. --force replaces it".into())
+            }
+        };
+        match act {
+            Act::Add | Act::Update => {
+                let servers = root.entry("mcpServers").or_insert_with(|| json!({}));
+                servers.as_object_mut().context("its mcpServers are not a JSON object")?.insert("codezen".into(), server);
+            }
+            Act::Remove => {
+                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.remove("codezen"));
+            }
+            Act::Keep | Act::Skip(_) => {}
+        }
+        Ok(Some((act, "the codezen MCP server".to_string())))
+    })?);
+    steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, hook_command(&place.program), how)?);
+    let skill = (!how.remove).then(|| skill(Client::ClaudeCode)).transpose()?;
+    let skill_path = dir.join("skills/codezen/SKILL.md");
+    steps.extend(own_file(skill_path, &dir, "the codezen skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
+    for (level, _) in AGENTS {
+        let name = agent_name(Client::ClaudeCode, level);
+        let text = (!how.remove).then(|| agent(Client::ClaudeCode, level)).transpose()?;
+        let path = dir.join(format!("agents/{name}.md"));
+        steps.extend(own_file(path, &dir, format!("the {name} agent"), text.map(|t| stamp_markdown(&t)), how.force)?);
+    }
+    Ok(steps)
+}
+
+/// The lines around CodeZen's part of a file that other things are in too
+const BEGIN: &str = "# >>> codezen >>>";
+const END: &str = "# <<< codezen <<<";
+const POINTER_BEGIN: &str = "<!-- codezen:start -->";
+const POINTER_END: &str = "<!-- codezen:end -->";
+
+/// What Codex reads in every session, so that it knows when to use the skill
+const POINTER: &str = "Before you change Python code that other code may use, and when you are asked what a change \
+                       breaks, use the `codezen` skill and the tools of the `codezen` MCP server.";
+
+/// Where CodeZen's part of a text file is: from the start of its first line to the end of its last
+struct Block {
+    start: usize,
+    end: usize,
+}
+
+fn find_block(text: &str, begin: &str, end: &str) -> Result<Option<Block>> {
+    let mut start = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end();
+        if bare == begin && start.is_none() {
+            start = Some(at);
+        } else if bare == end {
+            let Some(start) = start else {
+                bail!("it has the line {end:?} without {begin:?} before it. Take both out by hand");
+            };
+            return Ok(Some(Block { start, end: at + line.len() }));
+        }
+        at += line.len();
+    }
+    match start {
+        Some(_) => bail!("it has the line {begin:?} without {end:?} after it. Take both out by hand"),
+        None => Ok(None),
+    }
+}
+
+/// The text with CodeZen's part made `part`, or taken out. A new part goes at the end, after a
+/// blank line, and taking it out takes that blank line too.
+fn put_block(text: &str, found: Option<&Block>, part: Option<&str>) -> String {
+    match (found, part) {
+        (Some(b), Some(part)) => format!("{}{part}{}", &text[..b.start], &text[b.end..]),
+        (Some(b), None) => {
+            let start = if text[..b.start].ends_with("\n\n") { b.start - 1 } else { b.start };
+            format!("{}{}", &text[..start], &text[b.end..])
+        }
+        (None, Some(part)) => {
+            let mut out = text.to_string();
+            if !out.is_empty() {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+            out.push_str(part);
+            out
+        }
+        (None, None) => text.to_string(),
+    }
+}
+
+/// The tables in CodeZen's part of `config.toml` that are not CodeZen's. Codex can add a table
+/// after the last one in the file, which puts it inside the part; it is kept.
+fn others_tables(part: &str) -> String {
+    let ours = |header: &str| {
+        header == "[mcp_servers.codezen]"
+            || CODEX_HOOKS
+                .iter()
+                .any(|h| header == format!("[[hooks.{}]]", h.event) || header == format!("[[hooks.{}.hooks]]", h.event))
+    };
+    let mut kept = String::new();
+    let mut keep = false;
+    for line in part.split_inclusive('\n') {
+        let bare = line.trim();
+        if bare == BEGIN || bare == END {
+            continue;
+        }
+        if bare.starts_with('[') {
+            keep = !ours(bare);
+        }
+        if keep {
+            kept.push_str(line);
+        }
+    }
+    kept
+}
+
+/// CodeZen's part of `config.toml`
+fn codex_part(program: &str, server: bool, command: Option<&str>) -> String {
+    let mut part = format!("{BEGIN}\n# Made by codezen install. `codezen uninstall` takes this part out.\n");
+    if server {
+        // Codex passes on to a server only the variables that it names.
+        part.push_str(&format!(
+            "[mcp_servers.codezen]\ncommand = {}\nargs = [\"mcp\"]\nenv_vars = [\"CODEZEN_MAP\"]\n",
+            toml_string(program)
+        ));
+    }
+    if let Some(command) = command {
+        for hook in &CODEX_HOOKS {
+            part.push_str(&format!("\n[[hooks.{}]]\n", hook.event));
+            if let Some(matcher) = hook.matcher {
+                part.push_str(&format!("matcher = {}\n", toml_string(matcher)));
+            }
+            part.push_str(&format!(
+                "\n[[hooks.{}.hooks]]\ntype = \"command\"\ncommand = {}\ntimeout = {}\n",
+                hook.event,
+                toml_string(command),
+                hook.timeout
+            ));
+        }
+    }
+    part.push_str(END);
+    part.push('\n');
+    part
+}
+
+/// The steps for `config.toml`: the server, and the hooks unless they are in `hooks.json`
+fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Result<Vec<Step>> {
+    let now = read(&path)?.unwrap_or_default();
+    let found = find_block(&now, BEGIN, END).with_context(|| format!("in {}", path.display()))?;
+    let part = found.as_ref().map_or("", |b| &now[b.start..b.end]);
+    let kept = others_tables(part);
+    let (had_server, had_hooks) = (part.contains("[mcp_servers.codezen]"), part.contains("[[hooks."));
+    // The file without CodeZen's part, which must be TOML by itself
+    let rest = put_block(&now, found.as_ref(), Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
+    let rest_table: toml::Table =
+        toml::from_str(&rest).with_context(|| format!("cannot read {} as TOML", path.display()))?;
+    let theirs = rest_table.get("mcp_servers").and_then(|s| s.get("codezen")).is_some();
+
+    let program = place.program.to_string_lossy().into_owned();
+    let server = !how.remove && !theirs;
+    let hooks = !how.remove && how.hooks && hooks_here;
+    let command = hook_command(&place.program);
+    let new = if server || hooks {
+        let part = codex_part(&program, server, hooks.then_some(command.as_str()));
+        put_block(&now, found.as_ref(), Some(&format!("{part}{}{kept}", if kept.is_empty() { "" } else { "\n" })))
+    } else {
+        rest
+    };
+    let table: toml::Table = toml::from_str(&new).map_err(|e| {
+        anyhow!("{} would not be TOML with CodeZen's part in it, so it is left as it is: {e}", path.display())
+    })?;
+    let command_is = table.get("mcp_servers").and_then(|s| s.get("codezen")).and_then(|s| s.get("command"));
+    if server && command_is.and_then(toml::Value::as_str) != Some(program.as_str()) {
+        bail!("{} has a codezen server that CodeZen's part cannot replace", path.display());
+    }
+
+    let changed = new != now;
+    let act = |had: bool, want: bool| match (had, want) {
+        (false, false) => None,
+        (true, false) => Some(Act::Remove),
+        (_, true) if !changed => Some(Act::Keep),
+        (false, true) => Some(Act::Add),
+        (true, true) => Some(Act::Update),
+    };
+    let mut steps = Vec::new();
+    let server_act = if theirs && !how.remove {
+        Some(Act::Skip("it has a codezen server that codezen install did not write".into()))
+    } else {
+        act(had_server, server)
+    };
+    if let Some(act) = server_act {
+        steps.push(Step { act, what: "the codezen MCP server".into(), path: path.clone(), write: None, stays: None });
+    }
+    if let Some(act) = act(had_hooks, hooks) {
+        steps.push(Step { act, what: hooks_what(&CODEX_HOOKS), path: path.clone(), write: None, stays: None });
+    }
+    if changed && let Some(step) = steps.iter_mut().find(|s| !matches!(s.act, Act::Skip(_))) {
+        step.write = Some(Some(new));
+    }
+    Ok(steps)
+}
+
+/// CodeZen's lines in a text file such as `AGENTS.md`. The file goes when nothing else is in it.
+fn text_block(path: PathBuf, what: &str, lines: Option<&str>) -> Result<Option<Step>> {
+    let now = read(&path)?;
+    let text = now.clone().unwrap_or_default();
+    let found = find_block(&text, POINTER_BEGIN, POINTER_END).with_context(|| format!("in {}", path.display()))?;
+    let part = lines.map(|l| format!("{POINTER_BEGIN}\n{l}\n{POINTER_END}\n"));
+    let new = put_block(&text, found.as_ref(), part.as_deref());
+    let act = match (found.is_some(), part.is_some()) {
+        (false, false) => return Ok(None),
+        (_, true) if new == text => Act::Keep,
+        (false, true) => Act::Add,
+        (true, true) => Act::Update,
+        (true, false) => Act::Remove,
+    };
+    let write = (new != text).then(|| Some(new).filter(|n| !n.trim().is_empty()));
+    Ok(Some(Step { act, what: what.into(), path, write, stays: None }))
+}
+
+fn codex(place: &Place, how: How) -> Result<Vec<Step>> {
+    let dir = place.codex_dir();
+    // When the hooks of Codex are in `hooks.json`, CodeZen's go there too.
+    let hooks_json = dir.join("hooks.json");
+    let in_json = hooks_json.is_file();
+    let mut steps = codex_config(dir.join("config.toml"), place, how, !in_json)?;
+    if in_json {
+        steps.extend(json_hooks_file(hooks_json, &CODEX_HOOKS, hook_command(&place.program), how)?);
+    }
+    let pointer = (!how.remove).then_some(POINTER);
+    steps.extend(text_block(dir.join("AGENTS.md"), "a line about the skill", pointer)?);
+    let skill = (!how.remove).then(|| skill(Client::Codex)).transpose()?;
+    let skill_path = place.home.join(".agents/skills/codezen/SKILL.md");
+    steps.extend(own_file(skill_path, &place.home, "the codezen skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
+    for (level, _) in AGENTS {
+        let name = agent_name(Client::Codex, level);
+        let text = (!how.remove).then(|| agent(Client::Codex, level)).transpose()?;
+        let path = dir.join(format!("agents/codezen-{level}.toml"));
+        steps.extend(own_file(path, &dir, format!("the {name} agent"), text.map(|t| stamp_toml(&t)), how.force)?);
+    }
+    Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stamped_file_is_ours_until_it_is_edited() {
+        for stamped in [stamp_markdown("---\nname: x\n---\nbody\n"), stamp_toml("name = \"x\"\n")] {
+            assert_eq!(owner(&stamped), Owner::Ours, "{stamped}");
+            assert_eq!(owner(&stamped.replace('x', "y")), Owner::Edited, "{stamped}");
+        }
+        assert!(stamp_markdown("---\nname: x\n---\nbody\n").starts_with("---\nname: x\n---\n<!-- Made by codezen"));
+        assert_eq!(owner("---\nname: x\n---\nbody\n"), Owner::Foreign);
+    }
+
+    #[test]
+    fn a_word_for_the_shell_is_quoted_when_it_must_be() {
+        assert_eq!(shell_word("/home/a/.cargo/bin/codezen"), "/home/a/.cargo/bin/codezen");
+        assert_eq!(shell_word("/Users/a b/codezen"), "'/Users/a b/codezen'");
+        assert_eq!(shell_word("/x/it's"), r"'/x/it'\''s'");
+        for command in ["/bin/codezen hook", "'/a b/codezen' hook", "codezen hook"] {
+            assert!(is_our_hook(&json!({ "command": command })), "{command}");
+        }
+        for command in ["/bin/codezen mcp", "sh /opt/tools/codezen.sh hook", "/bin/other hook"] {
+            assert!(!is_our_hook(&json!({ "command": command })), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_block_comes_and_goes_without_a_trace() {
+        for text in ["", "a = 1\n", "a = 1", "a = 1\n\n", "# x\n[t]\nb = 2\n"] {
+            let part = format!("{BEGIN}\nx = 1\n{END}\n");
+            let with = put_block(text, None, Some(&part));
+            let found = find_block(&with, BEGIN, END).unwrap().unwrap();
+            assert_eq!(&with[found.start..found.end], part);
+            let without = put_block(&with, Some(&found), None);
+            assert_eq!(without, if text == "a = 1" { "a = 1\n" } else { text }, "{text:?}");
+        }
+        assert!(find_block(&format!("{BEGIN}\n"), BEGIN, END).is_err());
+        assert!(find_block(&format!("{END}\n"), BEGIN, END).is_err());
+    }
+}

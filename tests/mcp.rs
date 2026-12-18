@@ -1,0 +1,247 @@
+//! An AI assistant asks over MCP, and must get the same answers as from the commands.
+
+use codezen::ask::Answers;
+use codezen::breaks::{Graph, Show};
+use codezen::mcp::Server;
+use codezen::{link, store, world};
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A folder of its own for each test, with the map of the invented harbor in it
+struct Harbor {
+    folder: PathBuf,
+    server: Server,
+}
+
+impl Drop for Harbor {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn world() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor")
+}
+
+fn harbor(test: &str) -> Harbor {
+    let folder = std::env::temp_dir().join(format!("codezen-mcp-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let map = link::link(&world::load(&[world()], "").unwrap(), &Answers::default()).unwrap();
+    store::save(&map, &folder.join(store::FILE)).unwrap();
+    // The map is found from the working folder, as when an assistant starts the server there.
+    let server = Server::new(folder.clone(), None);
+    Harbor { folder, server }
+}
+
+impl Harbor {
+    fn send(&self, message: Value) -> Option<Value> {
+        self.server.reply(&message.to_string())
+    }
+
+    /// The text of a tool, and whether it failed
+    fn call(&self, tool: &str, arguments: Value) -> (String, bool) {
+        let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+        let reply = self.send(call).unwrap();
+        let result = &reply["result"];
+        assert_eq!(reply["id"], 7);
+        (result["content"][0]["text"].as_str().unwrap().to_string(), result["isError"].as_bool().unwrap())
+    }
+
+    fn ok(&self, tool: &str, arguments: Value) -> String {
+        let (text, failed) = self.call(tool, arguments);
+        assert!(!failed, "{text}");
+        text
+    }
+}
+
+#[test]
+fn it_says_hello_and_lists_its_tools() {
+    let harbor = harbor("hello");
+    let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    let reply = harbor.send(start).unwrap();
+    assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(reply["result"]["serverInfo"]["name"], "codezen");
+    assert!(reply["result"]["capabilities"]["tools"].is_object());
+    // A version it does not know gets the newest one it speaks.
+    let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } });
+    assert_eq!(harbor.send(start).unwrap()["result"]["protocolVersion"], "2025-06-18");
+
+    let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["status", "index", "find", "breaks", "links", "questions", "answer", "view"]);
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
+        assert!(tool["description"].as_str().unwrap().len() > 40, "{}", tool["name"]);
+    }
+}
+
+#[test]
+fn messages_that_need_no_answer_get_none() {
+    let harbor = harbor("quiet");
+    assert!(harbor.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+    assert!(harbor.send(json!({ "jsonrpc": "2.0", "id": 3, "result": {} })).is_none());
+    let reply = harbor.server.reply("{ not json").unwrap();
+    assert_eq!(reply["error"]["code"], -32700);
+    let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" })).unwrap();
+    assert_eq!(reply["error"]["code"], -32601);
+    let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" })).unwrap();
+    assert_eq!(reply["result"], json!({}));
+}
+
+#[test]
+fn breaks_answers_like_the_command() {
+    let harbor = harbor("breaks");
+    let db = store::open(&harbor.folder.join(store::FILE)).unwrap();
+    let graph = Graph::load(&db).unwrap();
+    let [target] = graph.find("book_berth")[..] else { panic!() };
+    let answer = graph.breaks(&db, target).unwrap();
+
+    assert_eq!(harbor.ok("breaks", json!({ "name": "book_berth" })), answer.text(Show::default()));
+    let proof = Show { proof: true, all: false };
+    assert_eq!(harbor.ok("breaks", json!({ "name": "book_berth", "proof": true })), answer.text(proof));
+    let json: Value = serde_json::from_str(&harbor.ok("breaks", json!({ "name": "book_berth", "json": true }))).unwrap();
+    assert_eq!(json, serde_json::to_value(&answer).unwrap());
+}
+
+#[test]
+fn a_name_that_means_several_things_lists_how_to_ask_for_each() {
+    let harbor = harbor("several");
+    let text = harbor.ok("breaks", json!({ "name": "get" }));
+    let choices: Vec<&str> = text.lines().skip(1).map(str::trim).collect();
+    assert!(choices.len() > 1, "{text}");
+    for choice in &choices {
+        // Each way to ask means one thing only.
+        let answer = harbor.ok("breaks", json!({ "name": choice }));
+        assert!(answer.contains("DIRECT"), "{choice}: {answer}");
+    }
+    let found = harbor.ok("find", json!({ "name": "get" }));
+    assert_eq!(found.lines().count(), choices.len());
+    for choice in &choices {
+        assert!(found.contains(&format!("`{choice}`")), "{choice}");
+    }
+}
+
+#[test]
+fn a_name_that_means_nothing_fails_with_similar_names() {
+    let harbor = harbor("nothing");
+    let (text, failed) = harbor.call("breaks", json!({ "name": "book_bert" }));
+    assert!(failed);
+    assert!(text.contains("nothing is named book_bert") && text.contains("book_berth"), "{text}");
+    let (text, failed) = harbor.call("breaks", json!({}));
+    assert!(failed && text.contains("`name`"), "{text}");
+    let (text, failed) = harbor.call("breaks", json!({ "name": "book_berth", "proof": "yes" }));
+    assert!(failed && text.contains("`proof`"), "{text}");
+
+    let unknown = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "delete" } });
+    assert_eq!(harbor.send(unknown).unwrap()["error"]["code"], -32602);
+}
+
+#[test]
+fn links_come_a_page_at_a_time() {
+    let harbor = harbor("links");
+    let page = |args: Value| -> Value { serde_json::from_str(&harbor.ok("links", args)).unwrap() };
+    let all = page(json!({ "limit": 1000 }));
+    assert_eq!(all["total"], 328);
+    assert!(all["next_offset"].is_null());
+
+    let web = page(json!({ "kind": ["web"], "limit": 5 }));
+    let total = web["total"].as_u64().unwrap();
+    assert!(total > 5);
+    assert_eq!(web["next_offset"], 5);
+    assert!(web["links"].as_array().unwrap().iter().all(|l| l["kind"] == "web"));
+    let rest = page(json!({ "kind": "web", "limit": 1000, "offset": 5 }));
+    assert_eq!(rest["links"].as_array().unwrap().len() as u64, total - 5);
+
+    let cargo = page(json!({ "path": "cargo/", "limit": 1000 }));
+    let links = cargo["links"].as_array().unwrap();
+    assert!(!links.is_empty());
+    assert!(links.iter().all(|l| l["from"].as_str().unwrap().contains("cargo/") || l["to"].as_str().unwrap().contains("cargo/")));
+
+    let (text, failed) = harbor.call("links", json!({ "kind": ["calls"] }));
+    assert!(failed && text.contains("call, ref"), "{text}");
+}
+
+#[test]
+fn status_says_what_the_map_holds() {
+    let harbor = harbor("status");
+    let text = harbor.ok("status", json!({}));
+    assert!(text.contains("7 repositories: berths, cargo"), "{text}");
+    assert!(text.contains("328 links (52 between repositories)"), "{text}");
+    assert!(text.contains("5 addresses are not in the code"), "{text}");
+
+    let empty = harbor.folder.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let server = Server::new(empty, Some(PathBuf::from("missing.db")));
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "breaks", "arguments": { "name": "x" } } });
+    let reply = server.reply(&call.to_string()).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("codezen index"));
+}
+
+#[test]
+fn an_answer_is_kept_and_the_question_goes_away() {
+    let harbor = harbor("answer");
+    let open = |harbor: &Harbor| -> Vec<String> {
+        let text = harbor.ok("questions", json!({}));
+        let all: Value = serde_json::from_str(&text).unwrap();
+        all["questions"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(open(&harbor).contains(&"papers_url".to_string()));
+
+    let answer = json!({ "repository": "cargo", "name": "papers_url", "answer": "document-store/document-desk" });
+    harbor.ok("answer", answer);
+    let saved = Answers::load(&harbor.folder.join("codezen.answers.toml")).unwrap();
+    assert!(saved.get("cargo", "papers_url").is_some());
+    assert!(!open(&harbor).contains(&"papers_url".to_string()));
+
+    // Only an address that the map asks about can get an answer.
+    let (text, failed) = harbor.call("answer", json!({ "repository": "cargo", "name": "made_up_url", "answer": "outside" }));
+    assert!(failed && text.contains("made_up_url"), "{text}");
+}
+
+#[test]
+fn index_and_view_write_their_files_in_the_working_folder() {
+    let harbor = harbor("index");
+    std::fs::remove_file(harbor.folder.join(store::FILE)).unwrap();
+    let text = harbor.ok("index", json!({ "folders": [world()], "only": "ca" }));
+    assert!(text.starts_with("1 repositories"), "{text}");
+    assert!(harbor.folder.join(store::FILE).is_file());
+
+    harbor.ok("view", json!({}));
+    assert!(harbor.folder.join("codezen.html").is_file());
+
+    let (text, failed) = harbor.call("index", json!({ "folders": [] }));
+    assert!(failed && text.contains("folders"), "{text}");
+}
+
+#[test]
+fn the_command_answers_one_line_for_each_request() {
+    let harbor = harbor("command");
+    let mut server = Command::new(env!("CARGO_BIN_EXE_codezen"))
+        .args(["mcp", "--map"])
+        .arg(harbor.folder.join(store::FILE))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let messages = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "breaks", "arguments": { "name": "book_berth" } } }),
+    ];
+    let mut input = server.stdin.take().unwrap();
+    for m in &messages {
+        writeln!(input, "{m}").unwrap();
+    }
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1]["id"], 2);
+    assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("harbor-kit"));
+}
