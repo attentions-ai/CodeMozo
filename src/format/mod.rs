@@ -1,0 +1,141 @@
+//! Every file format CodeZen reads besides code: files that say how the code runs, as the settings
+//! that a `.env` file or Docker Compose gives it. Each format lives in its own folder and describes
+//! itself in a [`Spec`]: which files are its own and how to read one into a [`Config`].
+//!
+//! A format only says what its files hold. The shared core links it to the code: `settings.rs`
+//! links the code that reads a setting to each place that sets it.
+//!
+//! To add a format, make its folder with a `mod.rs` that holds its `SPEC`, then add it to the `mod`
+//! lines and to `formats!` below. `docs/adding-a-format.md` walks through it.
+
+use crate::facts::Line;
+use crate::world::RepoId;
+
+pub mod yaml;
+
+pub mod compose;
+pub mod env;
+
+/// What a format is and does
+pub struct Spec {
+    /// The name people know it by, as `Docker Compose`
+    pub name: &'static str,
+    /// Whether a file is of this format, by its name alone, as `docker-compose.yml`
+    pub claims: fn(name: &str) -> bool,
+    /// What one file holds. A file that turns out to be something else holds nothing.
+    pub read: fn(source: &str) -> Config,
+}
+
+macro_rules! formats {
+    ($($format:ident => $spec:path),* $(,)?) => {
+        /// A file format that CodeZen reads
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Format {
+            $($format),*
+        }
+
+        impl Format {
+            /// Every format, in the order in which they claim a file
+            pub const ALL: &[Format] = &[$(Format::$format),*];
+
+            /// What the format is and does
+            pub fn spec(self) -> &'static Spec {
+                match self {
+                    $(Format::$format => &$spec),*
+                }
+            }
+        }
+    };
+}
+
+// The first format that claims a file reads it.
+formats! {
+    Compose => compose::SPEC,
+    Env => env::SPEC,
+}
+
+impl Format {
+    /// The format of a file, by its path in the repository
+    pub fn of(path: &str) -> Option<Format> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        Format::ALL.iter().copied().find(|f| (f.spec().claims)(name))
+    }
+}
+
+/// What one file says about how code runs
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Config {
+    pub settings: Vec<Setting>,
+    pub services: Vec<Service>,
+}
+
+/// A setting that the file gives a value, as `LOG_LEVEL=debug`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    /// The name the code reads it by, as `LOG_LEVEL`
+    pub name: String,
+    pub line: Line,
+    /// The value, when the file writes one. It may be a password, so it is never kept in the map:
+    /// only an address is used, to know where a web call goes.
+    pub value: Option<String>,
+    /// The service it is given to. None when it is for any code that reads the file.
+    pub service: Option<String>,
+}
+
+/// A program that the file runs, as a service of Docker Compose
+#[derive(Debug, Clone, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub line: Line,
+    /// The folder its code is built from, as the file writes it, relative to the file
+    pub build: Option<Place>,
+    /// Files of settings that it reads, as the file writes them, relative to the file
+    pub env_files: Vec<Place>,
+}
+
+/// A folder or file that a config file names, and the line that names it
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub path: String,
+    pub line: Line,
+    /// Where it is among the repositories that are read: the repository and the path inside it.
+    /// The world fills this in, because only it knows where each repository is.
+    pub found: Option<(RepoId, String)>,
+}
+
+impl Place {
+    pub fn new(path: &str, line: Line) -> Place {
+        Place { path: path.to_string(), line, found: None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_format_has_its_own_name() {
+        let mut names: Vec<&str> = Format::ALL.iter().map(|f| f.spec().name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), Format::ALL.len());
+    }
+
+    #[test]
+    fn code_is_no_format() {
+        for path in ["app/main.py", "src/ship.ts", "Cargo.toml", "app/services.yaml", "envoy.py", "environment.ts"] {
+            assert_eq!(Format::of(path), None, "{path}");
+        }
+        for path in ["src/ship.py", "lib/rope.rb", "app/main.go"] {
+            assert!(crate::lang::Lang::of(path).is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn no_language_claims_a_format() {
+        for path in [".env", "deploy/.env.local", "lantern.env", "docker-compose.yml", "compose.yaml"] {
+            assert!(Format::of(path).is_some(), "{path}");
+            assert_eq!(crate::lang::Lang::of(path), None, "{path}");
+        }
+    }
+}

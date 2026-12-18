@@ -1,0 +1,24 @@
+services:
+  lantern-app:
+    build: ../lantern-app
+    env_file:
+      - lantern.env
+    environment:
+      SIGNAL_URL: http://signal-api:8000
+      LOG_LEVEL: warning
+  signal-api:
+    build:
+      context: ../signal-api
+    environment:
+      - PORT=8000
+  lantern-trim:
+    build:
+      context: ../lantern-app
+      dockerfile: tools/Dockerfile
+    environment:
+      TOOL_ONLY: "2"
+  lamp-cache:
+    image: redis
+    environment:
+      LOG_LEVEL: debug
+      PORT: "6379"

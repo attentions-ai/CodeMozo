@@ -1,0 +1,135 @@
+# Adding a format
+
+This is how to add a file format to CodeZen: a file that is not code but says how code runs, as a `.env` file,
+Docker Compose, Kubernetes or `appsettings.json`. With Claude Code, type `/add-format Dockerfile` and it walks
+you through these steps. Read `CLAUDE.md` first: its rules hold for every step.
+
+## What a format gives
+
+CodeZen answers "if I change this, what breaks?". A format helps when its files and the code depend on each
+other. Today that is **settings**: code reads `LOG_LEVEL`, and a file gives it a value. Rename the setting in
+the code, and the file no longer sets it. Rename it in the file, and the code no longer gets it.
+
+A format only says what its files hold. Its reader turns one file into a `Config` (`src/format/mod.rs`):
+
+- **settings**: each name, its line, its value, and the service it is given to, if any;
+- **services**: each program the file runs, the folder its code is built from, and the files of settings it
+  reads.
+
+The shared core then links the code to them (`src/settings.rs`). A setting is found by its name, but never by
+its name alone, because two programs can each read a `PORT`. The place must set it for the code that reads it:
+
+- a setting of no service, as a line of a `.env` file, counts for the code in the file's folder and the
+  folders below it;
+- a setting of a service, as one of Compose, counts for the code that the service is built from, in any
+  repository, and so do the settings of the files that the service reads.
+
+These rules depend on what a file says, not on its format. A new format whose settings follow one of them
+needs nothing new in the core.
+
+The map keeps the name and line of each setting, never its value, because a value may be a password.
+
+## Which formats are ready to add
+
+A format is ready when everything it says fits in a `Config` and one of the rules above. Others need a new
+rule in the core first: ask a maintainer, and do not start them.
+
+| Format | Ready? | What it needs |
+|---|---|---|
+| Dockerfile (`ENV`) | Yes | Settings of no service: they count for the code in the Dockerfile's folder |
+| Other files of `NAME=value` lines, as `.flaskenv` | Yes | The same |
+| Workflows of CI, as GitHub Actions (`env:`) | No | A rule that a workflow's settings count for the code it runs |
+| Kubernetes, Helm | No | A rule for which code a Deployment runs. Its image is only a name. |
+| `appsettings.json` (.NET) | No | C# reads `Configuration["Ships:Port"]`, which no language reads yet |
+| `application.yml`, `.properties` (Spring) | No | Java reads `@Value("${ships.port}")`, and Spring finds `SHIPS_PORT` too |
+| OpenAPI, Protobuf, GraphQL | No | `Config` cannot say what a route or a message is yet |
+| Terraform | No | The same |
+
+## The steps
+
+### 1. A branch
+
+```bash
+git switch main
+git pull
+git switch -c format/dockerfile
+```
+
+### 2. How to read it
+
+Never write a parser. Use one of these:
+
+- YAML or JSON: `super::yaml::read`, which gives a tree that keeps the line of every value. See `compose`.
+- Lines of `NAME=value`: the shell's grammar, as `env` does.
+- Anything else: a tree-sitter grammar from crates.io, with an MIT or Apache licence, that works with the
+  version of `tree-sitter` in `Cargo.toml`. If none fits, stop and ask a maintainer.
+
+### 3. The folder and its Spec
+
+Make `src/format/<format>/mod.rs`. Its first lines are the Spec:
+
+```rust
+pub static SPEC: Spec = Spec { name: "Dockerfile", claims, read };
+
+/// `Dockerfile` and `api.Dockerfile`
+fn claims(name: &str) -> bool {
+    name == "Dockerfile" || name.ends_with(".Dockerfile")
+}
+```
+
+`claims` gets the file's name alone. It must claim no file that a language or another format reads:
+the tests in `src/format/mod.rs` check that.
+
+`read` gets the text of the file and gives a `Config`. Give each setting the line where its name is. A file
+that turns out to be something else gives an empty `Config`.
+
+### 4. Two lines in the list
+
+In `src/format/mod.rs`, add `pub mod dockerfile;` to the `mod` lines and `Dockerfile => dockerfile::SPEC,` to
+`formats!`. The first format that claims a file reads it.
+
+### 5. Tests for the reader
+
+At the end of your `mod.rs`, write tests that read a few lines and check every setting, service and line, as
+`compose` and `env` do. Test the names your `claims` takes and some it must not take.
+
+### 6. The test repositories
+
+In `tests/worlds/harbor/`, add your format's file to a repository that reads its settings, or make a small
+invented one in the harbor style. `lantern-app`, `signal-api` and `harbor-deploy` show how.
+
+End each line of code that reads a setting with its right answer: `# => setting .env::LOG_LEVEL` for a setting
+of a file in the same repository, and `# => setting harbor-deploy:docker-compose.yml::lantern-app.LOG_LEVEL`
+for a setting of a Compose service in another one. The config file itself has no marks.
+
+Put in the traps too: a setting with the same name in a file that does not count for the code. That line must
+have no mark, so a link there is wrong.
+
+Run `cargo test` and see it fail. Then make it pass. Every test must pass, not only yours.
+
+### 7. When it needs more
+
+If your format says something that `Config` cannot hold, or its settings count for code by a rule that
+`src/settings.rs` does not have, stop. Write down what it needs, with an example from your test repositories,
+in the pull request. A maintainer adds it to the core in its own pull request. Do not change
+`src/settings.rs`, `src/format/mod.rs` or another core file in a format's pull request.
+
+The same holds for how code reads a setting. Each language lists its ways in its Spec: `settings` for
+functions such as Python's `os.getenv`, and `setting_maps` for objects such as `os.environ`. A language's
+own pull request adds them.
+
+### 8. Check it on public code
+
+There is no compiler that judges settings, so the check is by hand:
+
+1. Pick 5 to 10 public repositories that use your format and read their settings. Ask before you download
+   anything. Never build or run what you download.
+2. Build CodeZen's map and list its setting links: `codezen links --kind setting`.
+3. Check 50 of them by hand: is each one a real read of a setting that this file gives to this code? Then
+   look for reads that have no link and should.
+
+Put the numbers in the pull request: how many links, how many were right, and what was missed.
+
+### 9. The pull request
+
+Run `cargo test` once more, push your branch, and open a pull request with the template filled in.

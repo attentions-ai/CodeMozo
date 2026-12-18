@@ -20,10 +20,12 @@ pub enum LinkKind {
     Table,
     /// SQL that reads, writes or changes a column of a table
     Column,
+    /// Code that reads a setting, to each place that sets it
+    Setting,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 10] = [
+    pub const ALL: [LinkKind; 11] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -34,6 +36,7 @@ impl LinkKind {
         LinkKind::Web,
         LinkKind::Table,
         LinkKind::Column,
+        LinkKind::Setting,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -48,6 +51,7 @@ impl LinkKind {
             LinkKind::Web => "web",
             LinkKind::Table => "table",
             LinkKind::Column => "column",
+            LinkKind::Setting => "setting",
         }
     }
 

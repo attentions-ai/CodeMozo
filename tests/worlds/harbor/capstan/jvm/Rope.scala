@@ -7,7 +7,7 @@ object Rope {
 object Drills {
   test("a knot") {
     def probe(): Int = 2
-    probe()  // => call ::Drills.probe
+    probe()  // => call ::Drills.initializer.probe
   }
-  probe()  // ??
+  probe()
 }

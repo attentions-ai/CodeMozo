@@ -43,7 +43,8 @@ A few rules:
   `ShipCard` and sets its field `Ship`.
 - In Java, a class that has a parent and no constructor has the one Java gives it, which calls the
   constructor of the parent. A record's header is its constructor. A method that takes other
-  parameters than the parent's overloads it and does not override it.
+  parameters than the parent's overloads it and does not override it. `super.label` reads the
+  parent's field.
 - In PHP, the traits a class uses are its parents, and their methods come before those of the class
   it extends. After `$x instanceof Ship &&`, and inside `if ($x instanceof Ship)`, `$x` is a Ship.
   An anonymous class is named `Parent$line`, after the class it extends and its line.
@@ -59,7 +60,20 @@ A few rules:
   and `setSize`, as Java sees them, and Java's `sail.getName()` uses the field `name`. Extensions of one
   name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
-  `x` is a Ship.
+  `x` is a Ship. An extension property, as `val Mast.stay`, gives its value; where an extension function
+  has the same name, a call calls the function. `super.length` reads the parent's property. A private
+  extension inside an object is out of reach of the code outside it.
+- In Scala, an `object` is a class whose members belong to the class itself, and the members of a
+  companion object belong to its class: `Tug.of` is a method of the class `Tug`. Each parameter of a
+  class is a field that its methods read. The code in the body of a class runs in its constructor,
+  `constructor`, and `def this(...)` is another constructor. A `def` without parameters, as
+  `def size: Int`, is read as a property: `tug.size` uses it. In a `case` of a `match`, `t: Tug` says
+  that `t` is a Tug, and `Crate(w)` names the class `Crate`. An `extension (t: Tug)` adds its methods to
+  `Tug`, and so does an `implicit class Towing(val tug: Tug)`, whose methods still read the field `tug`.
+  An anonymous class, as `new Vessel { }`, is named after its parent and its line: `Vessel$14`. The code
+  in the body of an `object` that has no parameters runs in `initializer`. A `package object tug` adds
+  its members to the package `harbor.tug`, its `val` and `type` names too: with `type Towline[+T] = Line`,
+  a `Towline[Int]` is a `Line`. An operator is a method, as `a ++ b` calls `Line.++`.
 - In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
   holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
   pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its
@@ -102,10 +116,10 @@ A few rules:
   (`ref`). A mixin's `on` type is a parent. A member of an extension, as `route.time`, is the
   extension's, and its code names the members of the object without `this`. After `x is NightFerry`,
   and in `case NightFerry night:`, the value is a NightFerry.
-- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
+- The shallow tier (Swift, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
-  in a class or module names its members without `self` in Swift, Scala, Elixir, OCaml, Zig,
+  in a class or module names its members without `self` in Swift, Elixir, OCaml, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
@@ -119,7 +133,14 @@ Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constan
 or a foreign key that says how two database tables belong together), `table` (SQL that uses a table, or
 the model class that is the table), `column` (SQL that uses a column: the column of `CREATE TABLE` or of
 a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
-of a field of a class, or of a property in C#).
+of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
+it for that code).
+
+A setting of a `.env` file is `.env::LOG_LEVEL`, and one of a Docker Compose service is
+`docker-compose.yml::lantern-app.LOG_LEVEL`. A setting counts for code by the rules of `src/settings.rs`: a
+`.env` file for the code in its folder and below it, and a Compose service for the code it is built from, the
+folder of its `dockerfile` when that is in a folder of its context. A field of a pydantic settings class
+reads the setting of its name, in any case, after the class's `env_prefix`. Config files have no marks.
 
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.

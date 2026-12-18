@@ -89,6 +89,7 @@ with these arguments after the image name.
 | `php` | php | `/corpus /out` | The code must be at `/corpus`. |
 | `ruby` | ruby | `/corpus /out` | Keeps Sorbet's answers in `/out/answers.json`. Delete it to ask Sorbet again. |
 | `rust` | rust | see below | Two steps. |
+| `scala` | scala | `/corpus /out` | Scala 2.13. Run `judges/scala/prepare.sh <corpus>` after fetching. |
 | `ts` | ts, js | `/corpus /out` | The same judge for TypeScript and JavaScript. |
 | `python` | python | see below | Jedi. |
 
@@ -106,6 +107,11 @@ mocks it needs. Give every repository once after the `|`. apex-ls reads each gro
 - `JOBS`: how many files are parsed at once (6).
 
 A header that a build would write is taken from its prebuilt copy (`.h.prebuilt`) when the repository has one.
+
+**Scala.** The judge types the code with the Scala 2.13 compiler, up to its typer, with macros not
+expanded. A repository often keeps code for other Scala versions and platforms in folders as `src-3` or
+`src-js`. `judges/scala/prepare.sh` deletes those folders, so that each class is defined once. The judge
+leaves out the files that the compiler cannot read or that define a class twice, and says which.
 
 **Rust.** rust-analyzer needs the crates that the code depends on. The first step downloads them, with
 network. It only downloads; nothing is built or run. The second step runs with no network.

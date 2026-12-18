@@ -184,6 +184,11 @@ pub struct Spec {
     /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
     /// methods that most languages share give
     pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
+    /// Outside functions that read a setting named by their first argument, as Python's
+    /// `os.getenv("PORT")`
+    pub settings: &'static [&'static str],
+    /// Outside objects whose items are settings, as Python's `os.environ["PORT"]`
+    pub setting_maps: &'static [&'static str],
     /// What a method of a standard list or map gives the function passed to it, as the ship that
     /// Dart's `ships.where((s) => ...)` gives `s`. A language with this gives types to the
     /// parameters of the functions that its calls pass, as C# and Java do.
@@ -241,6 +246,8 @@ impl Spec {
         java_types: false,
         jvm: false,
         methods: None,
+        settings: &[],
+        setting_maps: &[],
         passes_items: None,
         typed: false,
     };

@@ -14,6 +14,11 @@
 [`docs/adding-a-language.md`](docs/adding-a-language.md) walks through it, from the grammar to the numbers on
 public code. In Claude Code, `/add-language <Language>` follows that guide step by step.
 
+## Adding a format
+
+[`docs/adding-a-format.md`](docs/adding-a-format.md) walks through a file format that is not code, as a
+Dockerfile, and says which formats are ready to add. In Claude Code, `/add-format <Format>` follows it.
+
 ## A wrong or missing link
 
 This is the most useful thing to report. Write the smallest piece of code that shows it, and what the
