@@ -41,6 +41,7 @@ pub enum Lang {
     Kotlin,
     Rust,
     Ruby,
+    C,
 }
 
 impl Lang {
@@ -60,6 +61,7 @@ impl Lang {
             "kt" => Some(Lang::Kotlin),
             "rs" => Some(Lang::Rust),
             "rb" | "rake" => Some(Lang::Ruby),
+            "c" | "h" => Some(Lang::C),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => None,
         }
@@ -245,6 +247,12 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
     let mut powerbuilder: Vec<Vec<(String, String)>> = listed.par_iter().map(|(_, root, paths)| powerbuilder_sources(root, paths)).collect();
     let pb_spellings = powerbuilder::spellings(powerbuilder.iter().flatten().map(|(_, s)| s.as_str()));
+    // C: the macros that tree-sitter must see through, from the `#define`s of all the code
+    let c_files: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c" || e == "h"))).collect();
+    let c_sources: Vec<String> = c_files.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+    let c_paths: Vec<String> = c_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let macros = crate::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
+    drop(c_sources);
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
@@ -262,6 +270,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Ruby => path.split('/').rev().skip(1).any(|d| d == "vendor" || d == ".bundle"),
                     // What Cargo builds
                     Lang::Rust => path.split('/').rev().skip(1).any(|d| d == "target"),
+                    Lang::C => false,
                     // A `.cls` file of LaTeX
                     Lang::Apex => !is_apex(p),
                     // Folders that the Go tool leaves out
@@ -288,6 +297,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Java => java::read(source)?,
                     Lang::Kotlin => crate::kotlin::read(source)?,
                     Lang::Ruby => crate::ruby::read(source)?,
+                    Lang::C => crate::c::read(source, &macros)?,
                     Lang::Rust => unreachable!("read above"),
                     Lang::Php => php::read(source)?,
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
