@@ -1495,7 +1495,7 @@ impl<'a> Linker<'a> {
 
     /// Whether a function's names are the ones it declares, and not all that it sets
     fn declares(&self, file: FileId) -> bool {
-        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin | Lang::Rust)
+        matches!(self.n.world.files[file].lang, Lang::CSharp | Lang::Java | Lang::Apex | Lang::Go | Lang::Kotlin | Lang::Rust | Lang::C | Lang::Cpp)
     }
 
     /// The field of the class or of a parent with this name

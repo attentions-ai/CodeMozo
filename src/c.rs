@@ -1441,7 +1441,6 @@ impl<'s> Reader<'s> {
             }
             if let Some(params) = declared.params {
                 // A function that is only declared, also inside a function
-                let _ = at_top;
                 let mut decorators = vec![decorator(DECLARATION, declared.line)];
                 if storage.iter().any(|s| s == "static") {
                     decorators.push(decorator(STATIC, declared.line));
@@ -1468,7 +1467,13 @@ impl<'s> Reader<'s> {
                 },
                 v => v.map(|v| self.expr(v)),
             };
-            out.push(Stmt::Assign { targets: vec![name_expr(&declared.name, declared.line)], hint: declared.hint, value });
+            // In a function, a declaration says that the name is the function's own, also when its
+            // type says nothing, as `int` or `auto`.
+            let hint = match declared.hint {
+                None if !at_top => Some(name_expr(crate::golang::DECLARES, declared.line)),
+                hint => hint,
+            };
+            out.push(Stmt::Assign { targets: vec![name_expr(&declared.name, declared.line)], hint, value });
         }
     }
 
