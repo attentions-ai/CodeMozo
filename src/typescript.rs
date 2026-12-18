@@ -15,6 +15,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser};
 
+/// The name that a type argument of a call has, as `Ship` in `http.get<Ship>(url)`
+pub const TYPE_ARG: &str = "<type>";
+
 pub fn read(source: &str, path: &str) -> Result<Module> {
     let mut parser = Parser::new();
     let plain_ts = [".ts", ".mts", ".cts"].iter().any(|e| path.ends_with(e));
@@ -1034,7 +1037,10 @@ impl<'s> Reader<'s> {
                         None => module,
                     };
                 }
-                let args = self.args(node.child_by_field_name("arguments"));
+                let mut args = self.args(node.child_by_field_name("arguments"));
+                // `http.get<Ship>(url)`: the type comes last, by a name that no parameter has.
+                let types = node.child_by_field_name("type_arguments").map(children).unwrap_or_default();
+                args.extend(types.into_iter().map(|t| Arg { name: Some(TYPE_ARG.into()), spread: false, value: self.hint(t) }));
                 match function.kind() {
                     "import" => match args.first().map(|a| &a.value.kind) {
                         Some(Text(source)) => Require(source.clone()),
