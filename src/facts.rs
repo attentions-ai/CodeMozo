@@ -281,7 +281,8 @@ pub struct Imported {
 pub enum Stmt {
     /// `import a.b` or `import a.b as c`
     Import { dotted: String, known_as: Option<String>, line: Line },
-    /// `from a.b import c`. `up` is the number of leading dots. `all` is `import *`.
+    /// `from a.b import c`. `up` is the number of leading dots, or [`PASSES_ON`] or
+    /// [`SHARES_SCOPE`]. `all` is `import *`.
     From { dotted: String, up: usize, names: Vec<Imported>, all: bool, line: Line },
     Assign { targets: Vec<Expr>, hint: Option<Expr>, value: Option<Expr> },
     /// `x += value`
@@ -303,6 +304,14 @@ pub enum Stmt {
     /// `break` or `continue`
     Jump,
 }
+
+/// The `up` of an import of everything that passes its names on to the files that import this
+/// one, also where the language's imports pass on nothing, as Dart's `export 'ship.dart'`
+pub const PASSES_ON: usize = 1 << 16;
+
+/// The `up` of an import of everything from a file whose names are this file's own, as Dart's
+/// `part of 'ship.dart'`: this file sees all that the other one sees, its imports too.
+pub const SHARES_SCOPE: usize = (1 << 16) + 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Catch {

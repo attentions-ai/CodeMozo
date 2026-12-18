@@ -131,7 +131,8 @@ pub struct Spec {
     /// A name that the language itself gives, as `len` in Python
     pub builtin: fn(name: &str) -> bool,
     /// What an import of everything, as `from a import *`, does not pass on: `outside` when the
-    /// name is looked up from another file than the one with the import
+    /// name is looked up from another file than the one with the import. One marked
+    /// [`crate::facts::PASSES_ON`] passes on all the same.
     pub hides: fn(name: &str, outside: bool) -> bool,
     /// For a language read at the shallow depth: its grammar, its query and how it links
     pub shallow: Option<&'static shallow::Spec>,
@@ -199,6 +200,14 @@ pub struct Spec {
     /// Outside annotations of a class whose fields are settings, under the prefix that it gives, as
     /// Spring's `@ConfigurationProperties(prefix = "ships")`
     pub settings_classes: &'static [&'static str],
+    /// What a method of a standard list or map gives the function passed to it, as the ship that
+    /// Dart's `ships.where((s) => ...)` gives `s`. A language with this gives types to the
+    /// parameters of the functions that its calls pass, as C# and Java do.
+    pub passes_items: Option<fn(container: &Ty, name: &str) -> Option<Vec<Val>>>,
+    /// A compiler checks that each method a call names is one of the class or of its parents, as
+    /// in Dart. So a method that they lack is never one of a class that they are mixed into. The
+    /// languages with `spaces` are checked this way too.
+    pub typed: bool,
 }
 
 /// How an import names the code it brings in
@@ -213,6 +222,9 @@ pub enum Modules {
     Crate,
     /// As C's `#include`: a header, next to the file or on the include path
     Include,
+    /// As Dart: a path from the file, `package:name/x.dart` in the `lib` folder of the package
+    /// that a `pubspec.yaml` names, or `dart:x` of the language itself
+    Dart,
 }
 
 impl Spec {
@@ -251,6 +263,8 @@ impl Spec {
         setting_sections: &[],
         setting_annotations: &[],
         settings_classes: &[],
+        passes_items: None,
+        typed: false,
     };
 
     /// A language read at the shallow depth, which follows no import of everything

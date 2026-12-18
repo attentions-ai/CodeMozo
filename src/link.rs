@@ -25,6 +25,9 @@ const GETTER: &str = "get!";
 /// Values that callers give to a parameter, by function and name
 type Passed = HashMap<(SymId, String), Val>;
 
+/// What a method of a list or a map gives the function passed to it, as a language says
+type ItemsOf = fn(container: &Ty, name: &str) -> Option<Vec<Val>>;
+
 fn same_types(a: &Passed, b: &Passed) -> bool {
     let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
     a.len() == b.len() && a.iter().all(|(key, val)| b.get(key).is_some_and(|other| types(val) == types(other)))
@@ -1052,8 +1055,8 @@ impl<'a> Linker<'a> {
         let mut layer = Layer { locals: Rc::new(locals(f, self.declares(env.file))), ..Layer::default() };
         // C#: the first parameter of an extension method, `this Ship ship`, is no object of the class.
         let is_static = has_decorator(f, "staticmethod") || has_decorator(f, "extension");
-        // Kotlin: an extension function's code names the members of its object without `this`.
-        layer.receiver = has_decorator(f, "extension") && self.n.world.files[env.file].lang == Lang::Kotlin;
+        // Kotlin and Dart: the code of an extension names the members of its object without `this`.
+        layer.receiver = has_decorator(f, "extension") && matches!(self.n.world.files[env.file].lang, Lang::Kotlin | Lang::Dart);
         for (i, p) in f.params.iter().enumerate() {
             if i == 0
                 && !is_static
@@ -2235,7 +2238,7 @@ impl<'a> Linker<'a> {
         {
             return self.attr(one(Ty::Class(class)), name, line, role, env);
         }
-        if lang == Lang::Kotlin
+        if matches!(lang, Lang::Kotlin | Lang::Dart)
             && !env.typing
             && let Some(val) = self.receiver_member(name, line, role, env)
         {
@@ -2304,6 +2307,17 @@ impl<'a> Linker<'a> {
         }
         if found.is_empty() && self.n.is_builtin(env.file, name) {
             return outside(&format!("builtins.{name}"));
+        }
+        // Dart: in an extension, a name that no code around declares can be another extension of
+        // the same object, as `log` in `extension Words on Subject<String>`. Not in Kotlin, where
+        // the extensions that the code sees are found by name already, and any other is one the
+        // code cannot call, as a private one inside an object.
+        if found.is_empty()
+            && lang == Lang::Dart
+            && !env.typing
+            && let Some(val) = self.receiver_extension(name, line, role, env)
+        {
+            return val;
         }
         // C#: a name that no code read declares comes from .NET or a package.
         if found.is_empty() && sharp {
@@ -2475,6 +2489,30 @@ impl<'a> Linker<'a> {
         None
     }
 
+    /// Dart: an extension of the nearest receiver that has one of this name
+    fn receiver_extension(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let receivers: Vec<Val> = env
+            .layers
+            .iter()
+            .rev()
+            .filter(|l| l.receiver)
+            .filter_map(|l| match l.slots.get("this") {
+                Some(Slot::Value(v)) => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        for val in receivers {
+            let mut out = Vec::new();
+            for alt in &val {
+                out.extend(self.extension(alt, name, line, role, env).unwrap_or_default());
+            }
+            if !out.is_empty() {
+                return Some(out);
+            }
+        }
+        None
+    }
+
     /// C#: `items.Where(...)` calls an extension method, a static method of another class that
     /// takes the object as its first parameter. It counts only when that parameter's type fits the
     /// object and the file sees its namespace.
@@ -2514,6 +2552,17 @@ impl<'a> Linker<'a> {
         let likely = alt.likely || found.len() > 1 && found.iter().any(|f| self.n.symbols[*f].qual != self.n.symbols[found[0]].qual);
         let mut out = Vec::new();
         for method in found {
+            // A property gives its value, as the property of a class does. Where extensions of one
+            // name are both, as Kotlin's `val Mast.stay` and `fun Sail.stay(mast)`, a call calls
+            // the function.
+            let defs = &self.n.symbols[method].defs;
+            let property = defs.iter().any(|d| matches!(d, Def::Function(f) if is_property(f)));
+            let function = defs.iter().any(|d| matches!(d, Def::Function(f) if !is_property(f)));
+            if property && !(role == Role::Callee && function) {
+                self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
+                out.extend(self.returned(method, object).into_iter().map(|a| Alt { likely: a.likely || likely, ..a }));
+                continue;
+            }
             if role != Role::Callee {
                 self.emit(env, method, LinkKind::Ref, line, likely, &alt.why);
             }
@@ -2603,10 +2652,14 @@ impl<'a> Linker<'a> {
 
     /// C#: what the parameters of a function written as an argument get, from the method it is
     /// given to: the things of a list for LINQ, or the parameter's type, as `Action<Options>`
-    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool, kotlin: bool) -> Vec<Val> {
+    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool, kotlin: bool, own: Option<ItemsOf>) -> Vec<Val> {
         for alt in callee {
             match &alt.ty {
                 Ty::Method(container, name) => {
+                    // What the language says its own lists and maps pass, as Dart's `where`
+                    if let Some(items) = own.and_then(|f| f(container, name)) {
+                        return items;
+                    }
                     if let Some(items) = crate::lang::kotlin::passes_items(container, name).filter(|_| kotlin) {
                         return items;
                     }
@@ -2973,19 +3026,30 @@ impl<'a> Linker<'a> {
                 Ty::Super(class, object) => {
                     let order = self.order(*object);
                     let after = order.classes.iter().skip_while(|c| *c != class).skip(1);
+                    let parent = after.clone().next().copied();
                     let member = after.copied().find_map(|c| self.n.member(c, name));
-                    match member {
-                        Some(m) => self.use_member(m, *object, &alt, role, line, env),
+                    // `super.size` reads the field of a parent, in the languages that declare
+                    // fields, and in Java, Kotlin and Dart also beside a method `size()`.
+                    let spec = lang.spec();
+                    let declared = spec.spaces || spec.java_types || spec.fields_apart;
+                    let apart = role != Role::Callee && spec.fields_apart;
+                    let field = parent.filter(|p| declared && (member.is_none() || apart) && self.field(*p, name).is_some());
+                    match (member, field) {
+                        (_, Some(p)) => {
+                            self.use_field(p, name, &alt, line, env);
+                            self.find_attr(p, name)
+                        }
+                        (Some(m), _) => self.use_member(m, *object, &alt, role, line, env),
                         // C# and Java: a parent with no constructor in the code has one that the
                         // compiler wrote, and calling it is a use of the class.
-                        None if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
+                        (None, None) if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
                             let parent = order.classes.iter().skip_while(|c| *c != class).nth(1).copied();
                             match parent {
                                 Some(p) => one(Ty::Class(p)),
                                 None => one(Ty::Outside("builtins.object".into())),
                             }
                         }
-                        None => one(Ty::Outside("builtins.object".into())),
+                        (None, None) => one(Ty::Outside("builtins.object".into())),
                     }
                 }
                 Ty::Each(_) | Ty::Dict(..) | Ty::Tuple(_) => {
@@ -3092,12 +3156,13 @@ impl<'a> Linker<'a> {
             }
             return Vec::new();
         }
-        // A class made to be mixed into others uses what those others have. Not in C# and Java,
-        // where the compiler takes the method of the class itself or of its parents, as
+        // A class made to be mixed into others uses what those others have. Not in C#, Java or
+        // Dart, where the compiler takes the method of the class itself or of its parents, as
         // `toString` of `Object`.
         let mut out = Vec::new();
         let mut members: Vec<SymId> = Vec::new();
-        let typed = self.n.world.files[env.file].lang.spec().spaces;
+        let spec = self.n.world.files[env.file].lang.spec();
+        let typed = spec.spaces || spec.typed;
         for child in self.children.get(&class).cloned().unwrap_or_default().into_iter().filter(|_| !typed) {
             match self.find_member(child, name) {
                 Some(m) if members.contains(&m) => {}
@@ -3154,12 +3219,13 @@ impl<'a> Linker<'a> {
         };
         let sharp = self.n.world.files[env.file].lang.spec().spaces;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
+        let own = self.n.world.files[env.file].lang.spec().passes_items;
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
-            if (sharp || rust) && matches!(a.value.kind, ExprKind::Func(_)) {
+            if (sharp || rust || own.is_some()) && matches!(a.value.kind, ExprKind::Func(_)) {
                 let through = matches!(function.kind, ExprKind::Attr(..));
                 let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
-                env.lambda = self.lambda_params(&callee, i, a, through, kotlin);
+                env.lambda = self.lambda_params(&callee, i, a, through, kotlin, own);
                 if self.n.world.files[env.file].lang == Lang::Kotlin {
                     env.receiver = self.lambda_receiver(function, &callee, i, a, through, &given);
                 }

@@ -1,0 +1,15 @@
+name: ferry_app
+description: Shows the ferries of the day and sells their tickets.
+publish_to: none
+
+environment:
+  sdk: ^3.4.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ferry_kit:
+    path: ../ferry-kit
+
+flutter:
+  uses-material-design: true

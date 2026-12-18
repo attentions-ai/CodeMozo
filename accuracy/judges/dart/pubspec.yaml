@@ -1,0 +1,9 @@
+name: codezen_judge_dart
+description: What the Dart analyzer says each name means, to measure CodeZen.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  analyzer: 14.8.0

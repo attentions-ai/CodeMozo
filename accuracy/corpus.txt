@@ -84,6 +84,18 @@ kotlin square/retrofit
 kotlin cashapp/turbine
 kotlin JakeWharton/timber
 
+# Scala: judges/scala/prepare.sh deleted the folders for other Scala versions and platforms.
+scala com-lihaoyi/sourcecode 5941719428b9
+scala com-lihaoyi/geny c469e13185ed
+scala com-lihaoyi/fansi c8d4e5b56c46
+scala com-lihaoyi/PPrint 66733cc563c1
+scala com-lihaoyi/utest 3e388143f641
+scala com-lihaoyi/fastparse 475d042bc267
+scala com-lihaoyi/upickle 87e0b24b8c81
+scala com-lihaoyi/os-lib 8871ab0bda9b
+scala com-lihaoyi/mainargs ac3c13dceb45
+scala com-lihaoyi/requests-scala e3619c19ef55
+
 php guzzle/guzzle
 php guzzle/psr7
 php guzzle/promises
@@ -204,6 +216,16 @@ models django/djangoproject.com
 models dotnet-architecture/eShopOnWeb
 models spring-projects/spring-petclinic
 models lujakob/nestjs-realworld-example-app c1c2cc4e448b
+
+# Dart: after fetching, the folders that are Flutter plugins or apps, and dart_frog's templates of
+# code with gaps to fill in, were deleted: http/pkgs/cronet_http, cupertino_http, ok_http and
+# flutter_http_example, and dart_frog/bricks.
+dart dart-lang/core d2fb0b7c1bf8
+dart dart-lang/tools 12e7fa29d6e8
+dart dart-lang/http 3dff6d3baae0
+dart dart-lang/shelf ec6c15dcad7b
+dart dart-lang/test 913b89cd1e60
+dart dart-frog-dev/dart_frog 025a9f94fb65
 
 # Languages with no judge that knows types: rules_score.py decides each link by rules on the code.
 sh-bash nvm-sh/nvm

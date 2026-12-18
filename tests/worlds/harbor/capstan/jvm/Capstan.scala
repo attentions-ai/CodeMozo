@@ -8,5 +8,5 @@ object Capstan {
 
 class Bar(val length: Int) {
   def push(turns: Int): Int = Capstan.clamp(turns) + this.lean(turns) + lean(1)  // => call ::Capstan.clamp; call ::Bar.lean
-  def lean(n: Int): Int = n * length
+  def lean(n: Int): Int = n * length  // => field ::Bar.length
 }
