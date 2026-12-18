@@ -121,13 +121,15 @@ A few rules:
   constructor: `Boat(name: "x")` calls `Boat` and `Boat.constructor`, and a struct with no `init` in the
   code only the class. An `extension` uses the type and adds its members to it. In the type's file
   they are the type's, and in another file they keep the place of that file, as Rust's `impl` blocks do.
-  `extension Ship: Mast` makes `Ship` inherit `Mast`. A method that a protocol asks for is overridden by
-  the one of a type that has the protocol. A property with code, as `var weight: Int { ... }`, is a
-  function of the type, and reading it is a use of that function, as in Apex. A stored property is a
-  field. A case of an enum is a field, and `.low` is the case of the type that the code says is there:
-  of the variable, of what the function gives back, of the other side of `==`, or of the value of a
-  `switch`. A closure that names no parameters gets `$0` and `$1`. `Package.swift` describes the
-  package and is not read.
+  Its members count only in the files that see its module. `extension Ship: Mast` makes `Ship` inherit
+  `Mast`. A method that a protocol asks for is overridden by the one of a type that has the protocol. A
+  property with code, as `var weight: Int { ... }`, is a function of the type, and reading it is a use
+  of that function, as in Apex. A stored property is a field. A case of an enum is a field, and `.low`
+  is the case of the type that the code says is there: of the variable, of what the function gives
+  back, of the other side of `==`, or of the value of a `switch`. A case that holds values, as
+  `case tied(Boat, to: Post)`, is a class inside the enum: `.tied(boat, to: post)` calls it, and
+  `case .tied(let boat, _)` uses it and gives `boat` the type of the value. A closure that names no
+  parameters gets `$0` and `$1`. `Package.swift` describes the package and is not read.
 - The shallow tier (Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code

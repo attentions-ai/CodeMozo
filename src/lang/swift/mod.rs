@@ -14,7 +14,9 @@
 //!   `partial`, as in C#: the parts of a type in one module are one type. `extension Ship.Deck` is
 //!   a part `Deck` inside a part `Ship`, so that it has the full name of its type;
 //! - a property with code, as `var size: Int { area * 2 }`, is a `property`: a function of its type;
-//! - a case of an enum is a field of the enum that holds one of its objects;
+//! - a case of an enum is a field of the enum that holds one of its objects. A case that holds
+//!   values, as `case tied(Boat, to: Post)`, is a class of the enum, as a Rust variant is: its fields
+//!   `0` and `1` have the types of the values, and `case .tied(let boat, _)` takes them apart;
 //! - `.low`, a member of a type that the code does not write there, is read as a member of the type
 //!   that the code says is there: of the variable, of what the function gives back, of the other
 //!   side of `==`, or of the value of a `switch`;
@@ -395,25 +397,53 @@ impl<'s> Reader<'s> {
         Some(class)
     }
 
-    /// `case low = 1`, `case mid, high`, `case tow(Hull)`: each case is a field that holds an object
-    /// of the enum, and the types it carries are uses.
+    /// `case low = 1`, `case mid, high`: each case is a field that holds an object of the enum.
+    /// `case tied(Boat, to: Post)`, a case that holds values, is a class of the enum, as a Rust
+    /// variant is: its fields `0`, `1` and on have the types of the values, which a pattern takes
+    /// apart.
     fn enum_entry(&self, node: Node, own: &Expr, out: &mut Vec<Stmt>) {
+        let mut cases: Vec<(String, Line, Option<Vec<Expr>>)> = Vec::new();
         for (field, c) in fielded(node) {
             match field {
-                Some("name") => {
-                    let line = self.line(c);
-                    let made = Expr { line: 0, kind: ExprKind::Call(Box::new(own.clone()), Vec::new()) };
-                    out.push(Stmt::Assign { targets: vec![name_expr(&self.text(c), line)], hint: None, value: Some(made) });
-                }
+                Some("name") => cases.push((self.text(c), self.line(c), None)),
                 Some("data_contents") => {
-                    let types: Vec<Expr> = children(c).into_iter().filter(|t| is_type(t.kind())).map(|t| self.hint(t)).collect();
-                    let labelled = children(c).into_iter().filter(|t| t.kind() == "enum_type_parameter");
-                    let more: Vec<Expr> = labelled.flat_map(children).filter(|t| is_type(t.kind())).map(|t| self.hint(t)).collect();
-                    out.push(Stmt::Expr(Expr { line: self.line(c), kind: ExprKind::Other(types.into_iter().chain(more).collect()) }));
+                    if let Some(last) = cases.last_mut() {
+                        last.2 = Some(self.payload(c));
+                    }
                 }
                 _ => {}
             }
         }
+        for (name, line, payload) in cases {
+            match payload {
+                None => {
+                    let made = Expr { line: 0, kind: ExprKind::Call(Box::new(own.clone()), Vec::new()) };
+                    out.push(Stmt::Assign { targets: vec![name_expr(&name, line)], hint: None, value: Some(made) });
+                }
+                Some(types) => {
+                    let fields = types
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, t)| Stmt::Assign { targets: vec![name_expr(&i.to_string(), t.line)], hint: Some(t), value: None })
+                        .collect();
+                    let bases = vec![Arg { name: None, spread: false, value: own.clone() }];
+                    out.push(Stmt::Class(Class { name, line, end: self.end(node), bases, decorators: Vec::new(), body: fields, doc: None }));
+                }
+            }
+        }
+    }
+
+    /// The types of the values that a case holds, in their order
+    fn payload(&self, node: Node) -> Vec<Expr> {
+        let mut out = Vec::new();
+        for t in children(node) {
+            match t.kind() {
+                "enum_type_parameter" => out.extend(children(t).into_iter().filter(|x| is_type(x.kind())).map(|x| self.hint(x))),
+                kind if is_type(kind) => out.push(self.hint(t)),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// A member of a type. `extends` is the type that an extension adds to.
@@ -790,6 +820,11 @@ impl<'s> Reader<'s> {
                 }
                 (Some("condition"), "case") => case = Some(Vec::new()),
                 (Some("condition"), "=") => wants_value = true,
+                (Some("condition"), _) if !wants_value && case.is_some() => {
+                    if let Some(words) = case.as_mut() {
+                        words.push(c);
+                    }
+                }
                 (Some("condition"), "value_binding_pattern" | "availability_condition" | "," | "&&") => {}
                 (Some("condition"), _) if wants_value => {
                     wants_value = false;
@@ -817,11 +852,6 @@ impl<'s> Reader<'s> {
                             parts.push(Expr { line: value.line, kind: ExprKind::Named(name, Box::new(value)) });
                         }
                         None => parts.push(value),
-                    }
-                }
-                (Some("condition"), _) if case.is_some() => {
-                    if let Some(words) = case.as_mut() {
-                        words.push(c);
                     }
                 }
                 (Some("condition"), _) if c.is_named() => parts.push(self.expr(c)),
@@ -914,10 +944,18 @@ impl<'s> Reader<'s> {
     }
 
     fn pattern_words(&self, words: &[Node], base: &Expr, patterns: &mut Vec<Expr>, code: &mut Vec<Stmt>) {
+        self.pattern_in(words, base, false, patterns, code);
+    }
+
+    /// The words of a pattern. `binds` says that a `let` before them names their values. After a
+    /// case, as `.tied` in `.tied(let boat, to: _)`, each pattern takes apart the next value that
+    /// the case holds.
+    fn pattern_in(&self, words: &[Node], base: &Expr, mut binds: bool, patterns: &mut Vec<Expr>, code: &mut Vec<Stmt>) {
         let mut names: Vec<(String, Line)> = Vec::new();
         let mut cast: Option<Expr> = None;
-        let mut binds = false;
         let mut dot = false;
+        let mut case: Option<String> = None;
+        let mut at = 0;
         let unknown = Expr { line: 0, kind: ExprKind::Other(Vec::new()) };
         for w in words {
             match w.kind() {
@@ -929,17 +967,29 @@ impl<'s> Reader<'s> {
                 "simple_identifier" if dot => {
                     let line = self.line(*w);
                     patterns.push(Expr { line, kind: ExprKind::Attr(Box::new(base.clone()), self.text(*w)) });
+                    case = Some(self.text(*w));
+                    at = 0;
                 }
+                // The label of a value of the case, as `to` in `.tied(let boat, to: _)`
+                "simple_identifier" if case.is_some() => {}
                 "simple_identifier" if binds => names.push((self.text(*w), self.line(*w))),
                 "simple_identifier" => patterns.push(self.expr(*w)),
                 "pattern" => {
                     let inner: Vec<Node> = fielded(*w).into_iter().map(|(_, n)| n).collect();
+                    let value = match &case {
+                        Some(c) => {
+                            at += 1;
+                            held(base, c, at - 1)
+                        }
+                        None => unknown.clone(),
+                    };
                     let starts_bound = w.child_by_field_name("bound_identifier");
                     match starts_bound {
-                        Some(n) if inner.len() == 1 || binds || inner.iter().any(|i| i.kind() == "value_binding_pattern") => {
-                            names.push((self.text(n), self.line(n)));
-                        }
-                        _ => self.pattern_words(&inner, &unknown, patterns, code),
+                        Some(n) if inner.len() == 1 || binds || inner.iter().any(|i| i.kind() == "value_binding_pattern") => match &case {
+                            Some(_) => code.push(Stmt::Assign { targets: vec![name_expr(&self.text(n), self.line(n))], hint: Some(name_expr(DECLARES, self.line(n))), value: Some(value) }),
+                            None => names.push((self.text(n), self.line(n))),
+                        },
+                        _ => self.pattern_in(&inner, &value, binds, patterns, code),
                     }
                 }
                 kind if is_type(kind) => cast = Some(self.hint(*w)),
@@ -954,10 +1004,12 @@ impl<'s> Reader<'s> {
             }
             return;
         }
+        // A value that a case holds is known; the value of a whole `case let x` is too.
+        let known = !matches!(&base.kind, ExprKind::Other(o) if o.is_empty());
         for (name, line) in names {
             let (hint, value) = match &cast {
                 Some(t) => (t.clone(), Some(base.clone())),
-                None => (name_expr(DECLARES, line), None),
+                None => (name_expr(DECLARES, line), known.then(|| base.clone())),
             };
             code.push(Stmt::Assign { targets: vec![name_expr(&name, line)], hint: Some(hint), value });
         }
@@ -1479,6 +1531,14 @@ impl<'s> Reader<'s> {
     }
 }
 
+/// The value at `at` that the case `case` of `value` holds: field `0`, `1` and on of the case,
+/// which is a class. It makes no link: the values of a case are no declarations.
+fn held(value: &Expr, case: &str, at: usize) -> Expr {
+    let class = Expr { line: 0, kind: ExprKind::Attr(Box::new(value.clone()), case.to_string()) };
+    let object = Expr { line: 0, kind: ExprKind::Call(Box::new(class), Vec::new()) };
+    Expr { line: 0, kind: ExprKind::Attr(Box::new(object), at.to_string()) }
+}
+
 /// The first type inside a node
 fn first<'t>(node: Node<'t>) -> Option<Node<'t>> {
     children(node).into_iter().find(|c| is_type(c.kind()) || c.kind() == "type_identifier")
@@ -1646,6 +1706,21 @@ mod tests {
         assert!(function(&deck.body, "swab").params[0].hint.as_ref().is_some_and(|h| matches!(&h.kind, ExprKind::Attr(_, d) if d == "Deck")));
         // Every type is a part, which other parts in the module join.
         assert!(class(&m.body, "Mast").decorators.iter().any(|d| is_name(d, "partial")));
+    }
+
+    #[test]
+    fn a_case_that_holds_values_is_a_class_whose_fields_a_pattern_takes_apart() {
+        let m = read("enum Mooring {\n    case tied(Boat, to: Post)\n}\nfunc f(m: Mooring) {\n    if case let .tied(boat, _) = m { boat.sail() }\n}\n", "M").unwrap();
+        let tied = class(&class(&m.body, "Mooring").body, "tied");
+        assert!(tied.bases.iter().any(|b| matches!(&b.value.kind, ExprKind::Name(n) if n == "Mooring")));
+        let fields: Vec<String> = tied.body.iter().filter_map(|s| match s {
+            Stmt::Assign { targets, hint: Some(_), .. } => targets.first().and_then(|t| if let ExprKind::Name(n) = &t.kind { Some(n.clone()) } else { None }),
+            _ => None,
+        }).collect();
+        assert_eq!(fields, ["0", "1"]);
+        // `boat` is field `0` of the case of `m`.
+        let text = format!("{:?}", function(&m.body, "f").body);
+        assert!(text.contains("Named(\"boat\"") && text.contains("Attr(Expr { line: 0, kind: Call("));
     }
 
     #[test]
