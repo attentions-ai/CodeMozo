@@ -29,4 +29,17 @@ public struct Boat {
     public mutating func load(_ crate: Crate) {  // => ref ::Boat.Crate
         cargo.append(crate)  // => field ::Boat.cargo
     }
+
+    /// Loads a crate that the caller gives up.
+    public mutating func stow(_ crate: __owned Crate) {  // => ref ::Boat.Crate
+        load(crate)  // => call ::Boat.load
+    }
+
+    /// Whether the boat carries more than a weight, read without the compiler's checks.
+    public func heavier(than weight: Int) -> Bool {
+        if unsafe cargo.isEmpty {  // => field ::Boat.cargo
+            return false
+        }
+        return self.weight > weight  // => ref ::Boat.weight
+    }
 }

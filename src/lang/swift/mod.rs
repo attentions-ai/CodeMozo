@@ -71,6 +71,8 @@ pub fn module_of(path: &str, repo: &str) -> String {
 pub fn read(source: &str, module: &str) -> Result<Module> {
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_swift::LANGUAGE.into())?;
+    let plain = blank(source);
+    let source = plain.as_str();
     let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
     let root = tree.root_node();
     let reader = Reader { source, generics: RefCell::default(), types: RefCell::default(), returns: RefCell::default() };
@@ -112,6 +114,85 @@ pub fn read(source: &str, module: &str) -> Result<Module> {
         spaces,
         ..Module::default()
     })
+}
+
+/// The source with what the grammar does not know written in spaces, or as a word it knows of the
+/// same length, so that every line and column stays. None of it names code: marks of ownership and
+/// of concurrency, as `__owned`, `unsafe` and `nonisolated(unsafe)`, the attribute `@_lifetime(...)`,
+/// the label of a second trailing closure, accessors as `unsafeAddress`, read as `get`, and `()` as
+/// a value, written `0`.
+fn blank(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let line_start = |i: usize| bytes[..i].iter().rev().take_while(|b| **b != b'\n').all(|b| *b == b' ' || *b == b'\t');
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let starts_word = i == 0 || !(word_char(bytes[i - 1]) || matches!(bytes[i - 1], b'.' | b'@' | b'#'));
+        // `@_lifetime(borrow self)`, `nonisolated(unsafe)`: a mark with words in parentheses
+        let marked = [&b"@_lifetime("[..], b"nonisolated("].into_iter().find(|m| rest.starts_with(m) && (m[0] == b'@' || starts_word));
+        if let Some(mark) = marked {
+            let mut depth = 0;
+            let mut end = i + mark.len() - 1;
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'(' => depth += 1,
+                    b')' if depth == 1 => {
+                        end += 1;
+                        break;
+                    }
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            out[i..end].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+            i = end;
+            continue;
+        }
+        if starts_word {
+            for word in [&b"__owned "[..], b"__shared ", b"__consuming ", b"@_inheritActorContext ", b"@_implicitSelfCapture "] {
+                if rest.starts_with(word) {
+                    out[i..i + word.len()].fill(b' ');
+                }
+            }
+            // Before a value or a type, as `unsafe x`, but not as a name, as `let copy = x`
+            for word in [&b"unsafe "[..], b"sending ", b"consume ", b"copy ", b"isolated "] {
+                let next = bytes.get(i + word.len()).copied().unwrap_or(b' ');
+                if rest.starts_with(word) && (word_char(next) || matches!(next, b'(' | b'[' | b'&' | b'.' | b'!')) {
+                    out[i..i + word.len()].fill(b' ');
+                }
+            }
+        }
+        if line_start(i) {
+            // `f { ... } label: { ... }`: the label of a second trailing closure
+            let end = i + rest.iter().take_while(|b| word_char(**b)).count();
+            let closed = bytes[..i].iter().rev().find(|b| !b.is_ascii_whitespace()) == Some(&b'}');
+            if end > i && !bytes[i].is_ascii_digit() && closed && bytes[end..].starts_with(b": {") {
+                out[i..=end].fill(b' ');
+            }
+            for (word, like) in [(&b"unsafeMutableAddress {"[..], &b"set"[..]), (b"unsafeAddress {", b"get"), (b"borrow {", b"get"), (b"mutate {", b"set")] {
+                if rest.starts_with(word) {
+                    out[i..i + word.len() - 2].fill(b' ');
+                    out[i..i + like.len()].copy_from_slice(like);
+                }
+            }
+        }
+        // `()` as a value, as in `resume(returning: ())`, but not as the parameters of a function type
+        if rest.starts_with(b"()") && i > 0 {
+            let before = bytes[..i].iter().rev().find(|b| **b != b' ').copied();
+            let after_word = bytes[..i].ends_with(b"return ") || bytes[..i].ends_with(b" in ");
+            let next: Vec<u8> = bytes[i + 2..].iter().copied().skip_while(|b| *b == b' ').take(8).collect();
+            let a_type = [&b"->"[..], b"async", b"throws", b"rethrows"].iter().any(|w| next.starts_with(w));
+            if (matches!(before, Some(b':' | b'(' | b',' | b'=')) || after_word) && !a_type {
+                out[i..i + 2].copy_from_slice(b"0 ");
+            }
+        }
+        i += 1;
+    }
+    // Only ASCII is written, over ASCII: the text stays UTF-8.
+    String::from_utf8(out).unwrap_or_else(|_| source.to_string())
 }
 
 /// The names that a statement at the top of a file declares in its module. An extension declares
@@ -1721,6 +1802,17 @@ mod tests {
         // `boat` is field `0` of the case of `m`.
         let text = format!("{:?}", function(&m.body, "f").body);
         assert!(text.contains("Named(\"boat\"") && text.contains("Attr(Expr { line: 0, kind: Call("));
+    }
+
+    #[test]
+    fn what_the_grammar_does_not_know_is_blanked_in_place() {
+        let code = "@_lifetime(borrow self)\nfunc f(_ x: __owned Ship) -> Int {\n    if unsafe !x.ok { c.resume(returning: ()) }\n    let copy = x\n    nonisolated(unsafe) var n = 0\n    return 0\n}\n";
+        let plain = blank(code);
+        assert_eq!(plain.len(), code.len());
+        assert_eq!(plain.lines().count(), code.lines().count());
+        assert!(!plain.contains("@_lifetime") && !plain.contains("__owned") && !plain.contains("unsafe") && !plain.contains("()"));
+        assert!(plain.contains("let copy = x"));
+        assert!(plain.contains("func f(_ x:         Ship) -> Int {"));
     }
 
     #[test]
