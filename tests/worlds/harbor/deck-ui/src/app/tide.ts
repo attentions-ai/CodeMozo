@@ -9,3 +9,7 @@ export function tideName(): string | undefined {
 export function viteTide(): string {
   return import.meta.env.VITE_TIDE;  // => setting .env::VITE_TIDE
 }
+
+export function hasTide(): boolean {
+  return "TIDE_NAME" in process.env;  // => setting .env::TIDE_NAME
+}

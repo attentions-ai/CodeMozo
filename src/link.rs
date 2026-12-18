@@ -1950,6 +1950,18 @@ impl<'a> Linker<'a> {
                     };
                 }
                 match op.as_str() {
+                    // `"PORT" in os.environ`: a test, which reads the setting when the names are the settings
+                    "in" | "not in" => {
+                        let maps = self.n.world.files[env.file].lang.spec().setting_maps;
+                        match &left_side.kind {
+                            Text(key) => {
+                                self.read_by_name(right_side, &right, maps, key, left_side.line, env);
+                            }
+                            Name(param) => self.read_by_param(right_side, &right, maps, param, left_side.line, env),
+                            _ => {}
+                        }
+                        Vec::new()
+                    }
                     "+" if is_text(&left, &right) => {
                         join_texts(&self.texts(left_side, &left, env), &self.texts(right_side, &right, env))
                     }

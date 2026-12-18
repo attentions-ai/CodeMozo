@@ -485,6 +485,16 @@ impl<'s> Reader<'s> {
                 let op = node.child_by_field_name("operator").map(|n| self.text(n));
                 Binary(op.unwrap_or_default(), boxed("left"), boxed("right"))
             }
+            // `key in names`: whether the names hold the key
+            "comparison_operator" => {
+                let mut walk = node.walk();
+                let ops: Vec<String> = node.children(&mut walk).filter(|n| !n.is_named()).map(|n| self.text(n)).collect();
+                let op = ops.iter().flat_map(|o| o.split_whitespace()).collect::<Vec<_>>().join(" ");
+                match (&children(node)[..], op.as_str()) {
+                    ([left, right], "in" | "not in") => Binary(op, Box::new(self.expr(*left)), Box::new(self.expr(*right))),
+                    _ => Other(self.exprs(node)),
+                }
+            }
             "conditional_expression" => match children(node)[..] {
                 [yes, test, no] => Choice {
                     yes: Box::new(self.expr(yes)),
