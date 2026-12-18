@@ -60,6 +60,17 @@ A few rules:
   name on other types share one name, as `rig`. Inside `apply`, `with` and `run` the object is `this`,
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
   `x` is a Ship.
+- In Scala, an `object` is a class whose members belong to the class itself, and the members of a
+  companion object belong to its class: `Tug.of` is a method of the class `Tug`. Each parameter of a
+  class is a field that its methods read. The code in the body of a class runs in its constructor,
+  `constructor`, and `def this(...)` is another constructor. A `def` without parameters, as
+  `def size: Int`, is read as a property: `tug.size` uses it. In a `case` of a `match`, `t: Tug` says
+  that `t` is a Tug, and `Crate(w)` names the class `Crate`. An `extension (t: Tug)` adds its methods to
+  `Tug`, and so does an `implicit class Towing(val tug: Tug)`, whose methods still read the field `tug`.
+  An anonymous class, as `new Vessel { }`, is named after its parent and its line: `Vessel$14`. The code
+  in the body of an `object` that has no parameters runs in `initializer`. A `package object tug` adds
+  its members to the package `harbor.tug`, its `val` and `type` names too: with `type Towline[+T] = Line`,
+  a `Towline[Int]` is a `Line`. An operator is a method, as `a ++ b` calls `Line.++`.
 - In Rust, a module written inside a file, as `mod rigging { }`, is part of the file, and what it
   holds is named after it: `rigging.Line`. `T { .. }` calls the type `T` and sets its fields, and a
   pattern that takes a value apart, as `Line::Tow(ref hull, _)`, names the variant and reads its
@@ -92,10 +103,10 @@ A few rules:
   written in another file than the class, the class is only named. `Drum::make()` calls the
   function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
   `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
-- The shallow tier (Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang,
+- The shallow tier (Swift, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
-  in a class or module names its members without `self` in Swift, Scala, Elixir, OCaml, Dart, Zig,
+  in a class or module names its members without `self` in Swift, Elixir, OCaml, Dart, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
