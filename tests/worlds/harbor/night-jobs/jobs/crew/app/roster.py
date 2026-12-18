@@ -36,7 +36,7 @@ SHOES = "SELECT shoe_size FROM sailors"  # => table harbor-kit:harbor_kit/models
 # The temporary table has the columns of its query, which are not known: `vessel_id` is not the
 # column of `sailors` around it.
 LEAVERS = """
-CREATE TEMP TABLE leavers AS SELECT vessel_id FROM vessels WHERE name = 'gone';  --  # => table harbor-kit:harbor_kit/models/crew.py::Vessel
+CREATE TEMP TABLE leavers AS SELECT vessel_id FROM vessels WHERE name = 'gone';  --  # => column harbor-kit:harbor_kit/models/crew.py::Vessel.name; column harbor-kit:harbor_kit/models/crew.py::Vessel.vessel_id; table harbor-kit:harbor_kit/models/crew.py::Vessel
 DELETE FROM sailors WHERE vessel_id IN (SELECT vessel_id FROM leavers);  --  # => column harbor-kit:harbor_kit/models/crew.py::Sailor.vessel_id; table harbor-kit:harbor_kit/models/crew.py::Sailor; table ::leavers
 """
 

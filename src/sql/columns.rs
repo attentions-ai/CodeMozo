@@ -83,7 +83,8 @@ impl Reader<'_> {
 
     fn visit(&self, node: Node, scopes: &mut Vec<Scope>, no_target: bool, found: &mut Found) {
         match node.kind() {
-            "statement" | "subquery" => {
+            // `CREATE TABLE t AS SELECT ...`: the query does not read `t`.
+            "statement" | "subquery" | "create_query" => {
                 let mut scope = Scope::default();
                 self.gather(node, &mut scope);
                 scope.unknown |= !scope.hidden.is_empty() || node.has_error();
@@ -149,7 +150,7 @@ impl Reader<'_> {
     fn gather(&self, node: Node, scope: &mut Scope) {
         for child in children(node) {
             match child.kind() {
-                "subquery" | "statement" | "cte" => {}
+                "subquery" | "statement" | "cte" | "create_query" => {}
                 "relation" => {
                     let alias = child.child_by_field_name("alias").map(|a| self.text(a).to_lowercase());
                     let inner = children(child).into_iter().find(|c| c.kind() != "identifier");
