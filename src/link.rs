@@ -2921,19 +2921,30 @@ impl<'a> Linker<'a> {
                 Ty::Super(class, object) => {
                     let order = self.order(*object);
                     let after = order.classes.iter().skip_while(|c| *c != class).skip(1);
+                    let parent = after.clone().next().copied();
                     let member = after.copied().find_map(|c| self.n.member(c, name));
-                    match member {
-                        Some(m) => self.use_member(m, *object, &alt, role, line, env),
+                    // `super.size` reads the field of a parent, in the languages that declare
+                    // fields, and in Java, Kotlin and Dart also beside a method `size()`.
+                    let spec = lang.spec();
+                    let declared = spec.spaces || spec.java_types || spec.fields_apart;
+                    let apart = role != Role::Callee && spec.fields_apart;
+                    let field = parent.filter(|p| declared && (member.is_none() || apart) && self.field(*p, name).is_some());
+                    match (member, field) {
+                        (_, Some(p)) => {
+                            self.use_field(p, name, &alt, line, env);
+                            self.find_attr(p, name)
+                        }
+                        (Some(m), _) => self.use_member(m, *object, &alt, role, line, env),
                         // C# and Java: a parent with no constructor in the code has one that the
                         // compiler wrote, and calling it is a use of the class.
-                        None if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
+                        (None, None) if name == "constructor" && self.n.world.files[env.file].lang.spec().spaces => {
                             let parent = order.classes.iter().skip_while(|c| *c != class).nth(1).copied();
                             match parent {
                                 Some(p) => one(Ty::Class(p)),
                                 None => one(Ty::Outside("builtins.object".into())),
                             }
                         }
-                        None => one(Ty::Outside("builtins.object".into())),
+                        (None, None) => one(Ty::Outside("builtins.object".into())),
                     }
                 }
                 Ty::Each(_) | Ty::Dict(..) | Ty::Tuple(_) => {
