@@ -1771,3 +1771,14 @@ mod tests {
         assert!(matches!(f.body[7], Stmt::Try { .. }));
     }
 }
+
+#[cfg(test)]
+mod print {
+    /// Prints the facts of a file: `CS_FILE=x.cs`
+    #[test]
+    #[ignore]
+    fn print_facts() {
+        let source = std::fs::read_to_string(std::env::var("CS_FILE").unwrap()).unwrap();
+        println!("{:#?}", super::read(&source).unwrap().body);
+    }
+}
