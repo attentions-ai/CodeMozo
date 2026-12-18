@@ -184,6 +184,10 @@ pub struct Spec {
     /// What a method of a standard type gives back, as Java's `list.get(0)`, before what the
     /// methods that most languages share give
     pub methods: Option<fn(container: &Ty, name: &str) -> Option<Val>>,
+    /// What a method of a standard list or map gives the function passed to it, as the ship that
+    /// Dart's `ships.where((s) => ...)` gives `s`. A language with this gives types to the
+    /// parameters of the functions that its calls pass, as C# and Java do.
+    pub passes_items: Option<fn(container: &Ty, name: &str) -> Option<Vec<Val>>>,
 }
 
 /// How an import names the code it brings in
@@ -233,6 +237,7 @@ impl Spec {
         java_types: false,
         jvm: false,
         methods: None,
+        passes_items: None,
     };
 
     /// A language read at the shallow depth, which follows no import of everything

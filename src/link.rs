@@ -25,6 +25,9 @@ const GETTER: &str = "get!";
 /// Values that callers give to a parameter, by function and name
 type Passed = HashMap<(SymId, String), Val>;
 
+/// What a method of a list or a map gives the function passed to it, as a language says
+type ItemsOf = fn(container: &Ty, name: &str) -> Option<Vec<Val>>;
+
 fn same_types(a: &Passed, b: &Passed) -> bool {
     let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
     a.len() == b.len() && a.iter().all(|(key, val)| b.get(key).is_some_and(|other| types(val) == types(other)))
@@ -2518,10 +2521,14 @@ impl<'a> Linker<'a> {
 
     /// C#: what the parameters of a function written as an argument get, from the method it is
     /// given to: the things of a list for LINQ, or the parameter's type, as `Action<Options>`
-    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool, kotlin: bool) -> Vec<Val> {
+    fn lambda_params(&mut self, callee: &Val, at: usize, arg: &Arg, through: bool, kotlin: bool, own: Option<ItemsOf>) -> Vec<Val> {
         for alt in callee {
             match &alt.ty {
                 Ty::Method(container, name) => {
+                    // What the language says its own lists and maps pass, as Dart's `where`
+                    if let Some(items) = own.and_then(|f| f(container, name)) {
+                        return items;
+                    }
                     if let Some(items) = crate::lang::kotlin::passes_items(container, name).filter(|_| kotlin) {
                         return items;
                     }
@@ -3043,12 +3050,13 @@ impl<'a> Linker<'a> {
         };
         let sharp = self.n.world.files[env.file].lang.spec().spaces;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
+        let own = self.n.world.files[env.file].lang.spec().passes_items;
         let mut given: Vec<Val> = Vec::new();
         for (i, a) in args.iter().enumerate() {
-            if (sharp || rust) && matches!(a.value.kind, ExprKind::Func(_)) {
+            if (sharp || rust || own.is_some()) && matches!(a.value.kind, ExprKind::Func(_)) {
                 let through = matches!(function.kind, ExprKind::Attr(..));
                 let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
-                env.lambda = self.lambda_params(&callee, i, a, through, kotlin);
+                env.lambda = self.lambda_params(&callee, i, a, through, kotlin, own);
                 if self.n.world.files[env.file].lang == Lang::Kotlin {
                     env.receiver = self.lambda_receiver(function, &callee, i, a, through, &given);
                 }
