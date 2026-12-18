@@ -46,6 +46,8 @@ pub enum Lang {
     /// A language of the shallow tier, by its place in `shallow::SPECS`: only what each file
     /// defines, what it imports and the calls inside it
     Shallow(u8),
+    /// SQL in a `.sql` file: its tables, views and functions, and the tables it names
+    Sql,
 }
 
 impl Lang {
@@ -66,6 +68,7 @@ impl Lang {
             "rs" => Some(Lang::Rust),
             "rb" | "rake" => Some(Lang::Ruby),
             "c" | "h" => Some(Lang::C),
+            "sql" => Some(Lang::Sql),
             _ if crate::c::is_cpp(name) => Some(Lang::Cpp),
             _ if crate::powerbuilder::SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) => Some(Lang::PowerBuilder),
             _ => crate::shallow::spec_of(name).map(Lang::Shallow),
@@ -292,7 +295,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Go => path.split('/').rev().skip(1).any(|d| d == "testdata" || d.starts_with('_') || d.starts_with('.')),
                     Lang::PowerBuilder => true,
                     // A large file of the shallow tier is data, as an SQL dump.
-                    Lang::Shallow(_) => p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
+                    Lang::Shallow(_) | Lang::Sql => p.metadata().is_ok_and(|m| m.len() > LARGEST_SCRIPT),
                 };
                 (!built).then_some((p, path, lang))
             })
@@ -321,7 +324,13 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     Lang::Go => golang::read(source, &go_package(&name, &go_mods, &path))?,
                     Lang::PowerBuilder => unreachable!("read below"),
                     Lang::Shallow(i) => crate::shallow::read(source, &crate::shallow::SPECS[i as usize])?,
+                    Lang::Sql => crate::sql::read(source)?,
                 };
+                // SQL in the strings of the code
+                let mut module = module;
+                if !matches!(lang, Lang::Shallow(_) | Lang::Sql) {
+                    crate::sql::find(&mut module);
+                }
                 Ok(vec![File { repo, is_test: is_test(&path), path, module, lang, within: String::new() }])
             })
             .collect::<Result<Vec<_>>>()?

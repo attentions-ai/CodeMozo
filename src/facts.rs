@@ -269,6 +269,40 @@ pub struct Module {
     /// The shallow tier: definitions made inside a block that a call is given, as a helper in a
     /// test: the line of each, and the first and last line of the block, the only place it is seen
     pub scoped: Vec<(Line, Line, Line)>,
+    /// Database tables and views that the file defines, as `CREATE TABLE` or Alembic's
+    /// `op.create_table`
+    pub table_defs: Vec<TableDef>,
+    /// Database tables that SQL in the file names
+    pub tables: Vec<TableUse>,
+}
+
+/// A database table or view that a file defines
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableDef {
+    /// As written, with its schema if it has one, as `harbor.berths`
+    pub name: String,
+    pub line: Line,
+    pub end: Line,
+}
+
+/// A database table that SQL names
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableUse {
+    /// As written, with its schema if it has one
+    pub name: String,
+    pub line: Line,
+    pub how: TableHow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableHow {
+    Read,
+    /// `INSERT`, `UPDATE` or `DELETE`
+    Write,
+    /// `ALTER TABLE`, `DROP TABLE` or an index
+    Change,
+    /// A foreign key: the table only names the other one
+    Refers,
 }
 
 /// The shallow tier: a name that a file uses or binds

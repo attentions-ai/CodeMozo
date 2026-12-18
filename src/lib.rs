@@ -20,6 +20,7 @@ pub mod php;
 pub mod python;
 pub mod score;
 pub mod shallow;
+pub mod sql;
 pub mod store;
 pub mod text;
 pub mod types;
