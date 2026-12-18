@@ -616,9 +616,15 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     Ok(Module { body, lines: source.lines().count() as Line, has_errors: tree.root_node().has_error(), uses, arity, extensions, scoped, ..Module::default() })
 }
 
-/// Quotes and spaces around a name or an import
+/// Quotes and spaces around a name or an import. A quote only at the end is part of the name, as
+/// Haskell's `foldl'`.
 fn clean(text: &str) -> String {
-    text.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`' | '<' | '>')).trim().to_string()
+    let text = text.trim();
+    let pairs = [('"', '"'), ('\'', '\''), ('`', '`'), ('<', '>')];
+    match pairs.iter().find(|(open, close)| text.len() > 1 && text.starts_with(*open) && text.ends_with(*close)) {
+        Some(_) => text[1..text.len() - 1].trim().to_string(),
+        None => text.to_string(),
+    }
 }
 
 /// The definitions as statements, each inside the one around it. A member of something that the
