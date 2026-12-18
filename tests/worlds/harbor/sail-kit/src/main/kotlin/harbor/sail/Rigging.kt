@@ -26,3 +26,12 @@ fun Sail.rig(mast: Mast): Rig = Rig(this, mast)  // => call ::Rig; call ::Rig.co
 fun Mast.rig(): Rig = Rig(Sail.of("jib"), this)  // => call ::Rig; call ::Rig.constructor; call src/main/kotlin/harbor/sail/Sail.kt::Sail.of; ref ::Mast; ref ::Rig
 
 fun weather(): Wind = Wind.CALM  // => field ::Wind.CALM; ref ::Wind
+
+val Mast.stay: Rig get() = Rig(Sail.of("stay"), this)  // => call ::Rig; call ::Rig.constructor; call src/main/kotlin/harbor/sail/Sail.kt::Sail.of; ref ::Mast; ref ::Rig
+
+open class Spar(open val length: Int)
+
+class Boom(length: Int) : Spar(length) {  // => inherits ::Spar; call ::Spar.constructor
+    override val length: Int
+        get() = super.length + 1  // => field ::Spar.length
+}

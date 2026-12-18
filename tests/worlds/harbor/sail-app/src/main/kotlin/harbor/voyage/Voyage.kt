@@ -8,6 +8,7 @@ import harbor.sail.Sail  // => import sail-kit:src/main/kotlin/harbor/sail/Sail.
 import harbor.sail.Sail.Companion.toSail  // => import sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.toSail
 import harbor.sail.Wind as Breeze  // => import sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Wind
 import harbor.sail.rig  // => import sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::rig
+import harbor.sail.stay  // => import sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::stay
 import harbor.sail.weather  // => import sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::weather
 
 class Voyage(private val crew: Int) {
@@ -19,6 +20,7 @@ class Voyage(private val crew: Int) {
         main.reef(1, true).name.length  // => call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.reef; field sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.name
         spare.rig(mast).sail.hoist()  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::rig; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist; field ::Voyage.spare; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.sail
         mast.rig().mast.height()  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Mast.height; call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::rig; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.mast
+        mast.stay.sail.hoist()  // => call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist; field sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Rig.sail; ref sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::stay
         "jib".toSail().size  // => call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.toSail; field sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.size
         Riggers.all().forEach { it.hoist() }  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Riggers.all; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.hoist
         Riggers.all().map { s -> s.reef(crew) }  // => call sail-kit:src/main/kotlin/harbor/sail/Rigging.kt::Riggers.all; call sail-kit:src/main/kotlin/harbor/sail/Sail.kt::Sail.reef; field ::Voyage.crew
