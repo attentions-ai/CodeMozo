@@ -45,6 +45,7 @@ pub fn read(source: &str) -> Result<Module> {
         spaces,
         shared: Vec::new(),
         package: None,
+        regions: Vec::new(),
     })
 }
 

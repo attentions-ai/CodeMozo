@@ -29,7 +29,7 @@ pub fn read(source: &str, path: &str) -> Result<Module> {
     // A file that exports nothing that this reader knows may use a way it does not know.
     let exports = Some(reader.exports.take()).filter(|e| !e.is_empty());
     let lines = source.lines().count() as Line;
-    Ok(Module { doc: None, body, lines, has_errors: root.has_error(), exports, spaces: Vec::new(), shared: Vec::new(), package: None })
+    Ok(Module { doc: None, body, lines, has_errors: root.has_error(), exports, spaces: Vec::new(), shared: Vec::new(), package: None, regions: Vec::new() })
 }
 
 struct Reader<'s> {

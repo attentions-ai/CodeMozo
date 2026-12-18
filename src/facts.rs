@@ -254,4 +254,6 @@ pub struct Module {
     pub shared: Vec<Stmt>,
     /// Go: the import path of the file's package, and the name that the package gives itself
     pub package: Option<(String, String)>,
+    /// C++: each namespace block, with its first and last lines
+    pub regions: Vec<(Line, Line, String)>,
 }

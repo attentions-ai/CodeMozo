@@ -1436,6 +1436,7 @@ impl<'a> Names<'a> {
             Lang::Rust => crate::rust::BUILTINS.contains(&name),
             Lang::Ruby => crate::ruby::BUILTINS.contains(&name.trim_start_matches(crate::ruby::ROOT)),
             Lang::C => crate::c::BUILTINS.contains(&name) || name.starts_with("__builtin_"),
+            Lang::Cpp => crate::c::BUILTINS.contains(&name) || crate::c::CPP_BUILTINS.contains(&name) || name.starts_with("__builtin_"),
             Lang::PowerBuilder => crate::powerbuilder::GLOBALS.contains(&name.to_lowercase().as_str()),
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex => false,
         }
@@ -1553,7 +1554,7 @@ impl<'a> Names<'a> {
             // A file's `using` directives and imports count in that file only.
             Lang::CSharp | Lang::Java | Lang::Php | Lang::Apex | Lang::Go | Lang::PowerBuilder | Lang::Kotlin => outside,
             // A header passes on what the headers it includes declare.
-            Lang::Rust | Lang::Ruby | Lang::C => false,
+            Lang::Rust | Lang::Ruby | Lang::C | Lang::Cpp => false,
         };
         if out.is_empty() && (hidden || !scope.names.contains_key(name)) && !quiet {
             for &(up, dotted, line) in &scope.stars {

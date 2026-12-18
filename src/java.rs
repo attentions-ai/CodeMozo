@@ -155,6 +155,7 @@ fn read_as(source: &str, spellings: Option<&Spellings>) -> Result<Module> {
         spaces,
         shared: Vec::new(),
         package: None,
+        regions: Vec::new(),
     })
 }
 

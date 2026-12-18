@@ -72,6 +72,7 @@ pub fn read(source: &str) -> Result<Module> {
         spaces: spaces.into_iter().map(|(name, space, _, arity)| (name, space, arity)).collect(),
         shared: reader.shared.take(),
         package: None,
+        regions: Vec::new(),
     })
 }
 
@@ -161,6 +162,7 @@ pub fn read_view(source: &str, path: &str) -> Result<Module> {
         spaces: vec![(name, view.space, view.arity)],
         shared: Vec::new(),
         package: None,
+        regions: Vec::new(),
     })
 }
 
