@@ -18,10 +18,12 @@ pub enum LinkKind {
     Web,
     /// SQL that reads, writes or changes a database table
     Table,
+    /// SQL that reads, writes or changes a column of a table
+    Column,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 9] = [
+    pub const ALL: [LinkKind; 10] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -31,6 +33,7 @@ impl LinkKind {
         LinkKind::Overrides,
         LinkKind::Web,
         LinkKind::Table,
+        LinkKind::Column,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -44,6 +47,7 @@ impl LinkKind {
             LinkKind::Overrides => "overrides",
             LinkKind::Web => "web",
             LinkKind::Table => "table",
+            LinkKind::Column => "column",
         }
     }
 
@@ -59,6 +63,9 @@ pub struct Map {
     pub links: Vec<Link>,
     pub unresolved: Vec<Unresolved>,
     pub questions: Vec<Question>,
+    /// Other names a symbol goes by: the table that a model class is, and the column, as
+    /// `berths.name`, that a field of it is
+    pub aliases: Vec<(SymId, String)>,
 }
 
 /// An address that is not in the code. Somebody who knows where it goes can say so.

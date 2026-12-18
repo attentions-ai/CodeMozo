@@ -7,4 +7,10 @@ namespace Harbor.Quay.Data;
 public class Berthing
 {
     public int Id { get; set; }
+
+    [Column("berth_no")]
+    public int Number { get; set; }
+
+    [NotMapped]
+    public string Label { get; set; }
 }

@@ -4,4 +4,4 @@ CREATE TABLE pilots (
     name text NOT NULL
 );
 
-CREATE INDEX pilots_by_name ON pilots (name);  -- => table ::pilots
+CREATE INDEX pilots_by_name ON pilots (name);  -- => table ::pilots; column ::pilots.name

@@ -325,6 +325,7 @@ impl<'a> Linker<'a> {
             links,
             unresolved,
             questions: web.questions.into_iter().chain(tables.questions).collect(),
+            aliases: tables.aliases.into_iter().map(|(s, name)| (real(s), name)).collect(),
         }
     }
 
@@ -2685,7 +2686,7 @@ impl<'a> Linker<'a> {
                         }
                         merge(&mut out, val);
                     }
-                    Kind::Module | Kind::Table => {}
+                    Kind::Module | Kind::Table | Kind::Column => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),

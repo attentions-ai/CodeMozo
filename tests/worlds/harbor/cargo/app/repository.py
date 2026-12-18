@@ -10,7 +10,7 @@ def is_known(ship: Ship) -> bool:  # => ref harbor-kit:harbor_kit/models/tables.
 
 
 # cargo uses the models of harbor-kit, so its SQL runs on their tables.
-CAPTAIN_OF = "SELECT c.name FROM captain c JOIN ship s ON s.captain_id = c.captain_id WHERE s.ship_id = :ship"  # => table harbor-kit:harbor_kit/models/tables.py::Captain; table harbor-kit:harbor_kit/models/tables.py::Ship
+CAPTAIN_OF = "SELECT c.name FROM captain c JOIN ship s ON s.captain_id = c.captain_id WHERE s.ship_id = :ship"  # => table harbor-kit:harbor_kit/models/tables.py::Captain; table harbor-kit:harbor_kit/models/tables.py::Ship; column harbor-kit:harbor_kit/models/tables.py::Captain.captain_id; column harbor-kit:harbor_kit/models/tables.py::Captain.name; column harbor-kit:harbor_kit/models/tables.py::Ship.captain_id; column harbor-kit:harbor_kit/models/tables.py::Ship.ship_id
 
 
 def plan(voyage: Voyage):  # => ref harbor-kit:harbor_kit/models/tables.py::Voyage

@@ -104,8 +104,12 @@ A few rules:
 
 Kinds: `import`, `call`, `ref` (passed as a value, type hint, decorator, constant), `relation` (a field
 or a foreign key that says how two database tables belong together), `table` (SQL that uses a table, or
-the model class that is the table), `inherits`, `overrides`, `web`, `field` (a read or a write of a field
-of a class, or of a property in C#).
+the model class that is the table), `column` (SQL that uses a column: the column of `CREATE TABLE` or of
+a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
+of a field of a class, or of a property in C#).
+
+Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
+whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.
 
 A field is where its class declares it. In Python, TypeScript, JavaScript and PHP, a method that sets
 `self.x` or `this.x` declares `x` too, if the class does not, and that first place is no use of it. In C#,

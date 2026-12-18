@@ -7,7 +7,7 @@
 //! the use stays unresolved, and the repository gets a question.
 
 use crate::ask::{Answer, Answers};
-use crate::facts::{Arg, Class, Expr, ExprKind, Line, Stmt, TableHow};
+use crate::facts::{Arg, Class, ColumnUse, Expr, ExprKind, Line, Stmt, TableHow};
 use crate::map::{AddressUse, Link, LinkKind, Question, Unresolved};
 use crate::names::{Def, Kind, Names, Step, SymId};
 use crate::world::{FileId, Lang, RepoId};
@@ -21,6 +21,8 @@ pub struct Followed {
     pub links: Vec<Link>,
     pub unresolved: Vec<Unresolved>,
     pub questions: Vec<Question>,
+    /// Other names of model classes and their fields: the table, and the column, as `berths.name`
+    pub aliases: Vec<(SymId, String)>,
 }
 
 /// A definition of a table
@@ -334,12 +336,68 @@ fn configuration(c: &Class) -> Option<(&Expr, Option<String>)> {
     Some((entity, table))
 }
 
-/// `links` are the links found so far: they show whose models a repository uses.
+/// What SQL in a file means by the name of a table
+enum Choice<'t> {
+    /// No table of the code has that name.
+    None,
+    /// The SQL is inside the definition of that table, as a model's query of its own table.
+    Inside(&'t Table),
+    /// The definitions that fit, and those that something shows the SQL runs on, each with the
+    /// place that shows it when it is not the repository's own
+    Fit(Vec<&'t Table>, Vec<(&'t Table, Option<Step>)>),
+}
+
+/// The tables, as code defines them, and what shows which database the SQL of a repository uses
+struct Tables<'t> {
+    n: &'t Names<'t>,
+    /// Every definition of each table, by its name in lower case
+    by_name: HashMap<String, Vec<Table>>,
+    /// The repositories whose models each repository uses, with the first place that shows it
+    uses_models: HashMap<(RepoId, RepoId), Step>,
+    answers: &'t Answers,
+}
+
+impl Tables<'_> {
+    fn answered(&self, repo: RepoId) -> Option<&Answer> {
+        self.answers.get(&self.n.world.repos[repo].name, DATABASE)
+    }
+
+    fn choose(&self, file: FileId, name: &str, from: SymId) -> Choice<'_> {
+        let (n, world) = (self.n, self.n.world);
+        let f = &world.files[file];
+        let (schema, bare) = split(name);
+        let Some(defs) = self.by_name.get(&bare) else { return Choice::None };
+        // SQL inside the definition of its own table, as a model's query of its own table or a
+        // table's key to itself, is no use of another.
+        let inside = |t: &&Table| std::iter::successors(Some(from), |&s| n.symbols[s].parent).any(|s| s == t.symbol);
+        if let Some(t) = defs.iter().find(inside) {
+            return Choice::Inside(t);
+        }
+        // A table that only tests define is not one that the code outside tests uses.
+        let test_only = |t: &Table| world.files[n.symbols[t.symbol].file].is_test && !f.is_test;
+        let fits = |t: &&Table| !test_only(t) && (schema.is_none() || t.schema.is_none() || t.schema == schema);
+        let fit: Vec<&Table> = defs.iter().filter(fits).collect();
+        // The first of these that shows a database: the repository's own tables, the user's
+        // answer, the models it uses
+        let own: Vec<&Table> = fit.iter().copied().filter(|t| t.repo == f.repo).collect();
+        let own: Vec<(&Table, Option<Step>)> = nearest(n, file, own).into_iter().map(|t| (t, None)).collect();
+        let chosen = if !own.is_empty() {
+            own
+        } else if let Some(Answer::Goes { repo, .. }) = self.answered(f.repo) {
+            fit.iter().filter(|t| world.repos[t.repo].name == *repo).map(|t| (*t, None)).collect()
+        } else {
+            fit.iter().filter_map(|t| Some((*t, Some(self.uses_models.get(&(f.repo, t.repo))?.clone())))).collect()
+        };
+        Choice::Fit(fit, chosen)
+    }
+}
+
+/// `links` are the links found so far: they show whose models a repository uses, and the parents
+/// of model classes.
 pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     let world = n.world;
     let repo_of = |s: SymId| world.files[n.symbols[s].file].repo;
-    // Every definition of each table, by its name in lower case
-    let mut tables: HashMap<String, Vec<Table>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<Table>> = HashMap::new();
     let mut model_files: HashSet<FileId> = HashSet::new();
     let models = model_tables(n, links);
     for (id, s) in n.symbols.iter().enumerate() {
@@ -353,15 +411,14 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         };
         for name in names {
             let (schema, bare) = split(&name);
-            tables.entry(bare).or_default().push(Table { symbol: id, repo: repo_of(id), schema });
+            by_name.entry(bare).or_default().push(Table { symbol: id, repo: repo_of(id), schema });
         }
         model_files.insert(s.file);
     }
     let mut out = Followed::default();
-    if tables.is_empty() {
+    if by_name.is_empty() {
         return out;
     }
-    // The repositories whose models each repository uses, with the first place that shows it
     let mut uses_models: HashMap<(RepoId, RepoId), Step> = HashMap::new();
     for l in links {
         let to = n.symbols[l.to].file;
@@ -371,7 +428,9 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
             uses_models.entry((from_repo, to_repo)).or_insert(step);
         }
     }
-    let answered = |repo: RepoId| -> Option<&Answer> { answers.get(&world.repos[repo].name, DATABASE) };
+    let tables = Tables { n, by_name, uses_models, answers };
+    let columns = Columns::new(n, links, &models);
+    out.aliases = columns.aliases(n, &models);
     let mut questions: BTreeMap<RepoId, (Vec<AddressUse>, BTreeMap<RepoId, BTreeSet<String>>)> = BTreeMap::new();
     let mut by_file: Vec<Vec<SymId>> = vec![Vec::new(); world.files.len()];
     for (id, s) in n.symbols.iter().enumerate() {
@@ -379,35 +438,13 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     }
     for (file, f) in world.files.iter().enumerate() {
         for used in &f.module.tables {
-            let (schema, bare) = split(&used.name);
-            let Some(defs) = tables.get(&bare) else { continue };
             let from = holder(n, &by_file[file], file, used.line);
-            // SQL inside the definition of its own table, as a model's query of its own table or a
-            // table's key to itself, is no use of another.
-            let inside = |t: &Table| std::iter::successors(Some(from), |&s| n.symbols[s].parent).any(|s| s == t.symbol);
-            if defs.iter().any(inside) {
-                continue;
-            }
-            // A table that only tests define is not one that the code outside tests uses.
-            let test_only = |t: &Table| world.files[n.symbols[t.symbol].file].is_test && !f.is_test;
-            let fits = |t: &&Table| !test_only(t) && (schema.is_none() || t.schema.is_none() || t.schema == schema);
-            let fit: Vec<&Table> = defs.iter().filter(fits).collect();
+            let Choice::Fit(fit, chosen) = tables.choose(file, &used.name, from) else { continue };
             if fit.is_empty() {
                 continue;
             }
             let here = Step { file, line: used.line, what: "SQL names the table" };
             let kind = if used.how == TableHow::Refers { LinkKind::Relation } else { LinkKind::Table };
-            // The first of these that shows a database: the repository's own tables, the user's
-            // answer, the models it uses
-            let own: Vec<&Table> = fit.iter().copied().filter(|t| t.repo == f.repo).collect();
-            let own: Vec<(&Table, Option<Step>)> = nearest(n, file, own).into_iter().map(|t| (t, None)).collect();
-            let chosen = if !own.is_empty() {
-                own
-            } else if let Some(Answer::Goes { repo, .. }) = answered(f.repo) {
-                fit.iter().filter(|t| world.repos[t.repo].name == *repo).map(|t| (*t, None)).collect()
-            } else {
-                fit.iter().filter_map(|t| Some((*t, Some(uses_models.get(&(f.repo, t.repo))?.clone())))).collect()
-            };
             let linked = !chosen.is_empty();
             for (t, through) in chosen {
                 let def = &n.symbols[t.symbol];
@@ -417,9 +454,10 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
                     .collect();
                 out.links.push(Link { from, to: t.symbol, kind, line: used.line, likely: true, proof });
             }
-            if linked || answered(f.repo).is_some() {
+            if linked || tables.answered(f.repo).is_some() {
                 continue;
             }
+            let (_, bare) = split(&used.name);
             let elsewhere: BTreeSet<&str> = fit.iter().map(|t| world.repos[t.repo].name.as_str()).collect();
             let why = format!("the table is defined in {}, and which database this SQL runs on is not known", elsewhere.into_iter().collect::<Vec<_>>().join(", "));
             out.unresolved.push(Unresolved { from, line: used.line, name: used.name.clone(), why, maybe: fit.iter().map(|t| t.symbol).collect() });
@@ -429,6 +467,10 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
                 choices.entry(t.repo).or_default().insert(bare.clone());
             }
         }
+        for used in &f.module.columns {
+            let from = holder(n, &by_file[file], file, used.line);
+            columns.follow(&tables, file, from, used, &mut out);
+        }
     }
     for (repo, (uses, choices)) in questions {
         // The repository that defines the most of the tables first
@@ -437,6 +479,266 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         out.questions.push(Question { repo, name: DATABASE.to_string(), uses, choices: ranked.into_iter().map(|(_, r)| r.to_string()).collect() });
     }
     out
+}
+
+/// The columns of each table, by their names in lower case
+struct Columns {
+    /// The columns that a table's definition has: `CREATE TABLE`, or the fields of a model class
+    /// and of its parents
+    of: HashMap<SymId, Vec<(String, SymId)>>,
+    /// Columns that a migration adds to a table of its repository, by the table's name in lower
+    /// case
+    added: HashMap<(RepoId, String), Vec<(String, SymId)>>,
+}
+
+impl Columns {
+    fn new(n: &Names, links: &[Link], models: &HashMap<SymId, Vec<String>>) -> Columns {
+        let mut of: HashMap<SymId, Vec<(String, SymId)>> = HashMap::new();
+        let mut added: HashMap<(RepoId, String), Vec<(String, SymId)>> = HashMap::new();
+        let mut fields: HashMap<(SymId, &str), SymId> = HashMap::new();
+        for (id, s) in n.symbols.iter().enumerate() {
+            match (s.kind, s.parent) {
+                (Kind::Column, Some(table)) if n.symbols[table].kind == Kind::Table => {
+                    of.entry(table).or_default().push((s.name().to_lowercase(), id));
+                }
+                (Kind::Column, _) => {
+                    let table = s.qual.rsplit_once('.').map_or("", |(t, _)| t);
+                    let repo = n.world.files[s.file].repo;
+                    added.entry((repo, split(table).1)).or_default().push((s.name().to_lowercase(), id));
+                }
+                (Kind::Variable, Some(class)) if n.symbols[class].kind == Kind::Class => drop(fields.insert((class, s.name()), id)),
+                _ => {}
+            }
+        }
+        let mut parents: HashMap<SymId, Vec<SymId>> = HashMap::new();
+        for l in links.iter().filter(|l| l.kind == LinkKind::Inherits) {
+            parents.entry(l.from).or_default().push(l.to);
+        }
+        for &model in models.keys() {
+            // The model, then its parents, as a mixin that holds the columns every model has
+            let (mut next, mut seen, mut columns) = (vec![model], HashSet::from([model]), Vec::new());
+            while let Some(class) = next.pop() {
+                columns.extend(model_columns(n, class, &fields));
+                next.extend(parents.get(&class).into_iter().flatten().copied().filter(|p| seen.insert(*p)));
+            }
+            of.insert(model, columns);
+        }
+        Columns { of, added }
+    }
+
+    /// The other names of model classes and of their fields: the table that a class is, and the
+    /// column, as `berths.name`, that a field is
+    fn aliases(&self, n: &Names, models: &HashMap<SymId, Vec<String>>) -> Vec<(SymId, String)> {
+        let mut out = BTreeSet::new();
+        for (&model, tables) in models {
+            for table in tables {
+                out.insert((model, table.clone()));
+                for (column, field) in self.of.get(&model).into_iter().flatten() {
+                    if n.symbols[*field].kind == Kind::Variable {
+                        out.insert((*field, format!("{table}.{column}")));
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// The columns of that name in a definition of a table, as SQL in `file` names the table
+    fn in_table(&self, n: &Names, t: &Table, table: &str, column: &str) -> Vec<SymId> {
+        let named = |list: &Vec<(String, SymId)>| list.iter().filter(|(c, _)| c == column).map(|(_, s)| *s).collect::<Vec<_>>();
+        let own = self.of.get(&t.symbol).map(named).unwrap_or_default();
+        if !own.is_empty() || n.symbols[t.symbol].kind == Kind::Class {
+            return own;
+        }
+        self.added.get(&(t.repo, split(table).1)).map(named).unwrap_or_default()
+    }
+
+    /// Links a column that SQL names to its table's column. A column named without its table is
+    /// in the innermost query that has a table with that column.
+    fn follow(&self, tables: &Tables, file: FileId, from: SymId, used: &ColumnUse, out: &mut Followed) {
+        let n = tables.n;
+        let column = used.name.to_lowercase();
+        for (level, names) in used.tables.iter().enumerate() {
+            let mut unknown = used.unknown.get(level).copied().unwrap_or(true);
+            // Each column found, with its table as the SQL names it
+            let mut found: Vec<(&str, SymId, Option<Step>)> = Vec::new();
+            for name in names {
+                let chosen = match tables.choose(file, name, from) {
+                    Choice::None => Vec::new(),
+                    // The definition of a table names its own columns, as a key or a check.
+                    Choice::Inside(t) if !in_code(n, from, t.symbol) => return,
+                    Choice::Inside(t) => vec![(t, None)],
+                    Choice::Fit(_, chosen) => chosen,
+                };
+                if chosen.is_empty() {
+                    unknown = true;
+                }
+                for (t, through) in chosen {
+                    for c in self.in_table(n, t, name, &column) {
+                        found.push((name, c, through.clone()));
+                    }
+                }
+            }
+            if found.is_empty() {
+                if unknown {
+                    return;
+                }
+                continue;
+            }
+            let in_tables: BTreeSet<String> = found.iter().map(|(t, ..)| split(t).1).collect();
+            if in_tables.len() > 1 && !used.every {
+                let why = format!("the column is in more than one of the tables {}", in_tables.into_iter().collect::<Vec<_>>().join(", "));
+                out.unresolved.push(Unresolved { from, line: used.line, name: used.name.clone(), why, maybe: found.iter().map(|f| f.1).collect() });
+                return;
+            }
+            let kind = if used.how == TableHow::Refers { LinkKind::Relation } else { LinkKind::Column };
+            let here = Step { file, line: used.line, what: "SQL names the column" };
+            for (_, c, through) in found {
+                let def = &n.symbols[c];
+                let proof = std::iter::once(here.clone())
+                    .chain(through)
+                    .chain([Step { file: def.file, line: def.line, what: "the column is defined here" }])
+                    .collect();
+                out.links.push(Link { from, to: c, kind, line: used.line, likely: true, proof });
+            }
+            return;
+        }
+    }
+}
+
+/// Whether SQL in `from`, inside the definition of a table, is in code that runs, as a method of a
+/// model, and not a part of the definition itself
+fn in_code(n: &Names, from: SymId, table: SymId) -> bool {
+    std::iter::successors(Some(from), |&s| n.symbols[s].parent)
+        .take_while(|&s| s != table)
+        .any(|s| matches!(n.symbols[s].kind, Kind::Function | Kind::Method))
+}
+
+/// The columns that the fields of a model class are, with each name the column can go by
+fn model_columns(n: &Names, class: SymId, fields: &HashMap<(SymId, &str), SymId>) -> Vec<(String, SymId)> {
+    let s = &n.symbols[class];
+    let lang = n.world.files[s.file].lang;
+    let Some(Def::Class(c)) = s.defs.iter().find(|d| matches!(d, Def::Class(_))) else { return Vec::new() };
+    let mut out = Vec::new();
+    // The annotations of a field come before it.
+    let mut notes: Vec<&Expr> = Vec::new();
+    for stmt in &c.body {
+        match stmt {
+            Stmt::Expr(e) => notes.push(e),
+            Stmt::Assign { targets, hint, value } => {
+                if let [Expr { kind: ExprKind::Name(field), .. }] = &targets[..]
+                    && let Some(&symbol) = fields.get(&(class, field.as_str()))
+                {
+                    for column in column_names(lang, field, hint.as_ref(), value.as_ref(), &notes) {
+                        out.push((column.to_lowercase(), symbol));
+                    }
+                }
+                notes.clear();
+            }
+            _ => notes.clear(),
+        }
+    }
+    out
+}
+
+/// The name of an annotation, a decorator or an attribute, with what it is given
+fn annotation(e: &Expr) -> Option<(&str, &[Expr], &[Arg])> {
+    match &e.kind {
+        ExprKind::Other(parts) => Some((parts.first().and_then(last_name)?, &parts[1..], &[])),
+        ExprKind::Call(callee, args) => Some((last_name(callee)?, &[], args)),
+        ExprKind::Name(name) | ExprKind::Attr(_, name) => Some((name, &[], &[])),
+        _ => None,
+    }
+}
+
+/// TypeORM's decorators of a column
+const TYPEORM_COLUMNS: [&str; 8] = [
+    "Column",
+    "PrimaryColumn",
+    "PrimaryGeneratedColumn",
+    "CreateDateColumn",
+    "UpdateDateColumn",
+    "DeleteDateColumn",
+    "VersionColumn",
+    "ObjectIdColumn",
+];
+
+/// The names of the column that a field of a model class is. None when it is no column, as a
+/// relation to many rows.
+fn column_names(lang: Lang, field: &str, hint: Option<&Expr>, value: Option<&Expr>, notes: &[&Expr]) -> Vec<String> {
+    let note = |names: &[&str]| notes.iter().find_map(|e| annotation(e).filter(|(name, ..)| names.contains(name)));
+    let given = |names: &[&str]| note(names).and_then(|(_, parts, args)| named(parts, args, "name")).map(str::to_string);
+    match lang {
+        Lang::Python => python_column(field, hint, value),
+        // JPA, where Spring names a column `berth_id` after the field `berthId`
+        Lang::Java | Lang::Kotlin => {
+            if note(&["Transient", "OneToMany", "ManyToMany"]).is_some() {
+                return Vec::new();
+            }
+            if let Some(name) = given(&["Column", "JoinColumn"]) {
+                return vec![name];
+            }
+            if note(&["ManyToOne", "OneToOne"]).is_some() {
+                return named_after(field).into_iter().map(|f| format!("{f}_id")).collect();
+            }
+            named_after(field)
+        }
+        Lang::TypeScript => {
+            if let Some(name) = given(&["JoinColumn"]) {
+                return vec![name];
+            }
+            if note(&["ManyToOne", "OneToOne"]).is_some() {
+                return vec![format!("{field}Id"), format!("{}_id", named_after(field)[0])];
+            }
+            if note(&TYPEORM_COLUMNS).is_none() {
+                return Vec::new();
+            }
+            given(&TYPEORM_COLUMNS).map_or_else(|| named_after(field), |name| vec![name])
+        }
+        // Entity Framework: every property, but a collection of other rows
+        Lang::CSharp => {
+            if note(&["NotMapped", "NotMappedAttribute"]).is_some() {
+                return Vec::new();
+            }
+            let column = note(&["Column", "ColumnAttribute"]).and_then(|(_, _, args)| args.iter().find(|a| a.name.is_none()).and_then(|a| text(&a.value)));
+            if let Some(name) = column {
+                return vec![name.to_string()];
+            }
+            let many = ["ICollection", "IList", "List", "IEnumerable", "HashSet", "ISet", "IReadOnlyCollection"];
+            if hint.and_then(last_name).is_some_and(|h| many.contains(&h.split('`').next().unwrap_or(h))) {
+                return Vec::new();
+            }
+            vec![field.to_string()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// SQLAlchemy's `Column` and `mapped_column`, `Mapped[...]`, SQLModel's fields, and Django's
+fn python_column(field: &str, hint: Option<&Expr>, value: Option<&Expr>) -> Vec<String> {
+    if field.starts_with("__") {
+        return Vec::new();
+    }
+    let keyword = |args: &[Arg], key: &str| args.iter().find(|a| a.name.as_deref() == Some(key)).and_then(|a| text(&a.value)).map(str::to_string);
+    let Some(value) = value else {
+        // `name: Mapped[str]`, and a field of SQLModel
+        return match hint.and_then(last_name) {
+            Some("ClassVar") | None => Vec::new(),
+            Some(_) => vec![field.to_string()],
+        };
+    };
+    let ExprKind::Call(callee, args) = &value.kind else { return Vec::new() };
+    match last_name(callee).unwrap_or_default() {
+        "Column" | "mapped_column" => {
+            let first = args.iter().find(|a| a.name.is_none()).and_then(|a| text(&a.value)).map(str::to_string);
+            vec![first.or_else(|| keyword(args, "name")).unwrap_or_else(|| field.to_string())]
+        }
+        // Django keeps a key to another row in `ship_id`.
+        "ForeignKey" | "OneToOneField" => vec![keyword(args, "db_column").unwrap_or_else(|| format!("{field}_id"))],
+        "ManyToManyField" => Vec::new(),
+        name if name.ends_with("Field") => vec![keyword(args, "db_column").unwrap_or_else(|| field.to_string())],
+        _ => Vec::new(),
+    }
 }
 
 /// Of a repository's own definitions of a table, the ones nearest to the SQL that names it: in its

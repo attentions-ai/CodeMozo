@@ -4,4 +4,4 @@ CREATE TABLE bookings (
     day date
 );
 
-INSERT INTO bookings (crane_id, day) VALUES (1, current_date);  -- => table ::bookings
+INSERT INTO bookings (crane_id, day) VALUES (1, current_date);  -- => table ::bookings; column ::bookings.crane_id; column ::bookings.day

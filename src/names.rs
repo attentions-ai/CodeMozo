@@ -17,6 +17,9 @@ pub enum Kind {
     Variable,
     /// A database table or view
     Table,
+    /// A column of a table, as SQL or a migration defines it. A field of a model class is a
+    /// variable.
+    Column,
 }
 
 impl Kind {
@@ -28,6 +31,7 @@ impl Kind {
             Kind::Method => "method",
             Kind::Variable => "variable",
             Kind::Table => "table",
+            Kind::Column => "column",
         }
     }
 }
@@ -1507,6 +1511,19 @@ impl<'a> Names<'a> {
             }
             let qual = table.name.clone();
             self.symbols.push(Symbol { file, qual, kind: Kind::Table, line: table.line, end: table.end, parent: Some(module), defs: vec![Def::Table] });
+        }
+        // A column is in its table, when the file defines it, or else at the top of the file, as
+        // `ADD COLUMN` in a migration. A column that the file defines again is the first one.
+        for column in &self.world.files[file].module.column_defs {
+            let table = (module..self.symbols.len())
+                .find(|&s| self.symbols[s].kind == Kind::Table && self.symbols[s].file == file && self.symbols[s].qual.eq_ignore_ascii_case(&column.table));
+            let qual = format!("{}.{}", table.map_or(column.table.as_str(), |t| self.symbols[t].qual.as_str()), column.name);
+            let again = (module..self.symbols.len()).any(|s| self.symbols[s].kind == Kind::Column && self.symbols[s].file == file && self.symbols[s].qual.eq_ignore_ascii_case(&qual));
+            if again {
+                continue;
+            }
+            let parent = Some(table.unwrap_or(module));
+            self.symbols.push(Symbol { file, qual, kind: Kind::Column, line: column.line, end: column.line, parent, defs: vec![Def::Table] });
         }
     }
 
