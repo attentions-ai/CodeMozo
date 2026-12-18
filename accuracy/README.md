@@ -81,6 +81,7 @@ with these arguments after the image name.
 | `apex` | apex | `/corpus /out <group> ...` | Add `--tmpfs /work`. See below for the groups. |
 | `c` | c, cpp | `/corpus /out c` or `/corpus /out cpp` | Options below. |
 | `cs` | cs | `/corpus /out` | |
+| `dart` | dart | `/corpus /out` | Finds the packages by their `pubspec.yaml`. One outside the corpus is not found. |
 | `go` | go | `/corpus /out` | |
 | `java` | java | `/corpus /out` | |
 | `kotlin` | kotlin | `/corpus /out` | Reads the Java files beside the Kotlin ones. Writes `twins.tsv` too. |
