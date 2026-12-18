@@ -573,6 +573,10 @@ fn in_expr(expr: &Expr, found: &mut Found) {
         foreign_key(callee, args, expr.line, found);
         core_table(callee, args, expr, found);
     }
+    // A function written inside the expression, as `rows.map(r => { ... })`
+    if let ExprKind::Func(f) = &expr.kind {
+        in_body(&f.body, found);
+    }
     for part in expr.parts() {
         in_expr(part, found);
     }
