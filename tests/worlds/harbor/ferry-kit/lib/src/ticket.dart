@@ -30,3 +30,18 @@ class Bundle<T> {
 
   Bundle.of(this.tickets);  // => field ::Bundle.tickets
 }
+
+/// What a ticket says on its face. Each kind of ticket writes it down its own way.
+abstract class Face {
+  String get seat;
+}
+
+/// A face printed on paper: its field is the getter of Face.
+class PrintedFace extends Face {  // => inherits ::Face
+  @override
+  final String seat;
+
+  PrintedFace(this.seat);  // => call ::Face; field ::PrintedFace.seat
+
+  String read() => 'seat $seat';  // => field ::PrintedFace.seat
+}

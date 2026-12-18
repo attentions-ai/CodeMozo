@@ -32,6 +32,8 @@ class Crossing {
   // `compareTo` is dart:core's, which Stub takes from Comparable: not PaperStub's.
   bool before(Stub a, Stub b) => a.compareTo(b) < 0;  // => ref ferry-kit:lib/src/ticket.dart::Stub
 
+  String seatOf(Face face) => face.seat;  // => ref ferry-kit:lib/src/ticket.dart::Face; ref ferry-kit:lib/src/ticket.dart::Face.seat
+
   Future<void> run() async {
     final ticket = await sell(1);  // => call ::Crossing.sell
     print('${ticket.price} for ${route.label()}');  // => call ferry-kit:lib/src/route.dart::RouteTimes.label; field ::Crossing.route; ref ferry-kit:lib/src/ticket.dart::Ticket.price
@@ -39,6 +41,7 @@ class Crossing {
       ..depart()  // => call ferry-kit:lib/src/ferry.dart::Ferry.depart
       ..moor();  // => call ferry-kit:lib/src/ferry.dart::Ferry.moor
     soundHorn(2);  // => call ferry-kit:lib/src/vessel.dart::soundHorn
+    print(PrintedFace('4A').seat);  // => call ferry-kit:lib/src/ticket.dart::PrintedFace; call ferry-kit:lib/src/ticket.dart::PrintedFace.constructor; field ferry-kit:lib/src/ticket.dart::PrintedFace.seat
     print(route.reverse.label());  // => call ferry-kit:lib/src/route.dart::RouteTimes.label; field ::Crossing.route; ref ferry-kit:lib/src/route.dart::RouteBack.reverse
     print(Bundle<Ticket>.of(tickets));  // => call ferry-kit:lib/src/ticket.dart::Bundle.of; field ::Crossing.tickets; ref ferry-kit:lib/src/ticket.dart::Bundle; ref ferry-kit:lib/src/ticket.dart::Ticket
     Ferry.fromJson({'name': 'Gull'}).lowest.load(3);  // => call ferry-kit:lib/src/ferry.dart::Deck.load; call ferry-kit:lib/src/ferry.dart::Ferry.fromJson; ref ferry-kit:lib/src/ferry.dart::Ferry.lowest

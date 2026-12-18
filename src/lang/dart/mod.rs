@@ -39,6 +39,8 @@ pub static SPEC: Spec = Spec {
     extensions: true,
     declares: true,
     java_types: true,
+    // A field of a class is what its name means there, also when a parent declares a getter of that name.
+    fields_apart: true,
     methods: Some(method),
     passes_items: Some(passes_items),
     // A method that a class and its parents lack is never one of its children.
