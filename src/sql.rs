@@ -297,6 +297,7 @@ fn in_expr(expr: &Expr, found: &mut Found) {
     if let ExprKind::Call(callee, args) = &expr.kind {
         migration(callee, args, expr, found);
         foreign_key(callee, args, expr.line, found);
+        core_table(callee, args, expr, found);
     }
     for part in expr.parts() {
         in_expr(part, found);
@@ -340,6 +341,26 @@ fn joined(expr: &Expr) -> Option<String> {
             Some(format!("{left}{}{right}", "\n".repeat(gap)))
         }
         _ => None,
+    }
+}
+
+/// SQLAlchemy Core: `Table("berths", metadata, Column(...))` defines a table. With `autoload_with`
+/// it reads one that is defined elsewhere.
+fn core_table(callee: &Expr, args: &[Arg], call: &Expr, found: &mut Found) {
+    if !matches!(&callee.kind, ExprKind::Name(n) | ExprKind::Attr(_, n) if n == "Table") {
+        return;
+    }
+    let mut plain = args.iter().filter(|a| a.name.is_none());
+    let (Some(Arg { value: Expr { kind: ExprKind::Text(name), .. }, .. }), Some(_)) = (plain.next(), plain.next()) else { return };
+    let schema = args.iter().find(|a| a.name.as_deref() == Some("schema"));
+    let name = match schema.map(|a| &a.value.kind) {
+        Some(ExprKind::Text(schema)) => format!("{schema}.{name}"),
+        _ => name.clone(),
+    };
+    let reads = args.iter().any(|a| matches!(a.name.as_deref(), Some("autoload_with" | "autoload")));
+    match reads {
+        true => found.uses.push(TableUse { name, line: call.line, how: TableHow::Read }),
+        false => found.defs.push(TableDef { name, line: call.line, end: call.last_line() }),
     }
 }
 
