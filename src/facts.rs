@@ -55,6 +55,67 @@ pub enum ExprKind {
     Other(Vec<Expr>),
 }
 
+impl Stmt {
+    /// The expressions directly in this statement, and the bodies of statements inside it, the
+    /// bodies of functions and classes too
+    pub fn parts(&self) -> (Vec<&Expr>, Vec<&[Stmt]>) {
+        let mut exprs: Vec<&Expr> = Vec::new();
+        let mut bodies: Vec<&[Stmt]> = Vec::new();
+        match self {
+            Stmt::Import { .. } | Stmt::From { .. } | Stmt::Global(_) | Stmt::Jump => {}
+            Stmt::Assign { targets, hint, value } => {
+                exprs.extend(targets);
+                exprs.extend(hint);
+                exprs.extend(value);
+            }
+            Stmt::Change(a, b) => exprs.extend([a, b]),
+            Stmt::Delete(all) | Stmt::Raise(all) => exprs.extend(all),
+            Stmt::Expr(e) => exprs.push(e),
+            Stmt::Return(e, _) => exprs.extend(e),
+            Stmt::If { test, body, other } | Stmt::While { test, body, other } => {
+                exprs.push(test);
+                bodies.extend([&body[..], &other[..]]);
+            }
+            Stmt::For { target, over, body, other } => {
+                exprs.extend([target, over]);
+                bodies.extend([&body[..], &other[..]]);
+            }
+            Stmt::With { items, body } => {
+                for (e, name) in items {
+                    exprs.push(e);
+                    exprs.extend(name);
+                }
+                bodies.push(body);
+            }
+            Stmt::Try { body, catches, other, last } => {
+                bodies.extend([&body[..], &other[..], &last[..]]);
+                for c in catches {
+                    exprs.extend(&c.error);
+                    bodies.push(&c.body);
+                }
+            }
+            Stmt::Match { subject, cases } => {
+                exprs.push(subject);
+                for (patterns, body) in cases {
+                    exprs.extend(patterns);
+                    bodies.push(body);
+                }
+            }
+            Stmt::Function(f) => {
+                exprs.extend(f.decorators.iter());
+                exprs.extend(f.params.iter().filter_map(|p| p.default.as_ref()));
+                bodies.push(&f.body);
+            }
+            Stmt::Class(c) => {
+                exprs.extend(c.decorators.iter());
+                exprs.extend(c.bases.iter().map(|a| &a.value));
+                bodies.push(&c.body);
+            }
+        }
+        (exprs, bodies)
+    }
+}
+
 impl Expr {
     /// The expressions directly inside this one
     pub fn parts(&self) -> Vec<&Expr> {
