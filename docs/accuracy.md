@@ -125,6 +125,42 @@ checked links was wrong.
 Graphify reads none of Haskell, OCaml, R, Dart, Erlang, Elm and F#. In Swift CBM links more of all calls than
 CodeZen, but about a quarter of its Swift links are wrong.
 
+## Databases
+
+Links from SQL to the table it uses, and from a foreign key to the table it points to.
+
+- **The judge** is a checker written only for this test. It reads SQL with [sqlglot](https://github.com/tobymao/sqlglot),
+  a parser of SQL that CodeZen does not use, Python with Python's own parser, and the strings and model annotations of
+  C#, Java and TypeScript with a scanner of its own. It shares no code with CodeZen. It follows the same rules for
+  which table a name means, given in [the design](design.md#databases), so it checks the reading, not the rules.
+- **The code**, listed [at the end](#the-repositories):
+  - **CKAN**: CKAN and nine of its extensions, with the FastAPI full-stack template. Python with SQLAlchemy and
+    Alembic, and SQL files.
+  - **Sample databases**: pagila, and sakila written for many database systems. SQL files over 200 KB, which hold
+    only rows of data, were left out.
+  - **Models**: TypeORM, djangoproject.com, eShopOnWeb, Spring PetClinic and the NestJS RealWorld example. Models
+    in TypeScript, Django, Entity Framework and JPA.
+- **Found** counts the uses the judge names. CBM keeps no line for its table links, so all three
+  tools are also counted by file and table: a tool finds a use when it links that file to that table.
+
+Each cell is CodeZen / Graphify / CBM. Graphify was run with its optional grammar for SQL.
+
+| Code | Uses | Found at the line | Found by file and table |
+|---|---:|---|---|
+| CKAN | 938 | 100 / 0.1 / - | 100 / 0.3 / 0.3 |
+| Sample databases | 704 | 99.1 / 10.5 / - | 100 / 17.2 / 88.2 |
+| Models | 474 | 100 / 1.1 / - | 100 / 9.4 / 24.5 |
+
+- **Between repositories.** In CKAN, 47 uses go from an extension to a table that CKAN defines. CodeZen links all
+  of them to that table.
+- **Wrong.** The judge cannot read every statement, such as SQL written for one database system only, so it cannot
+  decide all of CodeZen's links. Those it could not decide were checked by hand: all 32 in CKAN, and 30 in the
+  sample databases and 25 in the models code, picked at random. None was wrong.
+- **Missed.** The 6 uses CodeZen misses are `CREATE TABLE ... PARTITION OF payment` in pagila: the grammar of SQL
+  that CodeZen uses drops the name of the parent table.
+- **Only SQL files.** Graphify and CBM linked tables only from `.sql` files here, not from SQL in the code or from
+  model classes.
+
 ## Where the others are ahead
 
 - **More languages.** Graphify reads about 40 and CBM lists about 165. CodeZen reads 31.
@@ -170,5 +206,9 @@ Each link opens the version that was read, where it was recorded.
 - **Julia**: [JuliaData/DataFrames.jl](https://github.com/JuliaData/DataFrames.jl), [FluxML/Flux.jl](https://github.com/FluxML/Flux.jl)
 - **Objective-C**: [AFNetworking/AFNetworking](https://github.com/AFNetworking/AFNetworking), [SDWebImage/SDWebImage](https://github.com/SDWebImage/SDWebImage)
 - **F#**: [fsprojects/Argu](https://github.com/fsprojects/Argu), [giraffe-fsharp/Giraffe](https://github.com/giraffe-fsharp/Giraffe)
+- **Databases**: ckan/ckan, ckan/ckanext-harvest, ckan/ckanext-spatial, ckan/ckanext-xloader, ckan/ckanext-pages,
+  ckan/ckanext-showcase, ckan/ckanext-dcat, ckan/ckanext-archiver, ckan/ckanext-qa, ckan/ckanext-issues,
+  fastapi/full-stack-fastapi-template, devrimgunduz/pagila, jOOQ/sakila, typeorm/typeorm and django/djangoproject.com,
+  as they were on 18 December 2026, with eShopOnWeb, Spring PetClinic and the NestJS RealWorld example as listed above.
 
 The scripts that ran the judges and the scorer are not in this repository yet.
