@@ -842,7 +842,15 @@ impl<'a> Linker<'a> {
             return;
         }
         let parents = self.order(class);
-        let above = parents.classes.iter().skip(1).find_map(|c| self.n.member(*c, &f.name));
+        // The other parts of a class are the class: a method there is no parent's.
+        let group: Vec<SymId> = std::iter::once(class).chain(self.n.parts_of(class).iter().copied()).collect();
+        let above = parents
+            .classes
+            .iter()
+            .skip(1)
+            .filter(|c| !group.contains(c))
+            .find_map(|c| self.n.member(*c, &f.name))
+            .filter(|m| !self.n.symbols[*m].parent.is_some_and(|p| group.contains(&p)));
         // C# and Java: a method that takes other parameters is an overload, and overrides nothing.
         let count = f.params.iter().filter(|p| p.name != "this").count();
         let same = |m: SymId| {
