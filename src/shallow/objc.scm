@@ -6,7 +6,8 @@
 (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @def.function
 
 (call_expression function: (identifier) @name) @call
-(message_expression receiver: (_) @receiver method: (identifier) @name) @call
+; `[w spin:1 with:2]` is one call, of `spin:with:`
+(message_expression receiver: (_) @receiver . method: (identifier) @name) @call
 
 (preproc_include path: (string_literal (string_content) @import))
 

@@ -55,6 +55,8 @@ pub struct Spec {
     /// Functions are told apart by how many arguments they take, as Erlang's `f/1` and `f/2`: a
     /// definition is named so, and a call finds the one that takes as many as it gives
     pub arity: bool,
+    /// A method is named by all the parts of its selector, as Objective-C's `spin:with:`
+    pub selectors: bool,
 }
 
 macro_rules! grammar {
@@ -85,6 +87,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["lambda_literal"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "scala",
@@ -104,6 +107,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["block", "indented_block", "lambda_expression"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "lua",
@@ -123,6 +127,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["function_definition"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "elixir",
@@ -142,6 +147,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: true,
+        selectors: false,
     },
     Spec {
         name: "haskell",
@@ -161,6 +167,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "ocaml",
@@ -180,6 +187,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "bash",
@@ -199,6 +207,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "r",
@@ -218,6 +227,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["argument"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "powershell",
@@ -237,6 +247,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["script_block"],
         shared: &["BeforeAll", "BeforeEach", "BeforeDiscovery", "New-Module", "begin", "process", "end"],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "dart",
@@ -256,6 +267,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "zig",
@@ -275,6 +287,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "erlang",
@@ -294,6 +307,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: true,
+        selectors: false,
     },
     Spec {
         name: "elm",
@@ -313,6 +327,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "groovy",
@@ -332,6 +347,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["closure"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "julia",
@@ -351,6 +367,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &["macro_argument_list>compound_statement", "let_statement", "do_clause"],
         shared: &[],
         arity: false,
+        selectors: false,
     },
     Spec {
         name: "objc",
@@ -370,6 +387,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: true,
     },
     Spec {
         name: "fsharp",
@@ -389,6 +407,7 @@ pub static SPECS: &[Spec] = &[
         scopes: &[],
         shared: &[],
         arity: false,
+        selectors: false,
     },
 ];
 
@@ -429,6 +448,24 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
         let call = std::iter::successors(block.parent(), |p| p.parent()).find(|p| p.kind().ends_with("command") || p.kind().ends_with("call"))?;
         call.named_child(0).map(text)
     };
+    // An Objective-C method by its whole selector: `- (void)spin:(int)a with:(int)b` and
+    // `[w spin:1 with:2]` are `spin:with:`, `[w stop]` is `stop`.
+    let selector = |node: Node| -> Option<String> {
+        let mut c = node.walk();
+        let (parts, takes): (Vec<String>, bool) = match node.kind() {
+            "method_definition" => {
+                let kids: Vec<Node> = node.named_children(&mut c).collect();
+                (kids.iter().filter(|k| k.kind() == "identifier").map(|k| text(*k)).collect(), kids.iter().any(|k| k.kind() == "method_parameter"))
+            }
+            "message_expression" => {
+                let parts: Vec<String> = node.children_by_field_name("method", &mut c).map(text).collect();
+                let takes = node.named_child_count() > parts.len() + 1;
+                (parts, takes)
+            }
+            _ => return None,
+        };
+        Some(if takes { parts.iter().map(|p| format!("{p}:")).collect() } else { parts.concat() })
+    };
     let mut arity: Vec<(Line, u8)> = Vec::new();
     let mut extensions: Vec<Line> = Vec::new();
     // How many things a list holds, as the parameters of `f(A, B)`
@@ -451,6 +488,9 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
             heads.insert(name.start_byte());
             // A function that is told apart by how many arguments it takes is named so, as `f/2`.
             let mut written = clean(&text(name));
+            if spec.selectors && let Some(whole) = selector(node) {
+                written = whole;
+            }
             if get("extends").is_some() {
                 extensions.push(line(name));
             }
@@ -508,7 +548,8 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
                     args = Some(args.unwrap_or(0) + piped as u8 + block as u8);
                 }
             }
-            uses.push((Use { name: clean(&text(name)), line: line(name), how, args }, name.start_byte()));
+            let written = get("call").filter(|_| spec.selectors).and_then(selector).unwrap_or_else(|| clean(&text(name)));
+            uses.push((Use { name: written, line: line(name), how, args }, name.start_byte()));
         } else if get("import").is_some() || get("open").is_some() || get("of").is_some() {
             // An import, and the name the file gives it, or whether its names come in bare
             if let Some(spec) = get("import") {
