@@ -354,6 +354,8 @@ struct Tables<'t> {
     by_name: HashMap<String, Vec<Table>>,
     /// The repositories whose models each repository uses, with the first place that shows it
     uses_models: HashMap<(RepoId, RepoId), Step>,
+    /// The model classes that each file imports or uses
+    used_in: HashSet<(FileId, SymId)>,
     answers: &'t Answers,
 }
 
@@ -380,7 +382,12 @@ impl Tables<'_> {
         // The first of these that shows a database: the repository's own tables, the user's
         // answer, the models it uses
         let own: Vec<&Table> = fit.iter().copied().filter(|t| t.repo == f.repo).collect();
-        let own: Vec<(&Table, Option<Step>)> = nearest(n, file, own).into_iter().map(|t| (t, None)).collect();
+        let mut own = nearest(n, file, own);
+        // Of models that are as near, as one for each database, the ones that the file uses
+        if own.len() > 1 && own.iter().any(|t| self.used_in.contains(&(file, t.symbol))) {
+            own.retain(|t| self.used_in.contains(&(file, t.symbol)));
+        }
+        let own: Vec<(&Table, Option<Step>)> = own.into_iter().map(|t| (t, None)).collect();
         let chosen = if !own.is_empty() {
             own
         } else if let Some(Answer::Goes { repo, .. }) = self.answered(f.repo) {
@@ -428,7 +435,8 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
             uses_models.entry((from_repo, to_repo)).or_insert(step);
         }
     }
-    let tables = Tables { n, by_name, uses_models, answers };
+    let used_in = links.iter().filter(|l| models.contains_key(&l.to)).map(|l| (n.symbols[l.from].file, l.to)).collect();
+    let tables = Tables { n, by_name, uses_models, used_in, answers };
     let columns = Columns::new(n, links, &models);
     out.aliases = columns.aliases(n, &models);
     let mut questions: BTreeMap<RepoId, (Vec<AddressUse>, BTreeMap<RepoId, BTreeSet<String>>)> = BTreeMap::new();
