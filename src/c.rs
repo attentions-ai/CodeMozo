@@ -535,9 +535,7 @@ fn words_of(name: &str, all: &HashMap<String, Vec<Define>>, nothing: &HashSet<St
         while i < tokens.len() {
             let t = tokens[i];
             i += 1;
-            if WORDS.contains(&t) {
-                out.push(t.to_string());
-            } else if space && matches!(t, "namespace" | "{" | "}" | ":") {
+            if WORDS.contains(&t) || space && matches!(t, "namespace" | "{" | "}" | ":") {
                 out.push(t.to_string());
             } else if space && is_name(t) {
                 // `namespace SPDLOG_NAMESPACE {`, where that name stands for `spdlog`
@@ -914,16 +912,13 @@ fn default_branches(source: &str, defined: &dyn Fn(&str) -> Option<bool>) -> Str
             open.pop();
         }
     }
-    let mut at = 0usize;
     let blank = |line: &str| line.chars().map(|c| if c.is_whitespace() { c } else { ' ' }).collect::<String>();
     let mut out = String::with_capacity(source.len());
     // For each `#if` that holds the line: whether its branch now is read, and whether one was
     let mut ifs: Vec<(bool, bool)> = Vec::new();
     let mut continued = false;
     let mut condition = false;
-    for line in source.split_inclusive('\n') {
-        let here = at;
-        at += 1;
+    for (here, line) in source.split_inclusive('\n').enumerate() {
         let reading = ifs.iter().all(|(on, _)| *on);
         if continued {
             continued = line.trim_end().ends_with('\\');
@@ -1334,7 +1329,7 @@ impl<'s> Reader<'s> {
             }
             "namespace_alias_definition" => {
                 let Some(name) = node.child_by_field_name("name") else { return };
-                let Some(target) = children(node).into_iter().filter(|c| c.id() != name.id()).last() else { return };
+                let Some(target) = children(node).into_iter().rfind(|c| c.id() != name.id()) else { return };
                 let value = self.path_expr(&self.path(target), self.line(target));
                 out.push(Stmt::Assign { targets: vec![name_expr(&self.text(name), self.line(name))], hint: None, value: Some(value) });
             }
