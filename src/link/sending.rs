@@ -233,6 +233,81 @@ impl<'a> Linker<'a> {
         Some(self.setting(name, None, line, env))
     }
 
+    /// Spring: the settings that a text as `${ships.port:80}` names, which are found by Spring's
+    /// relaxed names
+    pub(super) fn placeholders(&mut self, text: &str, line: Line, env: &Env<'a>) {
+        if !env.emit || line == 0 {
+            return;
+        }
+        for name in placeholder_names(text) {
+            let known_as = name.clone();
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, style: Style::Relaxed });
+        }
+    }
+
+    /// Spring: the field of the class below an annotation that names settings, as `@Value`
+    pub(super) fn annotated_field(&self, body: &'a [Stmt], at: usize, env: &Env<'a>) -> Option<SymId> {
+        let class = env.class_body?;
+        let Stmt::Expr(Expr { kind: ExprKind::Other(parts), .. }) = &body[at] else { return None };
+        let [Expr { kind: ExprKind::Name(annotation), .. }, ..] = &parts[..] else { return None };
+        if !self.n.world.files[env.file].lang.spec().setting_annotations.contains(&annotation.as_str()) {
+            return None;
+        }
+        for below in &body[at + 1..] {
+            match below {
+                Stmt::Expr(Expr { kind: ExprKind::Other(_), .. }) => continue,
+                Stmt::Assign { targets, .. } => match &targets[..] {
+                    [Expr { kind: ExprKind::Name(field), .. }] => return self.n.member(class, field),
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Spring: the settings that the fields of a class with `@ConfigurationProperties` read, each
+    /// by its name after the class's prefix, as `ships.port`
+    pub(super) fn spring_classes(&mut self) -> Vec<Read> {
+        let n = self.n;
+        let mut out = Vec::new();
+        for class in 0..n.symbols.len() {
+            let symbol = &n.symbols[class];
+            let list = n.world.files[symbol.file].lang.spec().settings_classes;
+            if symbol.kind != Kind::Class || list.is_empty() {
+                continue;
+            }
+            let Some(Def::Class(c)) = symbol.defs.iter().find(|d| matches!(d, Def::Class(_))) else { continue };
+            let Some((annotation, prefix)) = c.decorators.iter().find_map(|d| settings_prefix(d, list)) else { continue };
+            let mut env = self.env(symbol.file, class);
+            if is_ours(&self.quiet(annotation, Role::Use, &mut env)) {
+                continue;
+            }
+            let mut fields: Vec<(&String, Line)> = Vec::new();
+            for stmt in &c.body {
+                match stmt {
+                    Stmt::Assign { targets, .. } => {
+                        if let [Expr { kind: ExprKind::Name(field), line, .. }] = &targets[..] {
+                            fields.push((field, *line));
+                        }
+                    }
+                    // A record's fields are the parameters of its constructor.
+                    Stmt::Function(f) if f.name == "constructor" => {
+                        fields.extend(f.params.iter().filter(|p| p.name != "this").map(|p| (&p.name, p.line)));
+                    }
+                    _ => {}
+                }
+            }
+            let mut seen = HashSet::new();
+            for (field, line) in fields.into_iter().filter(|(f, _)| seen.insert(f.as_str())) {
+                let from = n.member(class, field).unwrap_or(class);
+                let name = if prefix.is_empty() { field.clone() } else { format!("{prefix}.{field}") };
+                out.push(Read { from, file: symbol.file, line, name, known_as: field.clone(), style: Style::Relaxed });
+            }
+        }
+        out
+    }
+
     /// The settings that the settings classes of pydantic read: each field reads the setting of its
     /// name, in any case, after the class's `env_prefix`. A class or field that names its settings
     /// in another way that is not plain in the code reads none that the map can know.
@@ -838,7 +913,7 @@ fn dotted(e: &Expr) -> Option<String> {
 }
 
 /// A value that is something of the code's own: a class, a function, an object or a module
-fn is_ours(val: &Val) -> bool {
+pub(super) fn is_ours(val: &Val) -> bool {
     fn ours(ty: &Ty) -> bool {
         match ty {
             Ty::Object(_) | Ty::Class(_) | Ty::Function(..) | Ty::Module(_) | Ty::Dir(..) | Ty::Super(..) => true,
@@ -847,6 +922,42 @@ fn is_ours(val: &Val) -> bool {
         }
     }
     val.iter().any(|a| ours(&a.ty))
+}
+
+/// The names of the settings in a text as `${ships.port:80}/${ships.name}`: before a default
+fn placeholder_names(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let after = &rest[at + 2..];
+        let end = after.find([':', '}']).unwrap_or(after.len());
+        let name = after[..end].trim();
+        if !name.is_empty() && !name.contains("${") {
+            out.push(name.to_string());
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
+/// `@ConfigurationProperties(prefix = "ships")` or `@ConfigurationProperties("ships")`: the name
+/// of the annotation and its prefix
+fn settings_prefix<'e>(decorator: &'e Expr, list: &[&str]) -> Option<(&'e Expr, String)> {
+    let ExprKind::Other(parts) = &decorator.kind else { return None };
+    let (name @ Expr { kind: ExprKind::Name(annotation), .. }, rest) = parts.split_first()? else { return None };
+    if !list.contains(&annotation.as_str()) {
+        return None;
+    }
+    let prefix = match rest.first().map(|e| &e.kind) {
+        None => String::new(),
+        Some(ExprKind::Text(prefix)) => prefix.clone(),
+        Some(ExprKind::Dict(items)) => items.iter().find_map(|(key, value)| match (key.as_ref().map(|k| &k.kind), &value.kind) {
+            (Some(ExprKind::Text(k)), ExprKind::Text(v)) if k == "prefix" || k == "value" => Some(v.clone()),
+            _ => None,
+        })?,
+        Some(_) => return None,
+    };
+    Some((name, prefix))
 }
 
 /// `Field(alias="...")`: a field that names its own setting

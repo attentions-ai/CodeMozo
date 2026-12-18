@@ -251,6 +251,7 @@ impl<'a> Linker<'a> {
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
         let mut reads = std::mem::take(&mut self.reads);
         reads.extend(self.settings_classes());
+        reads.extend(self.spring_classes());
         let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
         let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, n.world.files.len() + settings.files.len());
         // What the functions at both ends of a web call give back: the route's answer, and what
@@ -415,8 +416,15 @@ impl<'a> Linker<'a> {
 
     /// Reads statements in order. True when the code after them is not reached.
     fn block(&mut self, body: &'a [Stmt], env: &mut Env<'a>) -> bool {
-        for stmt in body {
-            if self.statement(stmt, env) {
+        for (at, stmt) in body.iter().enumerate() {
+            // Spring: the setting that `@Value` names is read by the field below it.
+            let from = env.from;
+            if let Some(field) = self.annotated_field(body, at, env) {
+                env.from = field;
+            }
+            let stop = self.statement(stmt, env);
+            env.from = from;
+            if stop {
                 return true;
             }
         }
@@ -2000,9 +2008,20 @@ impl<'a> Linker<'a> {
                 }
                 Vec::new()
             }
-            Slice(parts) | Other(parts) => {
+            Slice(parts) => {
                 for p in parts {
                     self.expr(p, Role::Use, env);
+                }
+                Vec::new()
+            }
+            Other(parts) => {
+                let vals: Vec<Val> = parts.iter().map(|p| self.expr(p, Role::Use, env)).collect();
+                // Spring: `@Value("${ships.port:80}")`
+                if let ([Expr { kind: Name(annotation), .. }, Expr { kind: Text(text), line, .. }, ..], Some(first)) = (&parts[..], vals.first())
+                    && self.n.world.files[env.file].lang.spec().setting_annotations.contains(&annotation.as_str())
+                    && !is_ours(first)
+                {
+                    self.placeholders(text, *line, env);
                 }
                 Vec::new()
             }
