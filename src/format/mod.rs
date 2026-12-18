@@ -3,7 +3,8 @@
 //! itself in a [`Spec`]: which files are its own and how to read one into a [`Config`].
 //!
 //! A format only says what its files hold. The shared core links it to the code: `settings.rs`
-//! links the code that reads a setting to each place that sets it.
+//! links the code that reads a setting to each place that sets it, and `web.rs` links routes and web
+//! calls to the operations of a contract.
 //!
 //! To add a format, make its folder with a `mod.rs` that holds its `SPEC`, then add it to the `mod`
 //! lines and to `formats!` below. `docs/adding-a-format.md` walks through it.
@@ -18,6 +19,7 @@ pub mod compose;
 pub mod dockerfile;
 pub mod env;
 pub mod kubernetes;
+pub mod openapi;
 pub mod skaffold;
 pub mod spring;
 
@@ -61,7 +63,8 @@ macro_rules! formats {
     };
 }
 
-// The first format that claims a file reads it.
+// The first format that claims a file reads it. When it finds nothing there, the next one that claims
+// the file reads it.
 formats! {
     AppSettings => appsettings::SPEC,
     Compose => compose::SPEC,
@@ -70,15 +73,22 @@ formats! {
     SpringYaml => spring::YAML,
     SpringProperties => spring::PROPERTIES,
     Skaffold => skaffold::SPEC,
-    // Last: it looks at every YAML file that no other format reads.
+    // These two look at every YAML file that no other format reads.
+    OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
 }
 
 impl Format {
-    /// The format of a file, by its path in the repository
+    /// The format that reads a file first, by its path in the repository
     pub fn of(path: &str) -> Option<Format> {
+        Format::claiming(path).next()
+    }
+
+    /// Each format that may read a file, by its path in the repository, in the order in which they
+    /// read it
+    pub fn claiming(path: &str) -> impl Iterator<Item = Format> + '_ {
         let name = path.rsplit('/').next().unwrap_or(path);
-        Format::ALL.iter().copied().find(|f| (f.spec().claims)(name))
+        Format::ALL.iter().copied().filter(move |f| (f.spec().claims)(name))
     }
 }
 
@@ -89,6 +99,20 @@ pub struct Config {
     pub services: Vec<Service>,
     /// Named sets of settings that services take all of, as a Kubernetes ConfigMap
     pub groups: Vec<Group>,
+    /// The web calls that a contract says a service answers, as OpenAPI's
+    pub operations: Vec<Operation>,
+}
+
+/// A web call that a contract describes, as `GET /ships/{id}`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operation {
+    /// In capitals, as `GET`
+    pub method: String,
+    /// The path as the contract writes it, as `/ships/{id}`
+    pub path: String,
+    /// The whole path for each address the contract gives the service, as `/v1/ships/{id}`
+    pub full: Vec<String>,
+    pub line: Line,
 }
 
 /// A named set of settings, as a Kubernetes ConfigMap or Secret. Its settings say its name.
@@ -161,8 +185,9 @@ mod tests {
         for path in ["app/main.py", "src/ship.ts", "Cargo.toml", "envoy.py", "environment.ts"] {
             assert_eq!(Format::of(path), None, "{path}");
         }
-        // Any YAML file may be a Kubernetes manifest, which its text tells.
-        assert_eq!(Format::of("app/services.yaml"), Some(Format::Kubernetes));
+        // Any YAML file may be a contract or a Kubernetes manifest, which its text tells.
+        let formats: Vec<Format> = Format::claiming("app/services.yaml").collect();
+        assert_eq!(formats, [Format::OpenApi, Format::Kubernetes]);
         for path in ["src/ship.py", "lib/rope.rb", "app/main.go"] {
             assert!(crate::lang::Lang::of(path).is_some(), "{path}");
         }
