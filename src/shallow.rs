@@ -585,7 +585,7 @@ pub fn read(source: &str, spec: &Spec) -> Result<Module> {
     // A name that a definition is given is no use, but OCaml's `module R = Rope` is both.
     let mut uses: Vec<(Use, usize)> = uses
         .into_iter()
-        .filter(|(u, at)| matches!(u.how, How::Alias(_) | How::Expose(_)) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
+        .filter(|(u, at)| matches!(u.how, How::Alias(_) | How::Expose(_) | How::Open) || !heads.contains(at) && !(u.how == How::Call && on.contains(at)))
         .collect();
     // Two patterns that match one import are one.
     uses.sort_by_key(|(_, at)| *at);

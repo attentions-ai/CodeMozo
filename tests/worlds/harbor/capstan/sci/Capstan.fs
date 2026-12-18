@@ -15,3 +15,12 @@ let wind turns =
 let walk clamp = clamp 2
 
 let haul n = coil n  // => call sci/Rope.fs::Harbor.Rope.coil
+
+let inline private slack n = n - 1
+
+// An `[<AutoOpen>]` module gives its names to the code around it.
+[<AutoOpen>]
+module Drills =
+    let probe n = slack n  // => call ::Harbor.Capstan.slack
+
+let test () = probe 3  // => call ::Harbor.Capstan.Drills.probe
