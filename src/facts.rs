@@ -360,6 +360,8 @@ pub struct Module {
     pub column_defs: Vec<ColumnDef>,
     /// Columns that SQL in the file names
     pub columns: Vec<ColumnUse>,
+    /// The tool that wrote the file, as its first lines say, when CodeZen reads that tool's code its own way
+    pub made_by: Option<&'static str>,
 }
 
 /// A database table or view that a file defines

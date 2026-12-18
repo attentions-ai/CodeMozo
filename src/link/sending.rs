@@ -16,6 +16,8 @@ const AXIOS: &str = "axios";
 /// as `/ships/{shipId}`.
 const OPENAPI_FETCH: &str = "openapi-fetch";
 const OPENAPI_QUERY: &str = "openapi-react-query";
+/// The client that hey-api writes from a contract, as the mark at the top of its files says
+pub(super) const HEY_API: &str = "hey-api";
 
 /// What a path without an address, as `fetch("/ships/1")`, is sent to: the address of the page
 pub const PAGE_ADDRESS: &str = "page_address";
@@ -64,6 +66,7 @@ pub(super) fn sends(class: &str, name: &str) -> bool {
     match class {
         OPENAPI_FETCH => matches!(name, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE"),
         OPENAPI_QUERY => matches!(name, "useQuery" | "useSuspenseQuery" | "useInfiniteQuery" | "useMutation" | "queryOptions"),
+        HEY_API => matches!(name, "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"),
         _ => is_verb(name),
     }
 }
@@ -669,7 +672,7 @@ impl<'a> Linker<'a> {
         env: &mut Env<'a>,
     ) {
         if let Some((class, base)) = client
-            && matches!(class, OPENAPI_FETCH | OPENAPI_QUERY)
+            && matches!(class, OPENAPI_FETCH | OPENAPI_QUERY | HEY_API)
         {
             return self.contract_call(class, base, verb, line, args, given, env);
         }
@@ -692,14 +695,15 @@ impl<'a> Linker<'a> {
         self.send_to(client, &methods, url, url_val, line, env);
     }
 
-    /// A call of a client of a contract: openapi-fetch's `api.GET("/ships/{id}")` and openapi-react-query's
-    /// `api.useQuery("get", "/ships/{id}")`
+    /// A call of a client of a contract: openapi-fetch's `api.GET("/ships/{id}")`, openapi-react-query's
+    /// `api.useQuery("get", "/ships/{id}")`, hey-api's `client.get({ url: "/ships/{id}" })`
     #[allow(clippy::too_many_arguments)]
     fn contract_call(&mut self, class: &str, base: &Text, verb: &str, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) {
         let at = |i: usize| args.get(i).map(|a| (&a.value, given.get(i).cloned().unwrap_or_default()));
         let (url, method) = match class {
             OPENAPI_FETCH => (at(0), None),
-            _ => (at(1), at(0)),
+            OPENAPI_QUERY => (at(1), at(0)),
+            _ => (self.option(args.first(), "url", env), None),
         };
         let Some((url, url_val)) = url else { return };
         let methods = match method {
@@ -712,7 +716,7 @@ impl<'a> Linker<'a> {
     fn send_to(&mut self, client: Option<(&str, &Text)>, methods: &Val, url: &Expr, url_val: &Val, line: Line, env: &mut Env<'a>) {
         let step = self.step(env, line, "web call sent here");
         let script = self.n.world.files[env.file].lang == Lang::TypeScript;
-        let holes = client.is_some_and(|(class, _)| matches!(class, OPENAPI_FETCH | OPENAPI_QUERY));
+        let holes = client.is_some_and(|(class, _)| matches!(class, OPENAPI_FETCH | OPENAPI_QUERY | HEY_API));
         for url in self.texts(url, url_val, env) {
             for method in methods {
                 let (Ty::Text(method), Ty::Text(text)) = (&method.ty, &url.ty) else { continue };
@@ -748,7 +752,7 @@ impl<'a> Linker<'a> {
     /// `keys`.
     pub(super) fn made_client(&mut self, class: &str, args: &'a [Arg], given: &[Val], keys: &[&str], env: &mut Env<'a>) -> Val {
         let mut out = Vec::new();
-        // openapi-react-query's client sends through openapi-fetch's.
+        // openapi-react-query's client sends through openapi-fetch's, and hey-api's through its config.
         for alt in given.first().into_iter().flatten() {
             if let Ty::Client(_, base) = &alt.ty {
                 merge(&mut out, vec![Alt { ty: Ty::Client(class.into(), base.clone()), ..alt.clone() }]);
@@ -808,6 +812,9 @@ impl<'a> Linker<'a> {
             }
             "openapi-react-query.default" | "openapi-react-query.createClient" => {
                 return Some(self.made_client(OPENAPI_QUERY, args, given, &[], env));
+            }
+            _ if name.starts_with("@hey-api/client-") && (name.ends_with(".createClient") || name.ends_with(".createConfig")) => {
+                return Some(self.made_client(HEY_API, args, given, &["baseUrl", "baseURL"], env));
             }
             "axios.create" => {
                 let base = self.option(args.first(), "baseURL", env);

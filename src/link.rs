@@ -3365,6 +3365,13 @@ impl<'a> Linker<'a> {
             };
             merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
         }
+        // hey-api writes the code of its client too. In its own files, this makes the client of the contract.
+        if let ExprKind::Name(name) = &function.kind
+            && matches!(name.as_str(), "createClient" | "createConfig")
+            && self.n.world.files[env.file].module.made_by == Some(HEY_API)
+        {
+            merge(&mut out, self.made_client(HEY_API, args, &given, &["baseUrl", "baseURL"], env));
+        }
         match read {
             Some(read) if out.is_empty() => read,
             _ => out,
