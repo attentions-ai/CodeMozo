@@ -18,6 +18,8 @@ const OPENAPI_FETCH: &str = "openapi-fetch";
 const OPENAPI_QUERY: &str = "openapi-react-query";
 /// The client that hey-api writes from a contract, as the mark at the top of its files says
 pub(super) const HEY_API: &str = "hey-api";
+/// oazapfts writes a function for each operation, which puts the values in the path itself.
+const OAZAPFTS: &str = "oazapfts";
 
 /// What a path without an address, as `fetch("/ships/1")`, is sent to: the address of the page
 pub const PAGE_ADDRESS: &str = "page_address";
@@ -67,6 +69,7 @@ pub(super) fn sends(class: &str, name: &str) -> bool {
         OPENAPI_FETCH => matches!(name, "GET" | "PUT" | "POST" | "DELETE" | "OPTIONS" | "HEAD" | "PATCH" | "TRACE"),
         OPENAPI_QUERY => matches!(name, "useQuery" | "useSuspenseQuery" | "useInfiniteQuery" | "useMutation" | "queryOptions"),
         HEY_API => matches!(name, "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"),
+        OAZAPFTS => matches!(name, "fetchJson" | "fetchText" | "fetchBlob"),
         _ => is_verb(name),
     }
 }
@@ -672,7 +675,7 @@ impl<'a> Linker<'a> {
         env: &mut Env<'a>,
     ) {
         if let Some((class, base)) = client
-            && matches!(class, OPENAPI_FETCH | OPENAPI_QUERY | HEY_API)
+            && matches!(class, OPENAPI_FETCH | OPENAPI_QUERY | HEY_API | OAZAPFTS)
         {
             return self.contract_call(class, base, verb, line, args, given, env);
         }
@@ -696,18 +699,28 @@ impl<'a> Linker<'a> {
     }
 
     /// A call of a client of a contract: openapi-fetch's `api.GET("/ships/{id}")`, openapi-react-query's
-    /// `api.useQuery("get", "/ships/{id}")`, hey-api's `client.get({ url: "/ships/{id}" })`
+    /// `api.useQuery("get", "/ships/{id}")`, hey-api's `client.get({ url: "/ships/{id}" })`, and
+    /// oazapfts' `oazapfts.fetchJson("/ships/1", { method: "POST" })`
     #[allow(clippy::too_many_arguments)]
     fn contract_call(&mut self, class: &str, base: &Text, verb: &str, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) {
         let at = |i: usize| args.get(i).map(|a| (&a.value, given.get(i).cloned().unwrap_or_default()));
         let (url, method) = match class {
             OPENAPI_FETCH => (at(0), None),
             OPENAPI_QUERY => (at(1), at(0)),
-            _ => (self.option(args.first(), "url", env), None),
+            HEY_API => (self.option(args.first(), "url", env), None),
+            _ => {
+                // The options can be given through a helper, as `oazapfts.json({ ...opts, method: "POST" })`.
+                let options = match args.get(1).map(|a| &a.value.kind) {
+                    Some(ExprKind::Call(_, inner)) => inner.first(),
+                    _ => args.get(1),
+                };
+                (at(0), self.option(options, "method", env))
+            }
         };
         let Some((url, url_val)) = url else { return };
         let methods = match method {
             Some((e, val)) => self.texts(e, &val, env),
+            None if class == OAZAPFTS => known_text("GET"),
             None => known_text(&verb.to_uppercase()),
         };
         self.send_to(Some((class, base)), &methods, url, &url_val, line, env);
@@ -749,7 +762,7 @@ impl<'a> Linker<'a> {
     }
 
     /// A client of a contract, made from another client or from options with its address under one of
-    /// `keys`.
+    /// `keys`. The options can be an object that a name of the code holds.
     pub(super) fn made_client(&mut self, class: &str, args: &'a [Arg], given: &[Val], keys: &[&str], env: &mut Env<'a>) -> Val {
         let mut out = Vec::new();
         // openapi-react-query's client sends through openapi-fetch's, and hey-api's through its config.
@@ -758,7 +771,18 @@ impl<'a> Linker<'a> {
                 merge(&mut out, vec![Alt { ty: Ty::Client(class.into(), base.clone()), ..alt.clone() }]);
             }
         }
-        let options = args.first().map(|a| &a.value);
+        let mut options = args.first().map(|a| &a.value);
+        if let Some(e @ Expr { kind: ExprKind::Name(_), .. }) = options {
+            let n = self.n;
+            let held = self.place(e, env).into_iter().find_map(|f| match f.target {
+                Target::Symbol(s) => n.symbols[s].defs.iter().find_map(|d| match d {
+                    Def::Value { value: Some(v @ Expr { kind: ExprKind::Dict(_), .. }), .. } => Some(*v),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            options = held;
+        }
         for key in keys {
             if !out.is_empty() {
                 break;
@@ -813,6 +837,7 @@ impl<'a> Linker<'a> {
             "openapi-react-query.default" | "openapi-react-query.createClient" => {
                 return Some(self.made_client(OPENAPI_QUERY, args, given, &[], env));
             }
+            "@oazapfts/runtime.runtime" => return Some(self.made_client(OAZAPFTS, args, given, &["baseUrl"], env)),
             _ if name.starts_with("@hey-api/client-") && (name.ends_with(".createClient") || name.ends_with(".createConfig")) => {
                 return Some(self.made_client(HEY_API, args, given, &["baseUrl", "baseURL"], env));
             }

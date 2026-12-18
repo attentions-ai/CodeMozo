@@ -10,6 +10,11 @@ def read_lamp(lamp_id: int):
     return {"id": lamp_id}
 
 
+@router.post("/{lamp_id}/dim")  # => ref ::router
+def dim_lamp(lamp_id: int):
+    return {"id": lamp_id}
+
+
 @shelf.get("/{lamp_id}")  # => ref ::shelf; call app/routing.py::Lamp.get
 def read_shelf(lamp_id: int):
     return {"id": lamp_id}

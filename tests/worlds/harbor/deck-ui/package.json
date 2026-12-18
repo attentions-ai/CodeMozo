@@ -3,6 +3,7 @@
   "dependencies": {
     "@angular/common": "17.0.0",
     "axios": "1.0.0",
+    "@oazapfts/runtime": "1.0.0",
     "openapi-fetch": "0.13.0",
     "openapi-react-query": "0.3.0"
   }
