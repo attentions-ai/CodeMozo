@@ -72,6 +72,19 @@ pub struct Repo {
     pub pb_targets: Vec<Vec<String>>,
     /// Rust: the name and the root file of each library crate, from `Cargo.toml`
     pub rust_crates: Vec<(String, String)>,
+    /// Dart: the packages, each with a `pubspec.yaml`
+    pub dart_packages: Vec<DartPackage>,
+}
+
+/// A Dart package that a repository holds
+#[derive(Debug, Clone, PartialEq)]
+pub struct DartPackage {
+    /// The name in `package:name/x.dart`
+    pub name: String,
+    /// The folder of its `pubspec.yaml`. Others import the files of its `lib` folder.
+    pub dir: String,
+    /// The packages it asks for, to use or to test with
+    pub needs: BTreeSet<String>,
 }
 
 /// A .NET or Java project: the folder of its build file, and the folders of the projects it refers to
@@ -308,6 +321,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             build_projects,
             pb_targets,
             rust_crates: cargo_crates(&root, &paths),
+            dart_packages: pubspecs(&root, &paths),
         });
         world.files.extend(files);
     }
@@ -630,6 +644,31 @@ fn cargo_crates(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Dart: the package of each `pubspec.yaml`
+fn pubspecs(root: &Path, paths: &[PathBuf]) -> Vec<DartPackage> {
+    let mut out = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "pubspec.yaml")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let at = relative(root, path);
+        let dir = at.rsplit_once('/').map_or("", |(d, _)| d);
+        out.extend(pubspec(&text, dir));
+    }
+    out
+}
+
+/// A package from the text of its `pubspec.yaml`: its name, and the packages it asks for
+fn pubspec(text: &str, dir: &str) -> Option<DartPackage> {
+    let docs = yaml_rust2::YamlLoader::load_from_str(text).ok()?;
+    let doc = docs.first()?;
+    let name = doc["name"].as_str()?.to_string();
+    let mut needs = BTreeSet::new();
+    for list in ["dependencies", "dev_dependencies", "dependency_overrides"] {
+        let keys = doc[list].as_hash().into_iter().flat_map(|h| h.keys());
+        needs.extend(keys.filter_map(|k| k.as_str()).map(str::to_string));
+    }
+    Some(DartPackage { name, dir: dir.to_string(), needs })
 }
 
 fn join_path(dir: &str, path: &str) -> String {
@@ -1163,6 +1202,18 @@ mod tests {
         assert_eq!(json["c"][1], 2);
         assert_eq!(clean("a/./b/../c"), "a/c");
         assert_eq!(clean("../a"), "../a");
+    }
+
+    #[test]
+    fn dart_packages() {
+        let text = "name: rope_kit\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  path: ^1.8.0\n  hawser_kit:\n    path: ../hawser-kit\ndev_dependencies:\n  test: any\n";
+        let package = pubspec(text, "packages/rope").unwrap();
+        assert_eq!(package.name, "rope_kit");
+        assert_eq!(package.dir, "packages/rope");
+        assert_eq!(package.needs.iter().collect::<Vec<_>>(), ["hawser_kit", "path", "test"]);
+        // A file with no name is no package, and one that is not YAML is none either.
+        assert_eq!(pubspec("flutter:\n  uses-material-design: true\n", ""), None);
+        assert_eq!(pubspec("name: [", ""), None);
     }
 
     #[test]
