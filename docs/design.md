@@ -57,6 +57,31 @@ the method and path of a web call that stayed unclear, and the name of the setti
   in a test is made up, so it is left out.
 - **Tests.** The same links, marked as coming from a test.
 
+## Databases
+
+A table is a symbol, as a class is. SQL that names a table uses it, so changing the table breaks
+that SQL, in every repository.
+
+- **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in a `.sql` file, a create in a
+  migration, such as Alembic's `op.create_table("berths")`, and a model class, such as one with
+  `__tablename__ = "berths"` or SQLModel's `table=True`. A model class is the table: SQL that names
+  the table uses the class.
+- **Where it is used.** SQL in a `.sql` file, and SQL in any string of the code, read with a grammar
+  of SQL. Values put into the text, such as `%s`, `:name` or `{table}`, are left out. A string that
+  only looks like SQL, such as "Select a berth from the list", names no table that is defined, so
+  it links nothing.
+- **Which table.** A name is never enough, because two databases can both have a `users` table.
+  Something must show which database the SQL runs on:
+  - the repository defines that table itself;
+  - it uses code of a repository that defines the table, such as a shared package of models; or
+  - the user said which repository's database it uses.
+  Otherwise the use stays unresolved, and the repository gets a question.
+- **Sureness.** A table link is `likely`, because the code never proves which database it reaches.
+- **Names.** Case does not matter, as in most databases. A schema, as in `harbor.berths`, must be the
+  same when both sides give one.
+- **Relations.** A foreign key, `REFERENCES docks(id)`, is a `relation`, like a relationship between
+  two model classes.
+
 ## Questions
 
 Some addresses are only in the settings of a running system. CodeZen never guesses them. It lists
@@ -68,6 +93,7 @@ small file next to the map, and a person or another program can write it:
 [cargo]                                        # the repository that uses the setting
 papers_url = "document-store/document-desk"    # a repository, and the path the address already has
 weather_url = "outside"                        # somebody else's service
+database = "berths"                            # the repository whose tables its SQL uses
 ```
 
 ## What breaks
@@ -110,5 +136,5 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Databases, TypeScript, message queues and jobs, merge request checks, reading only what changed,
-language add-ons, and a connection for AI assistants.
+Columns of tables, the models of C#, Java and TypeScript, message queues and jobs, merge request
+checks, reading only what changed, and a connection for AI assistants.
