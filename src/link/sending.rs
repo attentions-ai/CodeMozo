@@ -245,7 +245,7 @@ impl<'a> Linker<'a> {
                     continue;
                 }
                 let from = n.member(class, field).unwrap_or(class);
-                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), any_case });
+                out.push(Read { from, file: symbol.file, line: *line, name: format!("{prefix}{field}"), known_as: field.clone(), any_case });
             }
         }
         out
@@ -665,7 +665,8 @@ impl<'a> Linker<'a> {
     pub(super) fn setting(&mut self, name: &str, default: Option<String>, line: Line, env: &Env<'a>) -> Val {
         let repo = self.n.world.files[env.file].repo;
         if env.emit && line > 0 {
-            self.reads.insert(Read { from: env.from, file: env.file, line, name: name.to_string(), any_case: false });
+            let (name, known_as) = (name.to_string(), name.to_string());
+            self.reads.insert(Read { from: env.from, file: env.file, line, name, known_as, any_case: false });
         }
         one(Ty::Text(Text(vec![Piece::Unknown(Unknown { repo, name: name.to_string(), default })])))
     }

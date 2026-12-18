@@ -27,9 +27,27 @@ pub struct Read {
     pub file: FileId,
     pub line: Line,
     pub name: String,
+    /// The name the code knows it by: the setting's own, or the field of a settings class, as
+    /// `beacon_url` for `BEACON_URL`
+    pub known_as: String,
     /// The name may be written in any case, as with the settings classes of pydantic
     pub any_case: bool,
 }
+
+/// An address that a setting gives to code, as `http://signal-api:8000`
+#[derive(Debug, Clone)]
+pub struct Address {
+    pub value: String,
+    /// Where the setting is given, and why that counts for the code
+    pub why: Vec<Step>,
+    /// The repository whose code runs as the service that the address names, as a service of
+    /// the same Compose file, with the steps that show it
+    pub service: Option<(RepoId, Vec<Step>)>,
+}
+
+/// The addresses that settings give, by the repository of the code that reads them and the name
+/// it knows them by, in lower case
+pub type Addresses = HashMap<(RepoId, String), Vec<Address>>;
 
 #[derive(Default)]
 pub struct Followed {
@@ -38,6 +56,7 @@ pub struct Followed {
     /// Their services and settings, which come after the symbols of the code
     pub symbols: Vec<MapSymbol>,
     pub links: Vec<Link>,
+    pub addresses: Addresses,
 }
 
 /// A setting given to some code, and how that is known
@@ -49,6 +68,10 @@ struct Given {
     under: Option<Folder>,
     /// The steps after the read: where the setting is set, and why that counts for the code
     why: Vec<Step>,
+    /// Its value. It is only used for an address, never kept.
+    value: Option<String>,
+    /// The Compose file through which it reaches the code, whose services an address may name
+    compose: Option<usize>,
 }
 
 /// A folder: its repository and its path there, empty for the whole repository
@@ -61,6 +84,19 @@ fn is_under(repo: RepoId, path: &str, folder: &Folder) -> bool {
 
 fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The service of a Compose file that an address names by its host, as `signal-api` in
+/// `http://signal-api:8000`, and the repository it is built from
+fn named_service(n: &Names, config: usize, file: FileId, address: &str) -> Option<(RepoId, Vec<Step>)> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split('/').next()?.rsplit('@').next()?.split(':').next()?;
+    let service = n.world.configs[config].config.services.iter().find(|s| s.name == host)?;
+    let build = service.build.as_ref()?;
+    let (repo, _) = build.found.as_ref()?;
+    let named = Step { file, line: service.line, what: "the address names this service" };
+    let built = Step { file, line: build.line, what: "the service is built from this code" };
+    Some((*repo, vec![named, built]))
 }
 
 /// `files` and `symbols` say where the files and symbols of the config files start in the map.
@@ -94,8 +130,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
     let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
-    let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>| {
-        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name: s.name.clone(), under, why });
+    let mut give = |repo: RepoId, under: Option<Folder>, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
+        let (name, value) = (s.name.clone(), s.value.clone());
+        given.entry((repo, s.name.to_lowercase())).or_default().push(Given { symbol, name, under, why, value, compose });
     };
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
@@ -103,7 +140,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         // A setting of no service counts for the code in the file's folder and below it.
         for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| s.service.is_none()) {
             let folder = (config.repo, folder_of(&config.path).to_string());
-            give(config.repo, Some(folder), s, symbol, vec![set(s)]);
+            give(config.repo, Some(folder), s, symbol, vec![set(s)], None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
         // the settings of the files that the service reads.
@@ -113,7 +150,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             let built = Step { file, line: build.line, what: "the service is built from this code" };
             for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
                 if s.service.as_deref() == Some(service.name.as_str()) {
-                    give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()]);
+                    give(home.0, Some(home.clone()), s, symbol, vec![set(s), built.clone()], Some(at));
                 }
             }
             for env_file in &service.env_files {
@@ -121,7 +158,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
                 for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()]);
+                    give(home.0, Some(home.clone()), s, symbol, vec![set, named.clone(), built.clone()], Some(at));
                 }
             }
         }
@@ -139,6 +176,11 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             let mut proof = vec![Step { file: read.file, line: read.line, what: "used here" }];
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
+            if let Some(value) = g.value.as_ref().filter(|v| v.contains("://")) {
+                let service = g.compose.and_then(|c| named_service(n, c, files + c, value));
+                let address = Address { value: value.clone(), why: g.why.clone(), service };
+                out.addresses.entry((code.repo, read.known_as.to_lowercase())).or_default().push(address);
+            }
         }
     }
     out

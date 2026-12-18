@@ -249,10 +249,10 @@ impl<'a> Linker<'a> {
             methods.insert((s.name(), is_test(id)));
         }
         let known = |name: &str, in_test: bool| methods.contains(&(name, false)) || in_test && methods.contains(&(name, true));
-        let web = crate::web::follow(n, &self.traffic, answers);
         let mut reads = std::mem::take(&mut self.reads);
         reads.extend(self.settings_classes());
-        let settings = crate::settings::follow(n, &reads, n.world.files.len() + web.files.len(), n.symbols.len());
+        let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
+        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, n.world.files.len() + settings.files.len());
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
@@ -326,8 +326,8 @@ impl<'a> Linker<'a> {
                 .files
                 .iter()
                 .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty() })
-                .chain(web.files)
                 .chain(settings.files)
+                .chain(web.files)
                 .collect(),
             symbols: n
                 .symbols
