@@ -1895,7 +1895,15 @@ impl<'s> Reader<'s> {
             }
         }
         if let Some(list) = node.child_by_field_name("parameters") {
-            params.extend(kids(list).into_iter().filter(|p| p.kind() == "parameter").filter_map(|p| self.param(p)));
+            let list: Vec<Node> = kids(list).into_iter().filter(|p| p.kind() == "parameter").collect();
+            params.extend(list.iter().filter_map(|p| self.param(*p)));
+            // `String... names` and `String[] names` as the last parameter take any number of values.
+            let last = list.last().and_then(|p| p.child_by_field_name("type"));
+            if last.is_some_and(|t| t.kind() == "array_type" || self.aside.types.get(&(self.line(t), self.text(t))).is_some_and(|w| w.ends_with("[]"))) {
+                if let Some(p) = params.last_mut().filter(|p| p.name != "this") {
+                    p.spread = true;
+                }
+            }
         }
         let ty = node.child_by_field_name("type");
         let void = ty.is_some_and(|t| self.text(t) == "void");
@@ -2287,7 +2295,7 @@ impl<'s> Reader<'s> {
             return e;
         }
         let args = list.map(|a| self.args(a)).unwrap_or_default();
-        Expr { line: at, kind: ExprKind::Call(Box::new(callee), args) }
+        Expr { line: at, kind: ExprKind::Call(Box::new(callee), named_first(args, at)) }
     }
 
     /// `x`, its leftmost part in parentheses read as the arguments of `call`. None when that part
@@ -2579,6 +2587,17 @@ impl<'s> Reader<'s> {
         }
         names.fold(name_expr(first, line), |base, n| Expr { line, kind: Attr(Box::new(base), n.to_string()) })
     }
+}
+
+/// `load(name: 'tea', kilos: 3)` gives the method one map, first: `load([name: 'tea', kilos: 3])`.
+fn named_first(args: Vec<Arg>, line: Line) -> Vec<Arg> {
+    if args.iter().all(|a| a.name.is_none()) {
+        return args;
+    }
+    let (named, mut rest): (Vec<Arg>, Vec<Arg>) = args.into_iter().partition(|a| a.name.is_some());
+    let pairs = named.into_iter().map(|a| (Some(Expr { line: a.value.line, kind: ExprKind::Text(a.name.unwrap_or_default()) }), a.value)).collect();
+    rest.insert(0, Arg { name: None, spread: false, value: Expr { line, kind: ExprKind::Dict(pairs) } });
+    rest
 }
 
 /// Whether a node names a type, as `Crate` or `harbor.wharf.Crate`, and is no value

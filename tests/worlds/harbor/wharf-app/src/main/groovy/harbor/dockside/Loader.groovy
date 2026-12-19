@@ -73,4 +73,12 @@ class Loader {
     static String port() {
         System.getenv('WHARF_PORT') ?: '8080'  // => setting .env::WHARF_PORT
     }
+
+    void loadAll(Crate... crates) {  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
+        crates.each { load(it) }  // => call ::Loader.load
+    }
+
+    void loadPair(Crate first, Crate second) {  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
+        loadAll(first, second)  // => call ::Loader.loadAll
+    }
 }
