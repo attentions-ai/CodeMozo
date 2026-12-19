@@ -14,6 +14,10 @@
     return self;
 }
 
+- (id)initWithOldName:(NSString *)name {
+    return [self initWithName:name seats:1];  // => call ::Boat.initWithName:seats:
+}
+
 - (BOOL)isFull {
     return _aboard >= self.seats;  // => field ::Boat._aboard; field DavitKit/Boat.h::Boat.seats
 }

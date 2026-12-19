@@ -7,7 +7,10 @@ static NSInteger clamp(NSInteger feet) {
     return feet > DVT_MAX_FEET ? DVT_MAX_FEET : feet;  // => ref DavitKit/Davit.h::DVT_MAX_FEET
 }
 
-@interface Davit ()
+@interface Davit () {
+    id <Lowering> __strong _helper;  // => ref DavitKit/Lowering.h::Lowering
+    Boat *_spare;  // => ref DavitKit/Boat.h::Boat
+}
 @property (nonatomic) NSInteger turns;
 @end
 
@@ -18,6 +21,7 @@ static NSInteger clamp(NSInteger feet) {
     if (self) {
         _boat = boat;
         lifeboat = boat;  // => field DavitKit/Davit.h::Davit.lifeboat
+        _spare = [[Boat alloc] initWithOldName:@"skiff"];  // => field ::Davit._spare; call DavitKit/Boat.h::Boat; call DavitKit/Boat.m::Boat.initWithOldName:
         self.state = DVTStateUp;  // => field DavitKit/Davit.h::Davit.state; ref DavitKit/Davit.h::DVTStateUp
     }
     return self;
@@ -59,6 +63,12 @@ static NSInteger clamp(NSInteger feet) {
     if (![self.boat isFull]) {  // => field DavitKit/Davit.h::Davit.boat; call DavitKit/Boat.m::Boat.isFull
         then(self.boat);  // => field DavitKit/Davit.h::Davit.boat
     }
+}
+
+- (void)check {
+    [_spare isFull];  // => field ::Davit._spare; call DavitKit/Boat.m::Boat.isFull
+    _spare = nil;  // => field ::Davit._spare
+    [_helper lower:1];  // => field ::Davit._helper; call DavitKit/Lowering.h::Lowering.lower:
 }
 
 - (void)stand:(DVTState)state {  // => ref DavitKit/Davit.h::DVTState

@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSInteger seats;
 
 - (instancetype)initWithName:(NSString *)name seats:(NSInteger)seats NS_DESIGNATED_INITIALIZER;
+// Written before instancetype: an init gives back an object of its class all the same.
+- (id)initWithOldName:(NSString *)name;
 - (BOOL)isFull;
 
 @end
