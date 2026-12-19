@@ -60,8 +60,9 @@ pub fn read(source: &str) -> Result<Module> {
     parser.set_language(&tree_sitter_lua::LANGUAGE.into())?;
     let tree = parser.parse(source, None).context("tree-sitter gave no tree")?;
     let root = tree.root_node();
-    let mut reader = Reader { source, classes: HashMap::new(), noted: RefCell::default(), owner: RefCell::default() };
+    let mut reader = Reader { source, own_assert: false, classes: HashMap::new(), noted: RefCell::default(), owner: RefCell::default() };
     reader.classes = reader.class_names(root);
+    reader.own_assert = reader.sets(root, "assert");
     let mut body = reader.block(root);
     classes(&mut body, &reader.noted.borrow());
     let exports = value(&mut body);
@@ -95,6 +96,8 @@ struct Noted {
 
 struct Reader<'s> {
     source: &'s str,
+    /// Whether the file sets its own `assert`, as `local assert = require("luassert.assert")`
+    own_assert: bool,
     /// The tables that a `---@class` names otherwise, as `harbor.Boat` for `Boat`
     classes: HashMap<String, String>,
     /// What the annotations say of each table that they name a class
@@ -383,6 +386,22 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// Whether the code sets this name anywhere: a local, a parameter, a loop variable, a function
+    /// or a global
+    fn sets(&self, node: Node, name: &str) -> bool {
+        let named = |n: Node| n.kind() == "identifier" && self.text(n) == name;
+        let here = match node.kind() {
+            "variable_list" => node.children_by_field_name("name", &mut node.walk()).any(named),
+            "parameters" => children(node).into_iter().any(named),
+            "function_declaration" => node.child_by_field_name("name").is_some_and(named),
+            "for_numeric_clause" => node.child_by_field_name("name").is_some_and(named),
+            _ => false,
+        };
+        let mut cursor = node.walk();
+        let found = here || node.named_children(&mut cursor).any(|c| self.sets(c, name));
+        found
+    }
+
     /// Whether an expression reads one of these names
     fn mentions(&self, node: Node, names: &HashSet<&str>) -> bool {
         if node.kind() == "identifier" {
@@ -451,7 +470,7 @@ impl<'s> Reader<'s> {
             if value.kind() == "function_definition" {
                 match &target.kind {
                     ExprKind::Name(name) => {
-                        out.push(Stmt::Function(self.function(*value, name, notes, None)));
+                        out.push(Stmt::Function(self.function(*value, name, notes, None, false)));
                         return;
                     }
                     ExprKind::Attr(owner, name) => {
@@ -459,7 +478,7 @@ impl<'s> Reader<'s> {
                             ExprKind::Name(o) => Some(o.as_str()),
                             _ => None,
                         };
-                        let f = self.function(*value, name, notes, owner.map(|o| (o, false)));
+                        let f = self.function(*value, name, notes, owner, false);
                         let value = Expr { line, kind: ExprKind::Func(Box::new(f)) };
                         out.push(Stmt::Assign { targets, hint: None, value: Some(value) });
                         return;
@@ -488,18 +507,18 @@ impl<'s> Reader<'s> {
                 let Some(member) = name.child_by_field_name(if colon { "method" } else { "field" }) else { return };
                 let member = self.text(member);
                 let owner = (table.kind() == "identifier").then(|| self.text(table));
-                let f = self.function(node, &member, notes, owner.as_deref().map(|o| (o, colon)));
+                let f = self.function(node, &member, notes, owner.as_deref(), colon);
                 let target = Expr { line: self.line(name), kind: ExprKind::Attr(Box::new(self.expr(table)), member) };
                 let value = Expr { line, kind: ExprKind::Func(Box::new(f)) };
                 out.push(Stmt::Assign { targets: vec![target], hint: None, value: Some(value) });
             }
-            _ => out.push(Stmt::Function(self.function(node, &self.text(name), notes, None))),
+            _ => out.push(Stmt::Function(self.function(node, &self.text(name), notes, None, false))),
         }
     }
 
-    /// A function. `owner` is the table it is written on, as `Boat` in `function Boat:weigh()`,
-    /// and whether it is written with `:`, which gives it `self`.
-    fn function(&self, node: Node, name: &str, notes: &[Note], owner: Option<(&str, bool)>) -> Function {
+    /// A function. `owner` is the table it is written on, as `Boat` in `function Boat:weigh()`, and
+    /// `colon` whether it is written with `:`, which gives it `self`.
+    fn function(&self, node: Node, name: &str, notes: &[Note], owner: Option<&str>, colon: bool) -> Function {
         let line = self.line(node);
         let mut params: Vec<Param> = node
             .child_by_field_name("parameters")
@@ -518,7 +537,6 @@ impl<'s> Reader<'s> {
                 }
             })
             .collect();
-        let colon = owner.is_some_and(|(_, colon)| colon);
         if colon {
             params.insert(0, param("self", line, None));
         }
@@ -528,7 +546,7 @@ impl<'s> Reader<'s> {
             _ => Vec::new(),
         };
         let inside = match owner {
-            Some((o, _)) if method => Some(o.to_string()),
+            Some(o) if method => Some(o.to_string()),
             _ => self.owner.borrow().clone(),
         };
         let before = self.owner.replace(inside);
@@ -598,7 +616,7 @@ impl<'s> Reader<'s> {
                 line = function.line;
                 return Expr { line, kind: self.call(node, function) };
             }
-            "function_definition" => Func(Box::new(self.function(node, "", &[], None))),
+            "function_definition" => Func(Box::new(self.function(node, "", &[], None, false))),
             "parenthesized_expression" => match children(node)[..] {
                 [one] => return self.expr(one),
                 _ => Other(self.exprs(node)),
@@ -636,7 +654,8 @@ impl<'s> Reader<'s> {
         }
         let args = node.child_by_field_name("arguments").map(children).unwrap_or_default();
         // `assert(v, message)` gives `v`. The message is read first, as the left side of `and`.
-        if matches!(&function.kind, ExprKind::Name(n) if n == "assert")
+        if !self.own_assert
+            && matches!(&function.kind, ExprKind::Name(n) if n == "assert")
             && let Some((value, rest)) = args.split_first()
         {
             let value = self.expr(*value);
@@ -684,7 +703,7 @@ impl<'s> Reader<'s> {
                     let key = self.text(name);
                     let value = match value.kind() {
                         "function_definition" => {
-                            Expr { line: self.line(value), kind: ExprKind::Func(Box::new(self.function(value, &key, &[], None))) }
+                            Expr { line: self.line(value), kind: ExprKind::Func(Box::new(self.function(value, &key, &[], None, false))) }
                         }
                         _ => self.expr(value),
                     };
@@ -732,6 +751,36 @@ fn is_table(value: &Expr) -> bool {
         ExprKind::Cast(inner, _) => matches!(inner.kind, ExprKind::Dict(_)),
         _ => false,
     }
+}
+
+/// The names a statement gives a function or a value of a table inside the table `table`, as
+/// `M.position.save = ...`
+fn nested_member_of<'b>(stmt: &'b Stmt, table: &str) -> Option<(&'b str, &'b str)> {
+    let Stmt::Assign { targets, value: Some(_), .. } = stmt else { return None };
+    let [Expr { kind: ExprKind::Attr(owner, name), .. }] = &targets[..] else { return None };
+    let ExprKind::Attr(top, inner) = &owner.kind else { return None };
+    matches!(&top.kind, ExprKind::Name(n) if n == table).then_some((inner.as_str(), name.as_str()))
+}
+
+/// The functions and values of a table written in place. A function whose first parameter is not
+/// `self` is one of the table itself.
+fn pair_members(pairs: Vec<(Option<Expr>, Expr)>) -> Vec<Stmt> {
+    let mut out = Vec::new();
+    for (key, value) in pairs {
+        let Some(Expr { kind: ExprKind::Text(key), line: key_line }) = key else { continue };
+        out.push(match value.kind {
+            ExprKind::Func(f) => Stmt::Function(Function { name: key, ..static_unless_self(*f) }),
+            _ => Stmt::Assign { targets: vec![name_expr(&key, key_line)], hint: None, value: Some(value) },
+        });
+    }
+    out
+}
+
+/// A function of a table, marked `staticmethod` unless its first parameter is `self`
+fn static_unless_self(f: Function) -> Function {
+    let method = f.params.first().is_some_and(|p| p.name == "self");
+    let decorators = if method { Vec::new() } else { vec![name_expr("staticmethod", 0)] };
+    Function { decorators, ..f }
 }
 
 /// The name a statement gives a function or a value of the table `table`, as `Boat.new = ...`
@@ -794,7 +843,19 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
     let mut bases: Vec<Expr> = noted.map(|n| n.bases.clone()).unwrap_or_default();
     let mut members: Vec<Stmt> = Vec::new();
     let mut taken: Vec<usize> = Vec::new();
+    // `M.position.save = function`: a function of a table inside the class, by the index of its statement
+    let mut nested: Vec<(usize, String, Stmt)> = Vec::new();
     for (i, stmt) in body.iter().enumerate().skip(at + 1) {
+        if let Some((inner, name)) = nested_member_of(stmt, table)
+            && let Stmt::Assign { targets, value: Some(value), .. } = stmt
+        {
+            let member = match &value.kind {
+                ExprKind::Func(f) => Stmt::Function(Function { name: name.to_string(), ..static_unless_self((**f).clone()) }),
+                _ => Stmt::Assign { targets: vec![name_expr(name, targets[0].line)], hint: None, value: Some(value.clone()) },
+            };
+            nested.push((i, inner.to_string(), member));
+            continue;
+        }
         // `setmetatable(Dinghy, { __index = Boat })`: a parent
         if let Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Cast(object, class), .. }), .. } = stmt
             && matches!(&targets[..], [Expr { kind: ExprKind::Name(n), .. }] if n == table)
@@ -838,22 +899,27 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
     let maker = (!made).then(|| Stmt::Expr(value.clone()));
     // A table made with a metatable is an object of that class, unless it gets functions of its own.
     bases.extend(parent);
-    let mut inner: Vec<Stmt> = Vec::new();
-    for (key, value) in pairs {
-        let Some(Expr { kind: ExprKind::Text(key), line: key_line }) = key else { continue };
-        inner.push(match value.kind {
-            ExprKind::Func(f) => {
-                let method = f.params.first().is_some_and(|p| p.name == "self");
-                let decorators = if method { Vec::new() } else { vec![name_expr("staticmethod", 0)] };
-                Stmt::Function(Function { name: key, decorators, ..*f })
-            }
-            _ => Stmt::Assign { targets: vec![name_expr(&key, key_line)], hint: None, value: Some(value) },
-        });
-    }
+    let mut inner: Vec<Stmt> = pair_members(pairs);
     for (name, hint, line) in noted.map(|n| n.fields.clone()).unwrap_or_default() {
         inner.push(Stmt::Assign { targets: vec![name_expr(&name, line)], hint, value: None });
     }
     inner.extend(members);
+    // A table of the class that gets functions is a class inside it, as `M.position = {}` with
+    // `M.position.save = function`.
+    for stmt in inner.iter_mut() {
+        let Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Dict(pairs), .. }), .. } = stmt else { continue };
+        let [Expr { kind: ExprKind::Name(name), line }] = &targets[..] else { continue };
+        let more: Vec<(usize, Stmt)> = nested.iter().filter(|(_, n, _)| n == name).map(|(i, _, m)| (*i, m.clone())).collect();
+        let mut body = pair_members(pairs.clone());
+        if !more.iter().any(|(_, m)| matches!(m, Stmt::Function(_))) && !body.iter().any(|m| matches!(m, Stmt::Function(_))) {
+            continue;
+        }
+        taken.extend(more.iter().map(|(i, _)| *i));
+        body.extend(more.into_iter().map(|(_, m)| m));
+        let end = body.iter().map(stmt_end).max().unwrap_or(*line).max(*line);
+        *stmt = Stmt::Class(Class { name: name.clone(), line: *line, end, bases: Vec::new(), decorators: Vec::new(), body, doc: None });
+    }
+    taken.sort_unstable();
     let end = inner.iter().map(stmt_end).max().unwrap_or(line).max(line);
     let class = Class {
         name: table.to_string(),
@@ -876,6 +942,7 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
 fn stmt_end(stmt: &Stmt) -> Line {
     match stmt {
         Stmt::Function(f) => f.end,
+        Stmt::Class(c) => c.end,
         Stmt::Assign { targets, value, .. } => targets.iter().chain(value).map(Expr::last_line).max().unwrap_or(0),
         _ => 0,
     }
@@ -1066,7 +1133,7 @@ mod tests {
         assert_eq!(moor.params[0].hint.as_ref().unwrap().kind, ExprKind::Name("Boat".into()));
         assert_eq!(moor.returns.as_ref().unwrap().kind, ExprKind::Name("Berth".into()));
         assert!(matches!(&moor.body[0], Stmt::Assign { hint: Some(h), .. } if h.kind == ExprKind::Name("Boat".into()) && h.line == 7));
-        assert_eq!(Reader { source: "", classes: HashMap::new(), noted: RefCell::default(), owner: RefCell::default() }.type_hint("Boat[]", 1), None);
+        assert_eq!(Reader { source: "", own_assert: false, classes: HashMap::new(), noted: RefCell::default(), owner: RefCell::default() }.type_hint("Boat[]", 1), None);
     }
 
     #[test]
@@ -1085,6 +1152,25 @@ mod tests {
         class(&module.body, "util");
         assert!(matches!(&module.body[1], Stmt::Assign { targets, .. } if targets[0].kind == ExprKind::Name("parse".into())));
         assert!(matches!(&module.body[2], Stmt::Assign { targets, .. } if matches!(targets[0].kind, ExprKind::Tuple(_))));
+    }
+
+    #[test]
+    fn a_table_of_a_class_that_gets_functions_is_a_class_inside_it() {
+        let module = read("local M = {}\nM.position = {}\nM.position.save = function(s) end\nfunction M.position:clear() end\nM.data = { a = 1 }\nreturn M\n").unwrap();
+        let m = class(&module.body, "M");
+        let position = class(&m.body, "position");
+        assert!(is_static(function(&position.body, "save")));
+        let clear = function(&position.body, "clear");
+        assert!(!is_static(clear) && clear.params[0].name == "self");
+        assert!(m.body.iter().any(|s| matches!(s, Stmt::Assign { targets, .. } if targets[0].kind == ExprKind::Name("data".into()))));
+        assert_eq!(module.body.len(), 2);
+    }
+
+    #[test]
+    fn a_file_with_its_own_assert_calls_it() {
+        let module = read("local assert = require(\"check\")\nlocal a = assert(boat, \"no\")\n").unwrap();
+        let Stmt::Assign { value: Some(a), .. } = &module.body[1] else { panic!() };
+        assert!(matches!(&a.kind, ExprKind::Call(f, _) if f.kind == ExprKind::Name("assert".into())));
     }
 
     #[test]
