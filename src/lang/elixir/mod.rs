@@ -563,6 +563,9 @@ impl<'s> Reader<'s> {
                             Some(Imported { name: name.clone(), known_as: name, line: self.line(key) })
                         })
                         .collect();
+                    if !names.is_empty() {
+                        self.imports.borrow_mut().push(Stmt::Import { dotted: dotted.clone(), known_as: Some(format!("{word} {module}")), line });
+                    }
                     Stmt::From { dotted, up: 0, all: names.is_empty(), names, line }
                 }
                 // The name it is known by is none that code writes.

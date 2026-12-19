@@ -24,6 +24,7 @@ defmodule Harbor.Capstan do
     slack(n)  # => call ::Harbor.Capstan.slack/1
     haul(n, 2)  # => call ::Harbor.Capstan.haul/2
     n |> haul()  # => call ::Harbor.Capstan.haul/1
-    n |> size()  # ??
+    # There is no `size/1`, so this links nothing.
+    n |> size()
   end
 end

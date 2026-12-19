@@ -1,6 +1,6 @@
 defmodule Pier.Night do
   alias Wharf.Ship  # => import wharf-kit:lib/wharf/ship.ex::Wharf.Ship
-  import Wharf.Rope, only: [coil: 1]  # => import wharf-kit:lib/wharf/rope.ex::Wharf.Rope
+  import Wharf.Rope, only: [coil: 1]  # => import wharf-kit:lib/wharf/rope.ex::Wharf.Rope; import wharf-kit:lib/wharf/rope.ex::Wharf.Rope.coil/1
 
   defdelegate cast_off(name), to: Wharf.Rope  # => call wharf-kit:lib/wharf/rope.ex::Wharf.Rope.cast_off/1
 
