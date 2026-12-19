@@ -10,7 +10,7 @@ Boat.__index = Boat
 function Boat.new(name, load)
   local self = setmetatable({}, Boat)  -- => ref ::Boat
   self.name = name  -- => field ::Boat.name
-  self.load = load or 0  -- => field ::Boat.load
+  self.load = load or 0
   return self
 end
 

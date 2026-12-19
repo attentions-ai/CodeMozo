@@ -7,12 +7,12 @@ local berth = Berth.new(4)  -- => call lua/dockmaster/berth.lua::Berth.new
 
 function M.setup(opts)
   local boat = wharf.launch(opts.name)  -- => call wharf-kit:src/wharf/init.lua::M.launch
-  berth:moor(boat)  -- => call lua/dockmaster/berth.lua::Berth.moor
-  return berth:tender():row(2)  -- => call lua/dockmaster/berth.lua::Berth.tender; call wharf-kit:src/wharf/dinghy.lua::Dinghy.row
+  berth:moor(boat)  -- => ref ::berth; call lua/dockmaster/berth.lua::Berth.moor
+  return berth:tender():row(2)  -- => ref ::berth; call lua/dockmaster/berth.lua::Berth.tender; call wharf-kit:src/wharf/dinghy.lua::Dinghy.row
 end
 
 function M.boats()
-  return berth.boats  -- => field lua/dockmaster/berth.lua::Berth.boats
+  return berth.boats  -- => ref ::berth; field lua/dockmaster/berth.lua::Berth.boats
 end
 
 return M

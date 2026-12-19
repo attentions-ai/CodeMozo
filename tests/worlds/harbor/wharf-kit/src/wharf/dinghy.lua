@@ -5,9 +5,9 @@ local tide = require("wharf.tide")  -- => import src/wharf/tide.lua
 local Dinghy = setmetatable({}, { __index = Boat })  -- => inherits src/wharf/boat.lua::Boat
 Dinghy.__index = Dinghy
 
-function Dinghy.new(name)
+function Dinghy.new(name)  -- => overrides src/wharf/boat.lua::Boat.new
   local self = setmetatable(Boat.new(name, 1), Dinghy)  -- => call src/wharf/boat.lua::Boat.new; ref ::Dinghy
-  self.oars = 2  -- => field ::Dinghy.oars
+  self.oars = 2
   return self
 end
 
@@ -20,7 +20,7 @@ function Dinghy:row(strokes)
   local pull = function(n)
     return self:weigh() * n  -- => call ::Dinghy.weigh
   end
-  return turned + pull(strokes) + tide.ebb(strokes)  -- => call src/wharf/tide.lua::ebb
+  return turned + pull(strokes) + tide.ebb(strokes)  -- => call ::Dinghy.row.pull; call src/wharf/tide.lua::ebb
 end
 
 return Dinghy
