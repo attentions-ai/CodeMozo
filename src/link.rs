@@ -3027,7 +3027,9 @@ impl<'a> Linker<'a> {
                 }
                 Ty::Super(class, object) => {
                     let order = self.order(*object);
-                    let after = order.classes.iter().skip_while(|c| *c != class).skip(1);
+                    // The other parts of a class are the class: what `super` names is a parent's.
+                    let group: Vec<SymId> = std::iter::once(*class).chain(self.n.parts_of(*class).iter().copied()).collect();
+                    let after = order.classes.iter().skip_while(|c| *c != class).skip(1).filter(|c| !group.contains(c));
                     let parent = after.clone().next().copied();
                     let member = after.copied().find_map(|c| self.n.member(c, name));
                     // `super.size` reads the field of a parent, in the languages that declare
