@@ -550,8 +550,9 @@ impl<'s> Reader<'s> {
             _ => self.owner.borrow().clone(),
         };
         let before = self.owner.replace(inside);
-        let body = self.field_block(node, "body");
+        let mut body = self.field_block(node, "body");
         self.owner.replace(before);
+        local_classes(&mut body);
         Function {
             name: name.to_string(),
             line,
@@ -941,6 +942,65 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
     }
 }
 
+/// Makes a class of each table that a function writes in place and gives functions, as `local log =
+/// {}` with `log.write = function`, so that the code that gets the table finds them. The class holds
+/// only the functions: the other statements stay as they are.
+fn local_classes(body: &mut Vec<Stmt>) {
+    let mut at = 0;
+    while at < body.len() {
+        let table = match &body[at] {
+            Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Dict(_), .. }), .. } => match &targets[..] {
+                [Expr { kind: ExprKind::Name(name), .. }] => name.clone(),
+                _ => {
+                    at += 1;
+                    continue;
+                }
+            },
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        let functions: Vec<usize> = (at + 1..body.len())
+            .filter(|i| member_of(&body[*i], &table).is_some())
+            .filter(|i| matches!(&body[*i], Stmt::Assign { value: Some(Expr { kind: ExprKind::Func(_), .. }), .. }))
+            .collect();
+        // A table that the function sets again is not one table.
+        let again = body[at + 1..].iter().any(|s| matches!(s, Stmt::Assign { targets, .. } if matches!(&targets[..], [Expr { kind: ExprKind::Name(n), .. }] if *n == table)));
+        if functions.is_empty() || again {
+            at += 1;
+            continue;
+        }
+        let Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Dict(pairs), .. }), .. } = &body[at] else { unreachable!() };
+        let line = targets[0].line;
+        let mut inner = Vec::new();
+        let mut values = Vec::new();
+        for (key, value) in pairs.clone() {
+            match (key, value.kind) {
+                (Some(Expr { kind: ExprKind::Text(key), .. }), ExprKind::Func(f)) => {
+                    inner.push(Stmt::Function(Function { name: key, ..static_unless_self(*f) }));
+                }
+                (key, kind) => values.extend(key.into_iter().chain([Expr { line: value.line, kind }])),
+            }
+        }
+        for i in &functions {
+            let Stmt::Assign { targets, value: Some(Expr { kind: ExprKind::Func(f), .. }), .. } = &body[*i] else { continue };
+            let ExprKind::Attr(_, name) = &targets[0].kind else { continue };
+            inner.push(Stmt::Function(Function { name: name.clone(), ..static_unless_self((**f).clone()) }));
+        }
+        let end = inner.iter().map(stmt_end).max().unwrap_or(line).max(line);
+        for i in functions.into_iter().rev() {
+            body.remove(i);
+        }
+        body[at] = Stmt::Class(Class { name: table, line, end, bases: Vec::new(), decorators: Vec::new(), body: inner, doc: None });
+        // The other values of the table are still read.
+        for (n, value) in values.into_iter().enumerate() {
+            body.insert(at + 1 + n, Stmt::Expr(value));
+        }
+        at += 1;
+    }
+}
+
 fn stmt_end(stmt: &Stmt) -> Line {
     match stmt {
         Stmt::Function(f) => f.end,
@@ -1201,6 +1261,18 @@ mod tests {
         let u = class(&module.body, "u");
         assert!(matches!(&u.body[..], [Stmt::Assign { targets, .. }] if targets[0].kind == ExprKind::Name("size".into())));
         assert!(matches!(&module.body[1], Stmt::Assign { .. }));
+    }
+
+    #[test]
+    fn a_table_that_a_function_writes_and_gives_functions_is_a_class() {
+        let module = read("local function make(name)\n  local log = { level = 1, at = function() end }\n  log.lines = 0\n  log.write = function(line) end\n  return log\nend\n").unwrap();
+        let Stmt::Function(make) = &module.body[0] else { panic!() };
+        let log = class(&make.body, "log");
+        assert!(is_static(function(&log.body, "write")) && is_static(function(&log.body, "at")));
+        assert_eq!(log.body.len(), 2);
+        assert!(matches!(&make.body[1], Stmt::Expr(Expr { kind: ExprKind::Text(_), .. })));
+        assert!(matches!(&make.body[3], Stmt::Assign { targets, .. } if matches!(&targets[0].kind, ExprKind::Attr(_, n) if n == "lines")));
+        assert!(matches!(make.body.last(), Some(Stmt::Return(..))));
     }
 
     #[test]

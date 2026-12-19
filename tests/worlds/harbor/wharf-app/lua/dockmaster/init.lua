@@ -3,6 +3,7 @@ local Berth = require("dockmaster.berth")  -- => import lua/dockmaster/berth.lua
 local Buoy = require("wharf.buoy")  -- => import wharf-kit:src/wharf/buoy.lua::Buoy
 local settings = require("dockmaster.wharf")  -- => import lua/dockmaster/wharf.lua
 local harbor = require("wharf.harbor")  -- => import wharf-kit:src/wharf/harbor.lua::harbor
+local ledger = require("wharf.ledger")  -- => import wharf-kit:src/wharf/ledger.lua::default
 
 local M = {}
 
@@ -16,6 +17,10 @@ end
 
 function M.boats()
   return berth.boats  -- => ref ::berth; field lua/dockmaster/berth.lua::Berth.boats
+end
+
+function M.log(line)
+  ledger.write(line)  -- => ref wharf-kit:src/wharf/ledger.lua::default; call wharf-kit:src/wharf/ledger.lua::maker.new.ledger.write
 end
 
 function M.marks(list)
