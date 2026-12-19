@@ -1261,6 +1261,113 @@ impl<'s> Scan<'s> {
         }
     }
 
+    /// `hold.crate?.name = 'tea'` sets the name when there is a crate. The grammar knows no `?.`
+    /// before `=`, and it is written `.`: the names are the same. `eq` is where the `=` is.
+    fn safe_target(&self, eq: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let mut depth = 0i32;
+        let mut i = eq;
+        while i > 0 && self.b[i - 1] != b'\n' {
+            i -= 1;
+            if !self.code(i) {
+                continue;
+            }
+            match self.b[i] {
+                b')' | b']' => depth += 1,
+                b'(' | b'[' if depth > 0 => depth -= 1,
+                b'(' | b'[' | b'{' | b'}' | b';' | b',' | b'=' => return,
+                b'?' if depth == 0 && self.b.get(i + 1) == Some(&b'.') => edits.push((i, i + 1, String::new())),
+                _ => {}
+            }
+        }
+    }
+
+    /// `switch (x) { case A -> load(x) }` is written with `case A : load(x)`, which the grammar
+    /// knows. A switch that gives a value, as `def kind = switch (x) { ... }`, is written as one
+    /// that does not, `def kind ; switch (x) { ... }`: the cases keep their code. The arrows go
+    /// in `arrows`.
+    fn arrow_switch(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>, arrows: &mut HashSet<usize>) {
+        let open = self.skip_spaces(end);
+        if self.b.get(open) != Some(&b'(') {
+            return;
+        }
+        let Some(close) = self.matching(open) else { return };
+        let brace = self.skip(close + 1);
+        if self.b.get(brace) != Some(&b'{') {
+            return;
+        }
+        let Some(last) = self.matching(brace) else { return };
+        let mut depth = 0i32;
+        let mut found = false;
+        let mut i = brace + 1;
+        while i < last {
+            if !self.code(i) {
+                i += 1;
+                continue;
+            }
+            match self.b[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ if depth == 0 && self.starts_word(i) => {
+                    let word_end = self.word_end(i);
+                    if matches!(&self.text[i..word_end], "case" | "default")
+                        && let Some(arrow) = self.case_arrow(word_end, last, edits)
+                    {
+                        arrows.insert(arrow);
+                        found = true;
+                    }
+                    i = word_end;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if !found {
+            return;
+        }
+        match self.before(at) {
+            Some(p) if self.assigns(p) => edits.push((p, p + 1, ";".into())),
+            Some(p) if is_word(self.b[p]) => {
+                let start = (0..=p).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(p);
+                if &self.text[start..=p] == "return" {
+                    edits.push(self.blank(start, p + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The arrow of the case whose label starts at `from`, written ` :`. `case 'a', 'b' ->` is
+    /// written `case 'a': case 'b' :`.
+    fn case_arrow(&self, from: usize, last: usize, edits: &mut Vec<(usize, usize, String)>) -> Option<usize> {
+        let mut depth = 0i32;
+        let mut commas = Vec::new();
+        for i in from..last {
+            if !self.code(i) {
+                continue;
+            }
+            match self.b[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => commas.push(i),
+                b'-' if depth == 0 && self.b.get(i + 1) == Some(&b'>') => {
+                    edits.push((i, i + 2, " :".into()));
+                    for c in commas {
+                        edits.push((c, c + 1, ": case".into()));
+                    }
+                    return Some(i);
+                }
+                b':' if depth == 0 && self.b.get(i + 1) != Some(&b':') && !matches!(self.b[i - 1], b':' | b'?') => return None,
+                b'\n' if depth == 0 => return None,
+                _ => {}
+            }
+            if depth < 0 {
+                return None;
+            }
+        }
+        None
+    }
+
     /// `def all = { load() }()` runs the closure at once. The grammar does not read the call, and
     /// its brackets are taken out: the closure keeps its code. Gives whether the closure at `open`
     /// is one.
@@ -1434,6 +1541,8 @@ fn rewrite(source: &str) -> (String, Aside) {
     let mut aside = Aside::default();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut late: Vec<(usize, usize, String)> = Vec::new();
+    // The arrows of the cases of a switch, which are no lambdas
+    let mut arrows: HashSet<usize> = HashSet::new();
     let mut depth = 0usize;
     // The classes being read: the name and the depth of the body
     let mut classes: Vec<(String, usize)> = Vec::new();
@@ -1571,8 +1680,9 @@ fn rewrite(source: &str) -> (String, Aside) {
                 i += 2;
                 continue;
             }
-            b'-' if b.get(i + 1) == Some(&b'>') => scan.lambda(i, &mut edits, &mut late),
+            b'-' if b.get(i + 1) == Some(&b'>') && !arrows.contains(&i) => scan.lambda(i, &mut edits, &mut late),
             b'=' if scan.assigned_value(i) => edits.push((i, i + 1, "?:".into())),
+            b'=' if scan.assigns(i) => scan.safe_target(i, &mut edits),
             b'{' if scan.called_at_once(i, &mut edits) => depth += 1,
             // A line that goes on after `\`
             b'\\' if matches!(b.get(i + 1), Some(b'\n' | b'\r')) => edits.push((i, i + 1, " ".into())),
@@ -1628,6 +1738,7 @@ fn rewrite(source: &str) -> (String, Aside) {
                 }
             }
             "for" => scan.for_loop(i, end, &mut edits, &mut aside),
+            "switch" => scan.arrow_switch(i, end, &mut edits, &mut arrows),
             // `_ | name` in the table of a test of Spock, and `{ _ -> 1 }`: the grammar reads no `_`.
             "_" => edits.push((i, end, "__".into())),
             "new" => {
@@ -1663,6 +1774,16 @@ fn rewrite(source: &str) -> (String, Aside) {
                 if let Some((names, type_end)) = scan.type_end(at).filter(|(n, e)| e > n || &source[at..*n] == "byte") {
                     scan.one_word(at, names, type_end, &mut edits, &mut aside);
                     next = type_end;
+                }
+                // `x instanceof Crate c` names the crate `c`: the grammar reads no name there.
+                if word == "instanceof" && let Some((_, type_end)) = scan.type_end(at) {
+                    let name = scan.skip_spaces(type_end);
+                    if name > type_end && scan.starts_word(name) && !KEYWORDS.contains(&&source[name..scan.word_end(name)]) {
+                        let after = scan.skip_spaces(scan.word_end(name));
+                        if matches!(b.get(after), Some(b')' | b'&' | b'|' | b';' | b'?')) {
+                            edits.push(scan.blank(name, scan.word_end(name)));
+                        }
+                    }
                 }
             }
             "throws" => next = scan.throws(i, end, &mut edits, &mut aside),
@@ -2968,6 +3089,10 @@ mod tests {
             "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
             "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
             "def f(List<Crate> crates) {\n    assert crates.any { it.heavy() },\n        'no heavy crate'\n}\n",
+            "def f(Hold hold) {\n    hold.crate?.name = 'tea'\n    hold?.crate.name = 'salt'\n    def n = hold?.crate?.name\n}\n",
+            "def f(Object x) {\n    if (x instanceof Crate c)\n        c.lash()\n    if (x instanceof List<Crate> all && all) { 1 }\n}\n",
+            "def f(Object x) {\n    switch (x) {\n        case Crate.Kind -> load(x)\n        case 'a', 'b' -> { lash(x) }\n        default -> null\n    }\n}\n",
+            "def f(Object x) {\n    def kind = switch (x) {\n        case Crate -> 'crate'\n        case List.class -> x.collect { it -> it.name }\n        default -> 'none'\n    }\n    return switch (x) { case Hold -> 1; default -> 2 }\n}\n",
             "def f(Object x) {\n    def h = (Hold)(Object)x.first()\n    def m = (Map) [name: 'tea']\n    def r = (Runnable)new Hold() {\n        void run() { 1 }\n    }\n}\n",
             "def f(Project project) {\n    project.plugins.apply harbor.kit.RopePlugin\n    project.plugins.apply KnotPlugin\n\n    project.plugins.apply BendPlugin\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
