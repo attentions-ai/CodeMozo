@@ -118,6 +118,8 @@ pub struct Operation {
     pub path: String,
     /// The whole path for each address the contract gives the service, as `/v1/ships/{id}`
     pub full: Vec<String>,
+    /// The name the contract gives it, as `readShip`. A tool that writes a client names its functions after it.
+    pub id: Option<String>,
     pub line: Line,
 }
 

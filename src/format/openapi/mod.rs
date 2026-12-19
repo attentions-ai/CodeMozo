@@ -36,9 +36,10 @@ fn read(source: &str) -> Config {
         if !path.starts_with('/') {
             continue;
         }
-        for (method, line, _) in item.entries().iter().filter(|(m, ..)| METHODS.contains(&m.as_str())) {
+        for (method, line, operation) in item.entries().iter().filter(|(m, ..)| METHODS.contains(&m.as_str())) {
             let full = bases.iter().map(|base| format!("{base}{path}")).collect();
-            operations.push(Operation { method: method.to_uppercase(), path: path.clone(), full, line: *line });
+            let id = operation.get("operationId").and_then(Node::text).map(|(id, _)| id.to_string());
+            operations.push(Operation { method: method.to_uppercase(), path: path.clone(), full, id, line: *line });
         }
     }
     Config { operations, ..Config::default() }
@@ -84,6 +85,13 @@ mod tests {
 
     fn read_ops(source: &str) -> Vec<(String, String, Vec<String>, u32)> {
         read(source).operations.into_iter().map(|o| (o.method, o.path, o.full, o.line)).collect()
+    }
+
+    #[test]
+    fn keeps_the_name_of_each_operation() {
+        let source = "openapi: 3.0.3\npaths:\n  /ships/{id}:\n    get:\n      operationId: readShip\n    delete: {}\n";
+        let ids: Vec<Option<String>> = read(source).operations.into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, [Some("readShip".into()), None]);
     }
 
     #[test]
