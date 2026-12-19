@@ -220,6 +220,20 @@ groovy nebula-plugins/nebula-project-plugin d77d0959f5a3
 groovy nebula-plugins/gradle-dependency-lock-plugin e72c67f1bc8b
 groovy nebula-plugins/nebula-release-plugin 4bc2f7a51a2b
 
+# Objective-C: XMPPFramework uses KissXML, CocoaAsyncSocket and CocoaLumberjack, CocoaAsyncSocket can
+# log with CocoaLumberjack, and AFOAuth2Manager and AFNetworkActivityLogger use AFNetworking. YapDatabase
+# and fmdb use none of the others. judges/objc/prepare.sh deleted the example apps and the copies of
+# other libraries.
+objc CocoaLumberjack/CocoaLumberjack c2854577b6ad
+objc robbiehanson/CocoaAsyncSocket 5ddba5e72f38
+objc robbiehanson/KissXML 990cdef08021
+objc robbiehanson/XMPPFramework 7d4dd1f215f1
+objc yapstudios/YapDatabase cc4dbb174212
+objc ccgus/fmdb 9affbae94f9c
+objc AFNetworking/AFNetworking d9f589cc2c1f
+objc AFNetworking/AFOAuth2Manager cafa193c4270
+objc AFNetworking/AFNetworkActivityLogger 2fba9eb1d85f
+
 # Databases: CKAN with nine of its extensions and the FastAPI full-stack template.
 db ckan/ckan
 db ckan/ckanext-harvest
@@ -253,6 +267,31 @@ dart dart-lang/http 3dff6d3baae0
 dart dart-lang/shelf ec6c15dcad7b
 dart dart-lang/test 913b89cd1e60
 dart dart-frog-dev/dart_frog 025a9f94fb65
+
+# Elixir: Elixir runs macros while it compiles, so no judge reads it without running code. rules_score.py
+# decides each link. Phoenix uses Plug, Plug.Crypto, Phoenix.PubSub, Phoenix.HTML and Jason, and Ecto SQL
+# uses Ecto and DBConnection. Nothing was removed after fetching.
+elixir elixir-plug/plug_crypto 28c6823ad8ab
+elixir elixir-plug/plug d3c95ac29ed8
+elixir michalmuskala/jason 4ede42858eb1
+elixir phoenixframework/phoenix_pubsub 95702aad6413
+elixir phoenixframework/phoenix_html 15ba2aaf2902
+elixir phoenixframework/phoenix b962e71f36a1
+elixir elixir-ecto/db_connection 547fafe0f093
+elixir elixir-ecto/ecto 46764280e844
+elixir elixir-ecto/ecto_sql d906cbf551a0
+
+# Lua: Neovim plugins. All use plenary.nvim, its code or its tests, but noice.nvim. neo-tree.nvim and
+# noice.nvim use nui.nvim, noice.nvim uses nvim-notify, and telescope-file-browser.nvim, harpoon,
+# noice.nvim and nvim-notify use telescope.nvim. harpoon is its harpoon2 branch.
+lua nvim-lua/plenary.nvim 74b06c6c75e4
+lua nvim-telescope/telescope.nvim 1e1bab730218
+lua nvim-telescope/telescope-file-browser.nvim 3610dc7dc91f
+lua MunifTanjim/nui.nvim 10fc361835c8
+lua nvim-neo-tree/neo-tree.nvim 0375b1b63cf8
+lua folke/noice.nvim 7bfd942445fb
+lua rcarriga/nvim-notify 8701bece920b
+lua ThePrimeagen/harpoon 87b1a3506211
 
 # Languages with no judge that knows types: rules_score.py decides each link by rules on the code.
 sh-bash nvm-sh/nvm

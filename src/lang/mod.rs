@@ -225,6 +225,10 @@ pub enum Modules {
     /// As Dart: a path from the file, `package:name/x.dart` in the `lib` folder of the package
     /// that a `pubspec.yaml` names, or `dart:x` of the language itself
     Dart,
+    /// As Lua: `require("a.b")` names the file `a/b.lua` or `a/b/init.lua` at the top of the
+    /// repository or in a folder `lua` (as Neovim's), `src` or `lib`. What the file returns is its
+    /// name `default`, and the code that requires the file gets it, as JavaScript's `module.exports`.
+    Lua,
 }
 
 impl Spec {
@@ -290,6 +294,9 @@ pub struct Context<'a> {
     pub repo: &'a str,
     /// Go: the folder and module path of each `go.mod` of the repository
     pub go_mods: &'a [(String, String)],
+    /// Swift: the folder and module name of each SwiftPM target of the repository whose `path:` names
+    /// its folder
+    pub swift_targets: &'a [(String, String)],
     /// C and C++: the macros of all the code
     pub macros: &'a c::Macros,
     /// Apex: how the code of all repositories writes each name

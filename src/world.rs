@@ -238,23 +238,21 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
-        // A header is C++ in a repository that has more files of C++ than of C.
-        let cpp_files = paths.iter().filter(|p| crate::lang::c::is_cpp(&p.to_string_lossy())).count();
-        let c_files = paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c")).count();
-        let headers_are_cpp = cpp_files > c_files;
+        let swift_targets = swift_targets(&root, &paths);
+        let headers = headers(&paths);
         let files: Vec<File> = paths
             .par_iter()
             .filter_map(|p| {
                 let path = relative(&root, p);
                 let lang = Lang::of(&path)?;
-                let lang = if lang == Lang::C && headers_are_cpp && path.ends_with(".h") { Lang::Cpp } else { lang };
+                let lang = if lang == Lang::C && path.ends_with(".h") { headers } else { lang };
                 (!(lang.spec().skip)(&path, p)).then_some((p, path, lang))
             })
             .map(|(p, path, lang)| -> Result<Vec<File>> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
-                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, macros: &macros, apex: &spellings };
+                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, swift_targets: &swift_targets, macros: &macros, apex: &spellings };
                 let spec = lang.spec();
                 let modules = (spec.read)(source, &cx)?;
                 let made_by = made_by(source);
@@ -317,7 +315,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         let go = (go_offers, go_needs, go_projects);
         let (pb_offers, pb_needs, pb_projects, pb_targets) = powerbuilder_targets(&root, &paths, &files);
         let pb = (pb_offers, pb_needs, pb_projects);
-        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go, pb] {
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), mix(&root, &paths), salesforce(&paths), go, pb] {
             build_offers.extend(offers);
             build_needs.extend(needs);
             build_projects.extend(projects);
@@ -625,6 +623,145 @@ fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSe
     (mods, offers, needs, projects)
 }
 
+/// Swift: the folder and module name of each SwiftPM target whose `path:` names its folder, as
+/// `.target(name: "JettyCleats", path: "Sources/Cleats")`, from each `Package.swift`. SwiftPM runs a
+/// manifest as Swift code; here it is only read as text. A target without a `path:` is in the folder
+/// of its name, which the Swift reader finds without this.
+fn swift_targets(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let is_manifest = |p: &&PathBuf| {
+        p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n == "Package.swift" || n.starts_with("Package@swift") && n.ends_with(".swift"))
+    };
+    let mut manifests: Vec<&PathBuf> = paths.iter().filter(is_manifest).collect();
+    manifests.sort();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for path in manifests {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let at = relative(root, path);
+        let dir = at.rsplit_once('/').map_or("", |(d, _)| d);
+        for (name, folder) in manifest_targets(&text) {
+            let folder = normal(&join_path(dir, &folder));
+            if !out.iter().any(|(f, _)| *f == folder) {
+                out.push((folder, name));
+            }
+        }
+    }
+    out
+}
+
+/// The targets of a `Package.swift` that name their folder: their name and `path:`, each written as
+/// plain text. The `name:` of a product or of a dependency is not a target's, and a target that a
+/// helper of the manifest makes counts only where it calls SwiftPM with plain text.
+fn manifest_targets(text: &str) -> Vec<(String, String)> {
+    let code = without_swift_comments(text);
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    for kind in [".target(", ".testTarget(", ".executableTarget(", ".macro(", ".plugin("] {
+        let mut from = 0;
+        while let Some(at) = code[from..].find(kind) {
+            let open = from + at + kind.len() - 1;
+            from = open + 1;
+            let args = call_arguments(&code, open);
+            let value = |label: &str| {
+                args.iter().find_map(|a| {
+                    let (l, v) = a.split_once(':')?;
+                    if l.trim() != label {
+                        return None;
+                    }
+                    let v = v.trim().strip_prefix('"')?.strip_suffix('"')?;
+                    (!v.is_empty() && !v.contains(['"', '\\'])).then(|| v.to_string())
+                })
+            };
+            if let (Some(name), Some(path)) = (value("name"), value("path")) {
+                found.push((open, name, path));
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().map(|(_, name, path)| (name, path)).collect()
+}
+
+/// Swift code with its comments as spaces, so that only code is read
+fn without_swift_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut string = false;
+    while let Some(c) = chars.next() {
+        if string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' | '\n' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                out.push(' ');
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                    out.push(' ');
+                }
+            }
+            ('/', Some('*')) => {
+                out.push(' ');
+                let mut last = ' ';
+                for n in chars.by_ref() {
+                    out.push(if n == '\n' { '\n' } else { ' ' });
+                    if last == '*' && n == '/' {
+                        break;
+                    }
+                    last = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The arguments of the call whose `(` is at `open`, each as its text
+fn call_arguments(code: &str, open: usize) -> Vec<&str> {
+    let bytes = code.as_bytes();
+    let mut args = Vec::new();
+    let (mut depth, mut start, mut string) = (0usize, open + 1, false);
+    let mut i = open;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if string {
+            match b {
+                b'\\' => i += 1,
+                b'"' | b'\n' => string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth <= 1 => {
+                args.push(&code[start..i]);
+                return args;
+            }
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 1 => {
+                args.push(&code[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    args
+}
+
 /// Rust: the library crate of each `Cargo.toml`, by the name that code uses for it, and its root
 /// file: `[lib] path`, or `src/lib.rs`
 fn cargo_crates(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
@@ -705,6 +842,23 @@ fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String
 fn relative(root: &Path, path: &Path) -> String {
     let path = path.strip_prefix(root).unwrap_or(path);
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// The language of a repository's `.h` headers: Objective-C where it has more files of
+/// Objective-C than of C and C++ together, C++ where it has more files of C++ than of C, and C
+/// otherwise
+fn headers(paths: &[PathBuf]) -> Lang {
+    let count = |is: &dyn Fn(&Path) -> bool| paths.iter().filter(|p| is(p)).count();
+    let cpp = count(&|p| crate::lang::c::is_cpp(&p.to_string_lossy()));
+    let c = count(&|p| p.extension().is_some_and(|e| e == "c"));
+    let objc = count(&|p| p.extension().is_some_and(|e| e == "m" || e == "mm"));
+    if objc > c + cpp {
+        Lang::ObjC
+    } else if cpp > c {
+        Lang::Cpp
+    } else {
+        Lang::C
+    }
 }
 
 fn is_test(path: &str) -> bool {
@@ -862,6 +1016,43 @@ fn composer(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<Strin
 }
 
 /// The text without each `<tag>...</tag>`
+/// Elixir: the package of each `mix.exs`, and the packages that it asks for. The file is code, so it
+/// is read as text and never run.
+fn mix(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "mix.exs")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let (name, needs) = mix_project(&text);
+        found.push((dir, name, needs));
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, name, asks) in &found {
+        let refers_to = found.iter().filter(|(d, n, _)| d != dir && !n.is_empty() && asks.contains(n)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
+        if !name.is_empty() {
+            offers.insert(name.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// The name that a `mix.exs` gives its package, as `app: :pier`, and the packages of its `deps`, as
+/// `{:wharf_kit, path: "../wharf-kit"}`
+fn mix_project(text: &str) -> (String, BTreeSet<String>) {
+    let atom = |s: &str| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+    let name = text.split("app:").nth(1).map(|rest| atom(rest.trim_start().trim_start_matches(':'))).unwrap_or_default();
+    // The packages are the tuples in the function `deps`, up to the next function.
+    let deps = text.find("defp deps").or_else(|| text.find("def deps")).map_or(text, |at| &text[at..]);
+    let deps = deps.get(1..).and_then(|rest| rest.find("\n  def")).map_or(deps, |end| &deps[..end + 1]);
+    let needs = deps.split("{:").skip(1).map(atom).filter(|n| !n.is_empty()).collect();
+    (name, needs)
+}
+
 fn without(text: &str, tag: &str) -> String {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let mut out = String::new();
@@ -1209,6 +1400,34 @@ mod tests {
     }
 
     #[test]
+    fn swift_targets_that_name_their_folder() {
+        let manifest = r#"
+// swift-tools-version:5.9
+let package = Package(
+    name: "jetty-kit",
+    products: [.library(name: "JettyCleats", targets: ["JettyCleats"]), .plugin(name: "Tar", targets: ["Tar"])],
+    dependencies: [.package(path: "../rope-kit"), .package(url: "https://example.com/a.git", from: "1.0.0")],
+    targets: [
+        .target(name: "JettyKit"),
+        // .target(name: "Old", path: "Sources/Old"),
+        .target(
+            name: "JettyCleats",
+            dependencies: [.product(name: "RopeKit", package: "rope-kit"), .target(name: "JettyKit")],
+            path: "Sources/Cleats",
+            exclude: ["a, b (c)"]
+        ),
+        .testTarget(name: "CleatTests", path: "Tests/Cleats"), /* .macro(name: "M", path: "M") */
+        .target(name: makeName("x"), path: "Sources/X"),
+        .target(name: "Y", path: "Sources/\(y)"),
+    ]
+)
+"#;
+        let found = manifest_targets(manifest);
+        assert_eq!(found, vec![("JettyCleats".to_string(), "Sources/Cleats".to_string()), ("CleatTests".to_string(), "Tests/Cleats".to_string())]);
+        assert_eq!(normal(&join_path("Packages/Dock", "./Sources/Dock/")), "Packages/Dock/Sources/Dock");
+    }
+
+    #[test]
     fn json_with_comments() {
         let json = loose_json("{ // a\n \"a\": \"x//y\", /* b */ \"c\": [1, 2,], }");
         assert_eq!(json["a"], "x//y");
@@ -1227,6 +1446,29 @@ mod tests {
         // A file with no name is no package, and one that is not YAML is none either.
         assert_eq!(pubspec("flutter:\n  uses-material-design: true\n", ""), None);
         assert_eq!(pubspec("name: [", ""), None);
+    }
+
+    /// A `mix.exs` names its package by `app:`, and the packages it asks for in `deps`.
+    #[test]
+    fn mix_project_names_its_package_and_what_it_asks_for() {
+        let text = "defmodule Pier.MixProject do\n  use Mix.Project\n\n  def project do\n    [app: :pier, deps: deps()]\n  end\n\n  defp deps do\n    [{:wharf_kit, path: \"../wharf-kit\"}, {:plug, \"~> 1.14\"}]\n  end\n\n  defp aliases, do: [{:setup, \"deps.get\"}]\nend\n";
+        let (name, needs) = mix_project(text);
+        assert_eq!(name, "pier");
+        assert_eq!(needs.into_iter().collect::<Vec<_>>(), ["plug", "wharf_kit"]);
+        assert_eq!(mix_project("defmodule Umbrella.MixProject do\nend\n"), (String::new(), BTreeSet::new()));
+    }
+
+    #[test]
+    fn header_languages() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(headers(&paths(&["a/ship.h", "a/ship.c"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/ship.h"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.cpp", "a/dock.c"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.cpp", "a/Dock.cc", "a/dock.c"])), Lang::Cpp);
+        // Objective-C: `.m` and `.mm` files, more than those of C and C++ together
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/Dock.mm", "a/dock.c"])), Lang::ObjC);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/Dock.cpp", "a/Rope.cc"])), Lang::Cpp);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/dock.c"])), Lang::C);
     }
 
     #[test]

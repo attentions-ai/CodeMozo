@@ -62,7 +62,9 @@ A few rules:
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
   `x` is a Ship. An extension property, as `val Mast.stay`, gives its value; where an extension function
   has the same name, a call calls the function. `super.length` reads the parent's property. A private
-  extension inside an object is out of reach of the code outside it.
+  extension inside an object is out of reach of the code outside it. An extension of a type that the
+  code does not define, as `Iterable<T>.tally()`, is one of each class of the code that names that
+  type as a parent, as `Fleet : Iterable<Sail>`.
 - In Scala, an `object` is a class whose members belong to the class itself, and the members of a
   companion object belong to its class: `Tug.of` is a method of the class `Tug`. Each parameter of a
   class is a field that its methods read. The code in the body of a class runs in its constructor,
@@ -106,6 +108,17 @@ A few rules:
   written in another file than the class, the class is only named. `Drum::make()` calls the
   function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
   `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
+- In Objective-C, `#import` is C's `#include`, and a header `.h` is Objective-C in a repository with more
+  `.m` and `.mm` files than C and C++ files. `@interface Davit : NSObject <Lowering>` declares the class
+  `Davit`, whose parents are `NSObject` and the protocol `Lowering`; its properties and instance variables
+  are fields. A method is named by its whole selector, as `lower:by:`. `@implementation Davit`, a class
+  extension `@interface Davit ()` and a category `@interface Boat (Rigging)` are parts of the class, and a
+  method that the class only declares is the one that a part writes with its code. `[davit lower:3]` calls
+  `lower:` and `[Davit davitWithBoat:b]` a method of the class itself; `[Davit alloc]` and `[Davit new]`
+  call the class, and `[super lower:feet]` the method of the parent. `davit.boat` reads the property
+  `boat`, also when the code writes its getter, as `- (NSInteger)feet`. A name alone, as `lifeboat`, or
+  `self->lifeboat`, is an instance variable, and never the method of that name. `Boat<Lowering> *` is a
+  boat with the methods of `Lowering` too. `typedef NS_ENUM(NSInteger, DVTState)` is an enum whose constants are names of the file.
 - In Dart, `import 'package:ferry_kit/ferry_kit.dart'` is the file `lib/ferry_kit.dart` of the package
   that a `pubspec.yaml` names `ferry_kit`, in the same repository or in another one. An import is
   linked as the whole file, and `show Ferry` as the name, at its definition: `export` and `part` pass
@@ -116,13 +129,18 @@ A few rules:
   (`ref`). A mixin's `on` type is a parent. A member of an extension, as `route.time`, is the
   extension's, and its code names the members of the object without `this`. After `x is NightFerry`,
   and in `case NightFerry night:`, the value is a NightFerry.
-- In Swift, a module is the folder of a SwiftPM target, as `Sources/JettyKit`. Its files see each
+- In Swift, a module is the folder of a SwiftPM target, as `Sources/JettyKit`, or the folder that the
+  target's `path:` names in `Package.swift`, as `Sources/Cleats` for `JettyCleats`. Its files see each
   other's names without an import, and `import JettyKit` sees them from another module. `init` is the
   constructor: `Boat(name: "x")` calls `Boat` and `Boat.constructor`, and a struct with no `init` in the
   code only the class. An `extension` uses the type and adds its members to it. In the type's file
   they are the type's, and in another file they keep the place of that file, as Rust's `impl` blocks do.
   Its members count only in the files that see its module. `extension Ship: Mast` makes `Ship` inherit
-  `Mast`. A method that a protocol asks for is overridden by the one of a type that has the protocol. A
+  `Mast`. An extension of a type that the code does not define, as `extension Sequence`, adds its
+  members to each type of the code that names that type as a parent, and to the types below it:
+  `queue.tally()` for a `struct Queue: Sequence`, and `expectTied(...)` in a class that is an
+  `XCTestCase`. In a method, a name that the class does not have can be such a member. A method that
+  a protocol asks for is overridden by the one of a type that has the protocol. A
   property with code, as `var weight: Int { ... }`, is a function of the type, and reading it is a use
   of that function, as in Apex. A stored property is a field. A case of an enum is a field, and `.low`
   is the case of the type that the code says is there: of the variable, of what the function gives
@@ -137,13 +155,34 @@ A few rules:
   `collect` and Groovy's other methods of a list give it the things of the list. `a*.lash()` calls `lash`
   on each thing of `a`. A method written at the top of a script, as `scripts/unload.groovy`, belongs to
   that file only, and so do the statements there. A `.gradle` file is a script too.
-- The shallow tier (Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
-  Elm, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
+- In Elixir, a module is named in full, as `Wharf.Ship`, wherever it is defined, and a module inside another
+  one is named after both. A function is named with how many arguments it takes, as `sail/1`, and a default
+  `\\ 10` makes one more that leaves the argument out. Its clauses are one function, where the first one is.
+  `alias`, `import`, `require` and `use` link to the module, and `use` also calls its `__using__/1`; what
+  `use` brings in is not known, and a call of it links nothing. `import Rope, only: [coil: 1]` also links to
+  `coil/1`. `x |> f(y)` calls `f/2`. `%Ship{...}` makes a ship and sets its fields, and `%Ship{} = ship` in a
+  pattern names the class and says that `ship` is a Ship. `&Ship.label/1` passes the function. `@behaviour
+  Dock` and `defimpl Floats, for: Ship` make a parent, and the functions of `defimpl` take a ship first.
+  `defdelegate` calls the function it names. A function inside `describe`, or inside `if` or `for` at the top
+  of a module, is the module's own. A module of another repository is found when its `mix.exs` names the
+  package that this one asks for.
+- In Lua, `require("wharf.boat")` is the file `wharf/boat.lua` or `wharf/boat/init.lua`, under a folder
+  such as `src/` or `lua/`, of the same repository first. It gives what that file returns:
+  `local Boat = require("wharf.boat")` is the class `Boat` that the file returns, and the import is
+  `Boat`. A file that returns a table written in place, as `return { high = high }`, is the whole file,
+  and the keys are its names. A table that gets functions, as `function Boat:weigh()`, is a class:
+  `self` is its object, and `function Boat.new()` is a function of the class itself.
+  `setmetatable({}, Boat)` makes an object of `Boat`, and `setmetatable({}, { __index = Boat })` a class
+  whose parent is `Boat`. `self.name = x` in a function of the class adds the field `name`, and so does
+  each key of a table that `setmetatable` makes an object. The annotations of the Lua language server
+  give types: `---@param boat Boat`, `---@return Boat` and `---@type Boat`.
+- The shallow tier (Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
+  Elm, Julia, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
-  in a class or module names its members without `self` in Elixir, OCaml, Zig,
+  in a class or module names its members without `self` in OCaml, Zig,
   Erlang and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
-  the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
+  the one file whose path ends with what it names, as `stats/helpers.R` for `source("stats/helpers.R")`.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
