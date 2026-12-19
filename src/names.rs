@@ -245,6 +245,12 @@ fn c_is_static(s: &Symbol) -> bool {
     s.defs.iter().any(|d| matches!(d, Def::Function(f) if f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == crate::lang::c::STATIC))))
 }
 
+/// Whether a file of the language gives the code that imports it one value, its name `default`:
+/// JavaScript's `module.exports`, and what a Lua file returns
+pub fn gives_one_value(lang: Lang) -> bool {
+    matches!(lang.spec().modules, Modules::Script | Modules::Lua)
+}
+
 pub fn address<T>(item: &T) -> usize {
     std::ptr::from_ref(item) as usize
 }
@@ -617,7 +623,9 @@ impl<'a> Names<'a> {
             let p = &self.world.files[*f].path;
             ends.iter().any(|end| p == end || p.ends_with(&format!("/{end}")))
         };
-        let all: Vec<FileId> = self.lua_files.get(name).into_iter().flatten().copied().filter(fits).collect();
+        // A file never requires itself, as `plugin/dock.lua` that requires `dock`.
+        let all: Vec<FileId> =
+            self.lua_files.get(name).into_iter().flatten().copied().filter(|f| *f != file && fits(f)).collect();
         let mine: Vec<FileId> = all.iter().copied().filter(|f| self.world.files[*f].repo == from.repo).collect();
         let pick: Vec<FileId> = match mine.is_empty() {
             true => all.into_iter().filter(|f| !self.world.files[*f].is_test).collect(),
@@ -1881,9 +1889,9 @@ impl<'a> Names<'a> {
                 Target::Symbol(_) => Vec::new(),
             };
             // `import ship from "./ship"` of a file with no default export gives the whole file, as
-            // `module.exports` does.
+            // `module.exports` does. So does a Lua file that returns no name of its own.
             let inner = match (&place.target, inner.is_empty() && name == "default") {
-                (Target::File(f), true) if self.world.files[*f].lang == Lang::TypeScript => {
+                (Target::File(f), true) if gives_one_value(self.world.files[*f].lang) => {
                     vec![Found { target: place.target.clone(), likely: false, steps: Vec::new() }]
                 }
                 _ => inner,

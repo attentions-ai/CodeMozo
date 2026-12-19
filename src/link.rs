@@ -196,12 +196,6 @@ fn plain_name(name: &str) -> &str {
     name.split('`').next().unwrap_or(name)
 }
 
-/// Whether a file of the language gives the code that imports it one value, its name `default`:
-/// JavaScript's `module.exports`, and what a Lua file returns
-fn gives_one_value(lang: Lang) -> bool {
-    matches!(lang.spec().modules, crate::lang::Modules::Script | crate::lang::Modules::Lua)
-}
-
 /// Parent classes that add no methods of their own worth asking about
 const PLAIN_PARENTS: [&str; 8] = ["object", "ABC", "Protocol", "Generic", "Enum", "IntEnum", "StrEnum", "str"];
 
