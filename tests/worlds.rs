@@ -74,6 +74,7 @@ fn an_answer_about_the_address_of_a_page_makes_the_links_and_pairs_the_fields() 
     assert_eq!(links, [
         "field deck-ui/src/api/manifests.ts:19 HoldOut.hold_id",
         "web deck-ui/src/api/manifests.ts:33 read_hold",
+        "web deck-ui/src/api/manifests.ts:41 read_hold",
         "web deck-ui/src/app/hold.service.ts:8 read_hold"
     ]);
     assert!(!asked);
