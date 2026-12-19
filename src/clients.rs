@@ -29,6 +29,9 @@ pub struct Client {
     pub found: Option<(RepoId, String)>,
     /// Whether it writes a file or a folder for each tag of the contract, in the folder of `output`
     pub by_tags: bool,
+    /// Whether its functions come from a function that makes them, as `getShips().readShip()` with
+    /// orval's `axios` client
+    pub factory: bool,
     pub writes: Writes,
 }
 
@@ -37,7 +40,8 @@ pub struct Client {
 pub enum Writes {
     /// Functions that send the calls, named after the operations
     Calls,
-    /// Functions that send the calls, with names that the settings make
+    /// Functions that send the calls, with names that the settings make, or made from a contract that
+    /// the settings change first
     Renamed,
     /// Code that sends no call, as checks of values
     Other,
@@ -84,7 +88,9 @@ pub fn orval_fits(name: &str, operation: &str) -> Option<bool> {
         ("prefetch", &["", "query", "infinitequery"]),
         ("get", &["queryoptions", "infinitequeryoptions", "suspensequeryoptions", "suspenseinfinitequeryoptions", "mutationoptions"]),
     ];
-    const NAMES: &[(&str, &[&str])] = &[("get", &["key", "querykey", "infinitequerykey", "mutationkey"])];
+    // The address of the call, its key for the cache, and the mocks that a test can use
+    const NAMES: &[(&str, &[&str])] =
+        &[("get", &["url", "key", "querykey", "infinitequerykey", "mutationkey", "mock", "mockhandler", "responsemock"])];
     let name = plain(name);
     let fits = |list: &[(&str, &[&str])]| {
         list.iter().any(|(start, ends)| {
@@ -130,7 +136,7 @@ pub fn read_orval(source: &str) -> Vec<Client> {
         // A client that only checks values, as `zod`, or that serves the calls, as `hono`, sends none.
         let writes = match client.as_deref() {
             Some("zod" | "hono" | "mcp") => Writes::Other,
-            _ if has_key(output, "operationName", source) => Writes::Renamed,
+            _ if has_key(output, "operationName", source) || has_key(input, "transformer", source) => Writes::Renamed,
             _ => Writes::Calls,
         };
         out.push(Client {
@@ -141,6 +147,7 @@ pub fn read_orval(source: &str) -> Vec<Client> {
             contract,
             found: None,
             by_tags: matches!(mode.as_deref(), Some("tags" | "tags-split")),
+            factory: client.as_deref() == Some("axios"),
             writes,
         });
     }
@@ -221,7 +228,9 @@ mod tests {
         for name in ["readShip", "useReadShip", "useReadShipSuspenseInfinite", "getReadShipQueryOptions", "prefetchReadShipQuery"] {
             assert_eq!(orval_fits(name, &ship), Some(true), "{name}");
         }
-        assert_eq!(orval_fits("getReadShipQueryKey", &ship), Some(false));
+        for name in ["getReadShipQueryKey", "getReadShipUrl", "getReadShipMockHandler"] {
+            assert_eq!(orval_fits(name, &ship), Some(false), "{name}");
+        }
         for name in ["useReadShips", "readShipLog", "getReadShip"] {
             assert_eq!(orval_fits(name, &ship), None, "{name}");
         }
@@ -239,6 +248,7 @@ mod tests {
             contract: String::new(),
             found: None,
             by_tags: false,
+            factory: false,
             writes: Writes::Calls,
         };
         for path in ["src/api/ships", "src/api/ships.schemas", "src/api/ships/model"] {

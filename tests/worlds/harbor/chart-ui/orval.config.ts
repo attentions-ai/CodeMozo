@@ -9,6 +9,11 @@ export default defineConfig({
       client: 'react-query',
     },
   },
+  // orval's axios client: a function makes the functions of the client.
+  lanterns: {
+    input: '../signal-api/openapi.yaml',
+    output: { target: './src/lanterns/signals.ts', client: 'axios' },
+  },
   // Checks of the answers, which send no call
   checks: {
     input: '../signal-api/openapi.yaml',

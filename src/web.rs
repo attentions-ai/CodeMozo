@@ -88,7 +88,8 @@ pub struct MadeCall {
     pub line: Line,
     /// The repository and the client in its list
     pub client: (RepoId, usize),
-    /// The name that the code calls, as `useReadShip`
+    /// The name that the code calls, as `useReadShip`, or `getShips().readShip` for a function that
+    /// another function of the client gives
     pub name: String,
 }
 
@@ -356,30 +357,54 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
     for call in &traffic.made {
         let (repo, at) = call.client;
         let Some(client) = n.world.repos.get(repo).and_then(|r| r.clients.get(at)) else { continue };
-        let not = |why: &str| Unresolved { from: call.from, line: call.line, name: call.name.clone(), why: format!("web call: {why}"), maybe: Vec::new() };
-        if client.writes == crate::clients::Writes::Renamed {
-            out.unresolved.push(not("the settings of the client give its functions other names"));
-            continue;
-        }
-        let contract = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path));
-        let Some(contract) = contract else {
-            out.unresolved.push(not("the contract of the client is not in the code that was read"));
-            continue;
+        // `getShips().readShip`: what `getShips()` gives
+        let (maker, name) = match call.name.split_once("().") {
+            Some((maker, name)) => (Some(maker), name),
+            None => (None, call.name.as_str()),
         };
-        let mut sends = Vec::new();
-        let mut names = false;
+        let not = |why: &str| Unresolved { from: call.from, line: call.line, name: name.to_string(), why: format!("web call: {why}"), maybe: Vec::new() };
+        let contract = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path));
         // The files of the settings come after those of the code.
-        for at in operations.iter().filter(|o| o.file == n.world.files.len() + contract) {
-            let op = &at.operation;
-            match crate::clients::orval_fits(&call.name, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) {
-                Some(true) => sends.push(at),
-                Some(false) => names = true,
-                None => {}
+        let ours: Vec<&OperationAt> = contract.map_or(Vec::new(), |c| operations.iter().filter(|o| o.file == n.world.files.len() + c).collect());
+        let fits = |name: &str| -> (Vec<&OperationAt>, bool) {
+            let mut sends = Vec::new();
+            let mut names = false;
+            for at in &ours {
+                let op = &at.operation;
+                match crate::clients::orval_fits(name, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) {
+                    Some(true) => sends.push(*at),
+                    Some(false) => names = true,
+                    None => {}
+                }
+            }
+            (sends, names)
+        };
+        // A method of what a function of an operation gives, as `then`, or of what a client that
+        // makes no functions gives, is nothing to say.
+        if let Some(maker) = maker {
+            let (sends, names) = fits(maker);
+            if !sends.is_empty() || names || !client.factory {
+                continue;
             }
         }
+        if client.writes == crate::clients::Writes::Renamed {
+            out.unresolved.push(not("the settings of the client rename its functions or change its contract"));
+            continue;
+        }
+        if client.found.is_none() {
+            out.unresolved.push(not("the contract of the client is not in the code that was read"));
+            continue;
+        }
+        let (sends, names) = fits(name);
         let at = match &sends[..] {
             [at] => *at,
             [] if names => continue,
+            // orval's `axios` client: `getShips()` makes the functions.
+            [] if client.factory && maker.is_none() && name.starts_with("get") => continue,
+            [] if ours.is_empty() => {
+                out.unresolved.push(not("the contract holds no operation that CodeZen reads"));
+                continue;
+            }
             [] => {
                 out.unresolved.push(not("the contract has no operation that the client names so"));
                 continue;
