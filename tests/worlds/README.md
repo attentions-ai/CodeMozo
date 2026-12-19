@@ -138,8 +138,9 @@ A few rules:
   `coil/1`. `x |> f(y)` calls `f/2`. `%Ship{...}` makes a ship and sets its fields, and `%Ship{} = ship` in a
   pattern names the class and says that `ship` is a Ship. `&Ship.label/1` passes the function. `@behaviour
   Dock` and `defimpl Floats, for: Ship` make a parent, and the functions of `defimpl` take a ship first.
-  `defdelegate` calls the function it names. A module of another repository is found when its `mix.exs` names
-  the package that this one asks for.
+  `defdelegate` calls the function it names. A function inside `describe`, or inside `if` or `for` at the top
+  of a module, is the module's own. A module of another repository is found when its `mix.exs` names the
+  package that this one asks for.
 - The shallow tier (Lua, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
