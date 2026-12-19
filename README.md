@@ -184,6 +184,8 @@ API contracts in OpenAPI (also called Swagger), in YAML or JSON, are read too. E
 `GET /ships/{id}`, is linked to the route of its repository that serves it, so `breaks` on an operation shows
 the route and every call that reaches it. When no route of the code serves an operation, as in a service
 written with Spring or Express, a web call to that service is linked to the operation instead.
+Clients made from a contract are followed too: openapi-fetch and openapi-react-query, as
+`client.GET("/ships/{id}")`, and the code that hey-api and oazapfts write, as `ShipService.getShip()`.
 
 Tables in databases are followed too:
 
