@@ -668,9 +668,12 @@ impl<'s> Reader<'s> {
         }
         if matches!(&function.kind, ExprKind::Name(n) if n == "setmetatable")
             && let [object, meta] = args[..]
-            && let Some(class) = self.metatable(meta)
         {
-            return ExprKind::Cast(Box::new(self.expr(object)), Box::new(class));
+            if let Some(class) = self.metatable(meta) {
+                return ExprKind::Cast(Box::new(self.expr(object)), Box::new(class));
+            }
+            // `setmetatable(t, mt)` gives back `t`. The metatable is read first, as the left side of `and`.
+            return ExprKind::Binary("and".into(), Box::new(self.expr(meta)), Box::new(self.expr(object)));
         }
         let args = args.into_iter().map(|a| Arg { name: None, spread: false, value: self.expr(a) }).collect();
         ExprKind::Call(Box::new(function), args)
@@ -1097,13 +1100,9 @@ fn value(body: &mut Vec<Stmt>) -> BTreeSet<String> {
     // `return setmetatable(M, mt)` returns `M` itself, with a metatable, which is still read.
     let value = match value.kind {
         ExprKind::Cast(inner, _) if matches!(inner.kind, ExprKind::Name(_)) => *inner,
-        ExprKind::Call(f, mut args)
-            if matches!(&f.kind, ExprKind::Name(n) if n == "setmetatable")
-                && args.len() == 2
-                && matches!(args[0].value.kind, ExprKind::Name(_)) =>
-        {
-            body.push(Stmt::Expr(args.pop().expect("two arguments").value));
-            args.pop().expect("two arguments").value
+        ExprKind::Binary(op, meta, inner) if op == "and" && matches!(inner.kind, ExprKind::Name(_)) => {
+            body.push(Stmt::Expr(*meta));
+            *inner
         }
         kind => Expr { line: value.line, kind },
     };
@@ -1273,6 +1272,14 @@ mod tests {
         assert!(matches!(&make.body[1], Stmt::Expr(Expr { kind: ExprKind::Text(_), .. })));
         assert!(matches!(&make.body[3], Stmt::Assign { targets, .. } if matches!(&targets[0].kind, ExprKind::Attr(_, n) if n == "lines")));
         assert!(matches!(make.body.last(), Some(Stmt::Return(..))));
+    }
+
+    #[test]
+    fn setmetatable_with_a_metatable_that_names_no_class_gives_its_table() {
+        let module = read("local m = setmetatable(require(\"tide\"), { __index = function(t, k) end })\n").unwrap();
+        let Stmt::Assign { value: Some(m), .. } = &module.body[0] else { panic!() };
+        let ExprKind::Binary(op, meta, inner) = &m.kind else { panic!() };
+        assert!(op == "and" && matches!(meta.kind, ExprKind::Dict(_)) && matches!(&inner.kind, ExprKind::Require(r) if r == "tide"));
     }
 
     #[test]
