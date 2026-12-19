@@ -13,7 +13,10 @@ typedef NS_ENUM(NSInteger, DVTState) {
 
 FOUNDATION_EXPORT NSString *const DVTDavitDidLower;
 
-@interface Davit : NSObject <Lowering>  // => inherits DavitKit/Lowering.h::Lowering
+@interface Davit : NSObject <Lowering> {  // => inherits DavitKit/Lowering.h::Lowering
+    @protected
+    Boat *lifeboat;  // => ref DavitKit/Boat.h::Boat
+}
 
 @property (nonatomic, strong) Boat *boat;  // => ref DavitKit/Boat.h::Boat
 @property (nonatomic) DVTState state;  // => ref ::DVTState
@@ -23,6 +26,7 @@ FOUNDATION_EXPORT NSString *const DVTDavitDidLower;
 + (instancetype)davitWithBoat:(Boat *)boat;  // => ref DavitKit/Boat.h::Boat
 - (void)lower:(NSInteger)feet by:(NSInteger)step;
 - (void)swing:(void (^)(Boat *boat))then;
+- (Boat *)lifeboat;  // => ref DavitKit/Boat.h::Boat
 
 @end
 

@@ -36,6 +36,10 @@ static NSInteger clamp(NSInteger feet) {
     [[NSNotificationCenter defaultCenter] postNotificationName:DVTDavitDidLower object:self];  // => ref ::DVTDavitDidLower
 }
 
+- (Boat *)lifeboat {  // => ref DavitKit/Boat.h::Boat
+    return lifeboat;  // => field DavitKit/Davit.h::Davit.lifeboat
+}
+
 - (NSInteger)feet {
     return self.turns * 2;  // => field ::Davit.turns
 }
