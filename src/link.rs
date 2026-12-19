@@ -196,6 +196,12 @@ fn plain_name(name: &str) -> &str {
     name.split('`').next().unwrap_or(name)
 }
 
+/// Whether a file of the language gives the code that imports it one value, its name `default`:
+/// JavaScript's `module.exports`, and what a Lua file returns
+fn gives_one_value(lang: Lang) -> bool {
+    matches!(lang.spec().modules, crate::lang::Modules::Script | crate::lang::Modules::Lua)
+}
+
 /// Parent classes that add no methods of their own worth asking about
 const PLAIN_PARENTS: [&str; 8] = ["object", "ABC", "Protocol", "Generic", "Enum", "IntEnum", "StrEnum", "str"];
 
@@ -2953,7 +2959,7 @@ impl<'a> Linker<'a> {
                     if found.is_empty() {
                         found = self.n.submodule(&Target::File(*file), name);
                     }
-                    if found.is_empty() && self.n.world.files[*file].lang == Lang::TypeScript {
+                    if found.is_empty() && gives_one_value(self.n.world.files[*file].lang) {
                         // `module.exports = ship`, then `require("./ship").sail`
                         let default = self.module_default(one(alt.ty.clone()), line, env);
                         let same = matches!(&default[..], [Alt { ty: Ty::Module(f), .. }] if f == file);
@@ -3088,7 +3094,7 @@ impl<'a> Linker<'a> {
         out
     }
 
-    /// A JavaScript module used as a value means what it exports as `default`, which can be
+    /// A JavaScript or Lua module used as a value means what it exports as `default`, which can be
     /// another module that exports its own.
     fn module_default(&mut self, val: Val, line: Line, env: &mut Env<'a>) -> Val {
         let mut out = Vec::new();
@@ -3096,7 +3102,7 @@ impl<'a> Linker<'a> {
             let mut alt = alt;
             let mut seen = Vec::new();
             while let Ty::Module(file) = alt.ty {
-                if self.n.world.files[file].lang != Lang::TypeScript || seen.contains(&file) {
+                if !gives_one_value(self.n.world.files[file].lang) || seen.contains(&file) {
                     break;
                 }
                 seen.push(file);
