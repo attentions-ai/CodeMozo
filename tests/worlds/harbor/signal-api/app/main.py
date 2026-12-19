@@ -2,6 +2,8 @@ import os
 
 from fastapi import FastAPI
 
+from app.config import settings  # => import app/config.py::settings
+from app.flares import horns, router as flare_router  # => import app/flares.py::horns; import app/flares.py::router
 from app.lamps import router as lamp_router  # => import app/lamps.py::router
 
 COLOR = os.environ["BEACON_COLOR"]  # => setting .env::BEACON_COLOR
@@ -24,3 +26,7 @@ def read_signal(signal_id: int):
 
 
 app.include_router(lamp_router)  # => ref ::app; ref app/lamps.py::router
+# The prefix is a setting that nothing sets, so it is the one the code gives.
+app.include_router(flare_router, prefix=settings.flare_prefix)  # => ref ::app; ref app/flares.py::router; ref app/config.py::settings; field app/config.py::Settings.flare_prefix
+# A file of settings gives another prefix.
+app.include_router(horns, prefix=settings.horn_prefix)  # => ref ::app; ref app/flares.py::horns; ref app/config.py::settings; field app/config.py::Settings.horn_prefix

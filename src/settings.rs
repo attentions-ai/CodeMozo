@@ -18,7 +18,7 @@ use crate::format::{Operation, Setting};
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{ConfigFile, FileId, RepoId};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Code that reads a setting by its name
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,6 +95,10 @@ pub struct Address {
 /// it knows them by, in lower case
 pub type Addresses = HashMap<(RepoId, String), Vec<Address>>;
 
+/// The settings that a file sets for code, by the repository of the code and the name it knows them
+/// by, in lower case
+pub type Set = HashSet<(RepoId, String)>;
+
 #[derive(Default)]
 pub struct Followed {
     /// The config files, which come after the files of the code
@@ -103,6 +107,7 @@ pub struct Followed {
     pub symbols: Vec<MapSymbol>,
     pub links: Vec<Link>,
     pub addresses: Addresses,
+    pub set: Set,
     /// The operations of contracts, which `web.rs` links routes and web calls to
     pub operations: Vec<OperationAt>,
 }
@@ -331,6 +336,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             proof.extend(read.through.iter().map(inside));
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
+            out.set.insert((code.repo, read.known_as.to_lowercase()));
             if let Some(value) = g.value.as_ref().filter(|v| v.contains("://")) {
                 let service = g.compose.and_then(|c| named_service(n, c, files + c, value));
                 let address = Address { value: value.clone(), why: g.why.clone(), service };
