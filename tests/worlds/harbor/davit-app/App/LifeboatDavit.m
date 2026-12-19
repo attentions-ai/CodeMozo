@@ -1,6 +1,18 @@
 #import "LifeboatDavit.h"  // => import App/LifeboatDavit.h
 
 @implementation LifeboatDavit
+{
+  #if __has_feature(objc_arc_weak)
+    __weak Davit *partner;  // => ref davit-kit:DavitKit/Davit.h::Davit
+  #else
+    __unsafe_unretained Davit *partner;  // => ref davit-kit:DavitKit/Davit.h::Davit
+  #endif
+}
+
+- (void)pairWith:(Davit *)davit {  // => ref davit-kit:DavitKit/Davit.h::Davit
+    partner = davit;  // => field App/LifeboatDavit.m::LifeboatDavit.partner
+    [partner lower:1];  // => field App/LifeboatDavit.m::LifeboatDavit.partner; call davit-kit:DavitKit/Davit.m::Davit.lower:
+}
 
 - (void)lower:(NSInteger)feet {  // => overrides davit-kit:DavitKit/Davit.m::Davit.lower:
     [super lower:feet];  // => call davit-kit:DavitKit/Davit.m::Davit.lower:

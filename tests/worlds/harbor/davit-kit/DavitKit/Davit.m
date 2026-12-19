@@ -17,6 +17,7 @@ static NSInteger clamp(NSInteger feet) {
     self = [super init];
     if (self) {
         _boat = boat;
+        lifeboat = boat;  // => field DavitKit/Davit.h::Davit.lifeboat
         self.state = DVTStateUp;  // => field DavitKit/Davit.h::Davit.state; ref DavitKit/Davit.h::DVTStateUp
     }
     return self;
@@ -42,6 +43,14 @@ static NSInteger clamp(NSInteger feet) {
 
 - (NSInteger)feet {
     return self.turns * 2;  // => field ::Davit.turns
+}
+
+- (void)swingLater {
+    // The object that a block keeps without holding it
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf lower:1];  // => call ::Davit.lower:
+    });
 }
 
 - (void)swing:(void (^)(Boat *boat))then {
