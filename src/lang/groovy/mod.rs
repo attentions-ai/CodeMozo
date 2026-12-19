@@ -44,6 +44,8 @@ pub static SPEC: Spec = Spec {
     spaces: true,
     members_bare: true,
     fields_apart: true,
+    // `def loader = loader()` calls the method: a local closure named as a method of its class is rare.
+    methods_apart: true,
     declares: true,
     java_types: true,
     jvm: true,

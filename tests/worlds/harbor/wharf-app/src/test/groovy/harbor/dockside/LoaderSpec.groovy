@@ -13,4 +13,16 @@ class LoaderSpec extends Specification {
         then:
         loader.heavy() == 0  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader.heavy
     }
+
+    def "a new loader holds nothing"() {
+        given:
+        def loader = loader()  // => call ::LoaderSpec.loader
+
+        expect:
+        loader.heavy() == 0  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader.heavy
+    }
+
+    Loader loader() {  // => ref src/main/groovy/harbor/dockside/Loader.groovy::Loader
+        new Loader()  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader
+    }
 }
