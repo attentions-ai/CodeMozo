@@ -53,10 +53,11 @@ impl Client {
     /// and, by tags, a file or a folder for each tag.
     pub fn writes_at(&self, path: &str) -> Option<usize> {
         let folder = self.output.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let settings = self.file.rsplit_once('/').map_or("", |(folder, _)| folder);
         let under = |dir: &str| !dir.is_empty() && (path == dir || path.starts_with(&format!("{dir}/")));
         if path == self.output || path.starts_with(&format!("{}.", self.output)) || under(&self.output) {
             Some(self.output.len())
-        } else if self.by_tags && under(folder) {
+        } else if self.by_tags && folder != settings && under(folder) {
             Some(folder.len())
         } else {
             None
@@ -130,7 +131,11 @@ pub fn read_orval(source: &str) -> Vec<Client> {
         let (Some(input), Some(output)) = (value(object, "input", source), value(object, "output", source)) else { continue };
         let contract = text(input, source).or_else(|| value(input, "target", source).and_then(|t| text(t, source)));
         let target = text(output, source).or_else(|| value(output, "target", source).and_then(|t| text(t, source)));
-        let (Some(contract), Some(output_path)) = (contract, target) else { continue };
+        let (Some(contract), Some(mut output_path)) = (contract, target) else { continue };
+        // The files go in the workspace, when the settings give one.
+        if let Some(workspace) = value(output, "workspace", source).and_then(|w| text(w, source)) {
+            output_path = format!("{}/{output_path}", workspace.trim_end_matches('/'));
+        }
         let client = value(output, "client", source).and_then(|c| text(c, source));
         let mode = value(output, "mode", source).and_then(|c| text(c, source));
         // A client that only checks values, as `zod`, or that serves the calls, as `hono`, sends none.
@@ -223,6 +228,13 @@ mod tests {
     }
 
     #[test]
+    fn a_client_writes_its_file_in_its_workspace() {
+        let source = "module.exports = {\n  ships: {\n    input: './ships.yaml',\n    \
+            output: { workspace: './src/api/ships', target: './ships-api.ts', mode: 'tags-split' },\n  },\n};\n";
+        assert_eq!(read(source)[0].1, "./src/api/ships/./ships-api.ts");
+    }
+
+    #[test]
     fn orval_names_its_functions_after_the_operation() {
         let ship = orval_operation(Some("read_ship"), "GET", "/ships/{shipId}");
         for name in ["readShip", "useReadShip", "useReadShipSuspenseInfinite", "getReadShipQueryOptions", "prefetchReadShipQuery"] {
@@ -261,5 +273,10 @@ mod tests {
         for path in ["src/api/berths/berths", "src/api"] {
             assert_eq!(client.writes_at(path), Some(7), "{path}");
         }
+        // A folder for each tag beside the settings would be every file of the app: only the file is known.
+        client.file = "web/orval.config.ts".into();
+        client.output = "web/ships".into();
+        assert_eq!(client.writes_at("web/ships"), Some(9));
+        assert_eq!(client.writes_at("web/src/berths"), None);
     }
 }
