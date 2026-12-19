@@ -21,6 +21,11 @@ function Berth:tender()
   return Dinghy.new("tender")  -- => call wharf-kit:src/wharf/dinghy.lua::Dinghy.new
 end
 
+---@param boat? Boat  -- => ref wharf-kit:src/wharf/boat.lua::Boat
+function Berth:check(boat)
+  return assert(boat, "no boat"):weigh()  -- => call wharf-kit:src/wharf/boat.lua::Boat.weigh
+end
+
 function Berth:first()
   ---@type Boat  -- => ref wharf-kit:src/wharf/boat.lua::Boat
   local boat = self.boats[1]  -- => field ::Berth.boats

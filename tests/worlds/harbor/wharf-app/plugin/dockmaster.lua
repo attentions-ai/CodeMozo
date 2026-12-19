@@ -1,1 +1,1 @@
-require("dockmaster").setup({ name = "skiff" })  -- => import lua/dockmaster/init.lua; call lua/dockmaster/init.lua::M.setup
+require("dockmaster").setup({ name = "skiff" })  -- => import lua/dockmaster/init.lua::M; call lua/dockmaster/init.lua::M.setup

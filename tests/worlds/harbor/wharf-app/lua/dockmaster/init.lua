@@ -1,5 +1,6 @@
 local wharf = require("wharf")  -- => import wharf-kit:src/wharf/init.lua::M
 local Berth = require("dockmaster.berth")  -- => import lua/dockmaster/berth.lua::Berth
+local Buoy = require("wharf.buoy")  -- => import wharf-kit:src/wharf/buoy.lua::Buoy
 
 local M = {}
 
@@ -13,6 +14,11 @@ end
 
 function M.boats()
   return berth.boats  -- => ref ::berth; field lua/dockmaster/berth.lua::Berth.boats
+end
+
+function M.marks(list)
+  local tied = require("wharf.knots").hitch("line")  -- => import wharf-kit:src/wharf/knots.lua::knots; call wharf-kit:src/wharf/knots.lua::knots.hitch
+  return Buoy.count(list), tied  -- => call wharf-kit:src/wharf/buoy.lua::Buoy.count
 end
 
 return M

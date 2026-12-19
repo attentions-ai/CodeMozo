@@ -614,6 +614,17 @@ impl<'s> Reader<'s> {
             return ExprKind::Require(spec);
         }
         let args = node.child_by_field_name("arguments").map(children).unwrap_or_default();
+        // `assert(v, message)` gives `v`. The message is read first, as the left side of `and`.
+        if matches!(&function.kind, ExprKind::Name(n) if n == "assert")
+            && let Some((value, rest)) = args.split_first()
+        {
+            let value = self.expr(*value);
+            if rest.is_empty() {
+                return value.kind;
+            }
+            let message = Expr { line: value.line, kind: ExprKind::Other(rest.iter().map(|a| self.expr(*a)).collect()) };
+            return ExprKind::Binary("and".into(), Box::new(message), Box::new(value));
+        }
         if matches!(&function.kind, ExprKind::Name(n) if n == "setmetatable")
             && let [object, meta] = args[..]
             && let Some(class) = self.metatable(meta)
@@ -711,13 +722,14 @@ fn member_of<'b>(stmt: &'b Stmt, table: &str) -> Option<&'b str> {
     }
 }
 
-/// Makes a class of each table of the file that gets functions or fields
+/// Makes a class of each table of the file that gets functions or fields, and of each other value
+/// that gets functions, as what a class library makes: `local Buoy = Object("Buoy")`
 fn classes(body: &mut Vec<Stmt>, noted: &HashMap<String, Noted>) {
     let mut seen = HashSet::new();
     let mut i = 0;
     while i < body.len() {
         let table = match &body[i] {
-            Stmt::Assign { targets, value: Some(value), .. } if is_table(value) => match &targets[..] {
+            Stmt::Assign { targets, value: Some(_), .. } => match &targets[..] {
                 [Expr { kind: ExprKind::Name(name), .. }] => Some(name.clone()),
                 _ => None,
             },
@@ -794,9 +806,15 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
         _ => (Vec::new(), None),
     };
     let has_functions = pairs.iter().any(|(_, v)| matches!(v.kind, ExprKind::Func(_)));
+    let made = is_table(value);
+    if !made && !members.iter().any(|m| matches!(m, Stmt::Function(_))) {
+        return;
+    }
     if members.is_empty() && bases.is_empty() && !has_functions && noted.is_none() {
         return;
     }
+    // The value that made it, as the call of a class library, is still read.
+    let maker = (!made).then(|| Stmt::Expr(value.clone()));
     // A table made with a metatable is an object of that class, unless it gets functions of its own.
     bases.extend(parent);
     let mut inner: Vec<Stmt> = Vec::new();
@@ -828,6 +846,9 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
     body[at] = Stmt::Class(class);
     for i in taken.into_iter().rev() {
         body.remove(i);
+    }
+    if let Some(maker) = maker {
+        body.insert(at + 1, maker);
     }
 }
 
@@ -1025,6 +1046,25 @@ mod tests {
         assert_eq!(moor.returns.as_ref().unwrap().kind, ExprKind::Name("Berth".into()));
         assert!(matches!(&moor.body[0], Stmt::Assign { hint: Some(h), .. } if h.kind == ExprKind::Name("Boat".into()) && h.line == 7));
         assert_eq!(Reader { source: "", classes: HashMap::new(), noted: RefCell::default(), owner: RefCell::default() }.type_hint("Boat[]", 1), None);
+    }
+
+    #[test]
+    fn what_a_class_library_makes_is_a_class_when_it_gets_functions() {
+        let module = read("local Buoy = Object(\"Buoy\")\nfunction Buoy:light() return 1 end\nlocal n = count(\"x\")\nreturn Buoy\n").unwrap();
+        let buoy = class(&module.body, "Buoy");
+        assert!(buoy.bases.is_empty());
+        function(&buoy.body, "light");
+        assert!(matches!(&module.body[1], Stmt::Expr(Expr { kind: ExprKind::Call(..), .. })));
+        assert!(matches!(&module.body[2], Stmt::Assign { .. }));
+    }
+
+    #[test]
+    fn assert_gives_its_value() {
+        let module = read("local a = assert(boat)\nlocal b = assert(boat, msg(1))\n").unwrap();
+        let Stmt::Assign { value: Some(a), .. } = &module.body[0] else { panic!() };
+        assert_eq!(a.kind, ExprKind::Name("boat".into()));
+        let Stmt::Assign { value: Some(b), .. } = &module.body[1] else { panic!() };
+        assert!(matches!(&b.kind, ExprKind::Binary(op, _, v) if op == "and" && v.kind == ExprKind::Name("boat".into())));
     }
 
     #[test]
