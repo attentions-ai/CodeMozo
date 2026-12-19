@@ -48,6 +48,12 @@ pub static SPEC: Spec = Spec {
 
 /// The names of the language and of its runtime, which no code read defines. `Self` is the class
 /// of the method that `instancetype` is written in.
+/// The words of C that a macro may stand for, as `#define local static`, which name nothing
+const WORDS_OF_C: &[&str] = &[
+    "static", "const", "extern", "inline", "volatile", "register", "auto", "restrict", "struct", "union", "enum",
+    "typedef", "__inline", "__inline__", "__restrict", "__const", "__volatile__", "__unused", "__weak", "__strong",
+];
+
 const BUILTINS: &[&str] = &["id", "Class", "SEL", "IMP", "BOOL", "YES", "NO", "nil", "Nil", "instancetype", "Self", "_cmd", "Dict", "typeof", "__typeof__", "__typeof"];
 
 /// A name of Apple's frameworks, as `NSString`, `UIView` or `dispatch_async`
@@ -343,7 +349,14 @@ impl<'s> Reader<'s> {
             }
             "preproc_def" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    out.push(Stmt::Assign { targets: vec![name_expr(&self.text(name), self.line(name))], hint: None, value: None });
+                    // `#define NSXMLElement DDXMLElement` gives a class a second name.
+                    let value = node.child_by_field_name("value").and_then(|v| {
+                        let text = self.text(v);
+                        let word = text.split("//").next().unwrap_or("").split("/*").next().unwrap_or("").trim();
+                        let one = !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_') && !word.starts_with(|c: char| c.is_ascii_digit());
+                        (one && !WORDS_OF_C.contains(&word) && !(SPEC.builtin)(word)).then(|| name_expr(word, self.line(v)))
+                    });
+                    out.push(Stmt::Assign { targets: vec![name_expr(&self.text(name), self.line(name))], hint: None, value });
                 }
             }
             "preproc_function_def" => {
