@@ -2,6 +2,10 @@ local Boat = require("wharf.boat")  -- => import wharf-kit:src/wharf/boat.lua::B
 local Dinghy = require("wharf.dinghy")  -- => import wharf-kit:src/wharf/dinghy.lua::Dinghy
 
 local Berth = {}
+-- The functions of the kit that a berth uses, under short names
+local kit = {
+  new_boat = Boat.new,  -- => ref wharf-kit:src/wharf/boat.lua::Boat.new
+}
 Berth.__index = Berth
 
 function Berth.new(depth)
@@ -16,7 +20,7 @@ end
 
 ---@return Dinghy  -- => ref wharf-kit:src/wharf/dinghy.lua::Dinghy
 function Berth:tender()
-  local spare = Boat.new("spare")  -- => call wharf-kit:src/wharf/boat.lua::Boat.new
+  local spare = kit.new_boat("spare")  -- => ref ::kit; call wharf-kit:src/wharf/boat.lua::Boat.new; field ::kit.new_boat
   self:moor(spare)  -- => call ::Berth.moor
   return Dinghy.new("tender")  -- => call wharf-kit:src/wharf/dinghy.lua::Dinghy.new
 end

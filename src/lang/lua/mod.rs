@@ -892,7 +892,9 @@ fn make_class(body: &mut Vec<Stmt>, at: usize, table: &str, noted: Option<&Noted
     if !made && !members.iter().any(|m| matches!(m, Stmt::Function(_))) {
         return;
     }
-    if members.is_empty() && bases.is_empty() && !has_functions && noted.is_none() {
+    // A table written in place with named keys has those keys as fields, as `local u = { size = f }`.
+    let has_keys = pairs.iter().any(|(k, _)| matches!(k, Some(Expr { kind: ExprKind::Text(_), .. })));
+    if members.is_empty() && bases.is_empty() && !has_functions && !has_keys && noted.is_none() {
         return;
     }
     // The value that made it, as the call of a class library, is still read.
@@ -1191,6 +1193,14 @@ mod tests {
         let module = read("local M = {}\nfunction M.open() end\nreturn setmetatable(M, { __call = function() return M.open() end })\n").unwrap();
         assert!(matches!(module.body.last(), Some(Stmt::From { names, .. }) if names[0].name == "M" && names[0].known_as == DEFAULT));
         assert!(matches!(&module.body[module.body.len() - 2], Stmt::Expr(Expr { kind: ExprKind::Dict(_), .. })));
+    }
+
+    #[test]
+    fn a_table_with_named_keys_has_them_as_fields() {
+        let module = read("local u = { size = util.size, [k] = 1 }\nlocal empty = {}\n").unwrap();
+        let u = class(&module.body, "u");
+        assert!(matches!(&u.body[..], [Stmt::Assign { targets, .. }] if targets[0].kind == ExprKind::Name("size".into())));
+        assert!(matches!(&module.body[1], Stmt::Assign { .. }));
     }
 
     #[test]
