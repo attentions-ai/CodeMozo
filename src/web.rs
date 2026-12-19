@@ -660,7 +660,8 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Asks only about an address with a name, and only when the path does not say whose it is.
+    /// Asks only about an address with a name, and only when neither the settings nor the path say whose
+    /// it is.
     fn question(
         &self,
         ask: &Ask,
@@ -672,6 +673,10 @@ impl<'a> Matcher<'a> {
     ) {
         let Address::Unknown(Some(u)) = address else { return };
         if u.name.is_empty() || *path == Path::Unclear {
+            return;
+        }
+        // The settings already say whose service the address is, so an answer would say nothing new.
+        if matches!(self.configured(u), Some(Given::Service { .. })) {
             return;
         }
         if let Path::Parts(p) = path
