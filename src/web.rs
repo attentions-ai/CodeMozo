@@ -379,13 +379,11 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
             }
             (sends, names)
         };
-        // A method of what a function of an operation gives, as `then`, or of what a client that
-        // makes no functions gives, is nothing to say.
-        if let Some(maker) = maker {
-            let (sends, names) = fits(maker);
-            if !sends.is_empty() || names || !client.factory {
-                continue;
-            }
+        // With orval's `axios` client, what the code calls is a function that makes the functions, as
+        // `getShips()`, even when an operation has the same name. Otherwise a method of what a call
+        // gives back, as `then`, is nothing to say.
+        if client.factory != maker.is_some() {
+            continue;
         }
         if client.writes == crate::clients::Writes::Renamed {
             out.unresolved.push(not("the settings of the client rename its functions or change its contract"));
@@ -399,8 +397,6 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
         let at = match &sends[..] {
             [at] => *at,
             [] if names => continue,
-            // orval's `axios` client: `getShips()` makes the functions.
-            [] if client.factory && maker.is_none() && name.starts_with("get") => continue,
             [] if ours.is_empty() => {
                 out.unresolved.push(not("the contract holds no operation that CodeZen reads"));
                 continue;
