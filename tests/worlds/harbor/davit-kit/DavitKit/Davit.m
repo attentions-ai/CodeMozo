@@ -1,0 +1,49 @@
+#import "Davit.h"  // => import DavitKit/Davit.h
+#import "Feet.h"  // => import DavitKit/Feet.h
+
+NSString *const DVTDavitDidLower = @"DVTDavitDidLower";
+
+static NSInteger clamp(NSInteger feet) {
+    return feet > DVT_MAX_FEET ? DVT_MAX_FEET : feet;  // => ref DavitKit/Davit.h::DVT_MAX_FEET
+}
+
+@interface Davit ()
+@property (nonatomic) NSInteger turns;
+@end
+
+@implementation Davit
+
+- (instancetype)initWithBoat:(Boat *)boat {  // => ref DavitKit/Boat.h::Boat
+    self = [super init];
+    if (self) {
+        _boat = boat;
+        self.state = DVTStateUp;  // => field DavitKit/Davit.h::Davit.state; ref DavitKit/Davit.h::DVTStateUp
+    }
+    return self;
+}
+
++ (instancetype)davitWithBoat:(Boat *)boat {  // => ref DavitKit/Boat.h::Boat
+    return [[self alloc] initWithBoat:boat];  // => call DavitKit/Davit.h::Davit; call ::Davit.initWithBoat:
+}
+
+- (void)lower:(NSInteger)feet {  // => overrides DavitKit/Lowering.h::Lowering.lower:
+    [self lower:feet by:1];  // => call ::Davit.lower:by:
+}
+
+- (void)lower:(NSInteger)feet by:(NSInteger)step {
+    self.turns += DVTTurns(clamp(feet), step);  // => field ::Davit.turns; call DavitKit/Feet.m::DVTTurns; call ::clamp
+    self.state = DVTStateDown;  // => field DavitKit/Davit.h::Davit.state; ref DavitKit/Davit.h::DVTStateDown
+    [[NSNotificationCenter defaultCenter] postNotificationName:DVTDavitDidLower object:self];  // => ref ::DVTDavitDidLower
+}
+
+- (NSInteger)feet {
+    return self.turns * 2;  // => field ::Davit.turns
+}
+
+- (void)swing:(void (^)(Boat *boat))then {
+    if (![self.boat isFull]) {  // => field DavitKit/Davit.h::Davit.boat; call DavitKit/Boat.m::Boat.isFull
+        then(self.boat);  // => field DavitKit/Davit.h::Davit.boat
+    }
+}
+
+@end
