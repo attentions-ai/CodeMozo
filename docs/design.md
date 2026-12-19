@@ -136,7 +136,9 @@ that SQL, in every repository.
 ## Questions
 
 Some addresses are only in the settings of a running system. CodeZen never guesses them. It lists
-each one as a question, with the calls that use it and the answers that fit. Answering is optional:
+each one as a question, with the calls that use it and the answers that fit. An address that a file of
+settings already gives as a service's, as `http://signal-api:8000`, is no question, even when no route
+of that service fits the call: an answer could say nothing new. Answering is optional:
 without an answer the call stays unresolved and everything else still works. Answers are kept in one
 small file next to the map, and a person or another program can write it:
 
