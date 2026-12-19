@@ -7,7 +7,7 @@ import harbor.wharf.Lashing  // => import wharf-kit:src/main/groovy/harbor/wharf
 class Barge extends Hold implements Lashing {  // => inherits wharf-kit:src/main/groovy/harbor/wharf/Hold.groovy::Hold; inherits wharf-kit:src/main/groovy/harbor/wharf/Lashing.groovy::Lashing
     final int decks
 
-    Barge(int decks) {
+    Barge(int decks) {  // => call wharf-kit:src/main/groovy/harbor/wharf/Hold.groovy::Hold
         this.decks = decks  // => field ::Barge.decks
     }
 

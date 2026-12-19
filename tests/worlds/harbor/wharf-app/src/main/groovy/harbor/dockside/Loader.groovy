@@ -22,7 +22,7 @@ class Loader {
     }
 
     void load(String name, int kilos) {
-        load(new Box(name, kilos))  // => call ::Loader.load; call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate; call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.constructor
+        load(new Box(name, kilos))  // => call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate; call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.constructor
     }
 
     int heavy() {

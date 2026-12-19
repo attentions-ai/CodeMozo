@@ -6,5 +6,5 @@ def unload(Loader loader, String name) {  // => ref src/main/groovy/harbor/docks
 }
 
 def loader = new Loader()  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader
-['tea', 'salt'].each { unload(loader, it) }  // => call ::unload
-loader.shift()  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader.shift
+['tea', 'salt'].each { unload(loader, it) }  // => call ::unload; ref ::loader
+loader.shift()  // => call src/main/groovy/harbor/dockside/Loader.groovy::Loader.shift; ref ::loader
