@@ -130,10 +130,19 @@ A few rules:
   `case tied(Boat, to: Post)`, is a class inside the enum: `.tied(boat, to: post)` calls it, and
   `case .tied(let boat, _)` uses it and gives `boat` the type of the value. A closure that names no
   parameters gets `$0` and `$1`. `Package.swift` describes the package and is not read.
-- The shallow tier (Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
+- In Elixir, a module is named in full, as `Wharf.Ship`, wherever it is defined, and a module inside
+  another one is named after both. A function is named with how many arguments it takes, as `sail/1`,
+  and a default `\\ 10` makes one more that leaves the argument out. Its clauses are one function, where
+  the first one is. `alias`, `import`, `require` and `use` link to the module, and `use` also calls its
+  `__using__/1`; what `use` brings in is unknown. `x |> f(y)` calls `f/2`. `%Ship{...}` makes a ship and
+  sets its fields, and `%Ship{} = ship` in a pattern names the class and says that `ship` is a Ship.
+  `&Ship.label/1` passes the function. `@behaviour Dock` and `defimpl Floats, for: Ship` make a parent,
+  and the functions of `defimpl` take a ship first. `defdelegate` calls the function it names. A module
+  of another repository is found when its `mix.exs` names the package that this one asks for.
+- The shallow tier (Lua, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
-  in a class or module names its members without `self` in Elixir, OCaml, Zig,
+  in a class or module names its members without `self` in OCaml, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
