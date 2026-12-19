@@ -236,6 +236,19 @@ dart dart-lang/shelf ec6c15dcad7b
 dart dart-lang/test 913b89cd1e60
 dart dart-frog-dev/dart_frog 025a9f94fb65
 
+# Elixir: Elixir runs macros while it compiles, so no judge reads it without running code. rules_score.py
+# decides each link. Phoenix uses Plug, Plug.Crypto, Phoenix.PubSub, Phoenix.HTML and Jason, and Ecto SQL
+# uses Ecto and DBConnection. Nothing was removed after fetching.
+elixir elixir-plug/plug_crypto 28c6823ad8ab
+elixir elixir-plug/plug d3c95ac29ed8
+elixir michalmuskala/jason 4ede42858eb1
+elixir phoenixframework/phoenix_pubsub 95702aad6413
+elixir phoenixframework/phoenix_html 15ba2aaf2902
+elixir phoenixframework/phoenix b962e71f36a1
+elixir elixir-ecto/db_connection 547fafe0f093
+elixir elixir-ecto/ecto 46764280e844
+elixir elixir-ecto/ecto_sql d906cbf551a0
+
 # Languages with no judge that knows types: rules_score.py decides each link by rules on the code.
 sh-bash nvm-sh/nvm
 sh-bash bats-core/bats-core
