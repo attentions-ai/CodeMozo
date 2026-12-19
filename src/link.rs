@@ -455,10 +455,24 @@ impl<'a> Linker<'a> {
             let stop = self.statement(stmt, env);
             env.from = from;
             if stop {
+                self.late_functions(&body[at + 1..], env);
                 return true;
             }
         }
         false
+    }
+
+    /// JavaScript and TypeScript: a function written after the `return`, as a handler at the end of a
+    /// component, still runs, as the language lifts it to the top of its block.
+    fn late_functions(&mut self, rest: &'a [Stmt], env: &mut Env<'a>) {
+        if self.n.world.files[env.file].lang != Lang::TypeScript {
+            return;
+        }
+        for stmt in rest {
+            if let Stmt::Function(f) = stmt {
+                self.define_function(f, env);
+            }
+        }
     }
 
     /// Reads each branch from the same starting point and joins what they leave behind.
