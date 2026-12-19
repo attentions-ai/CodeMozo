@@ -62,7 +62,9 @@ A few rules:
   and inside `let`, `also` and `forEach` it is `it`. After `x is Ship`, and in `is Ship ->` of a `when`,
   `x` is a Ship. An extension property, as `val Mast.stay`, gives its value; where an extension function
   has the same name, a call calls the function. `super.length` reads the parent's property. A private
-  extension inside an object is out of reach of the code outside it.
+  extension inside an object is out of reach of the code outside it. An extension of a type that the
+  code does not define, as `Iterable<T>.tally()`, is one of each class of the code that names that
+  type as a parent, as `Fleet : Iterable<Sail>`.
 - In Scala, an `object` is a class whose members belong to the class itself, and the members of a
   companion object belong to its class: `Tug.of` is a method of the class `Tug`. Each parameter of a
   class is a field that its methods read. The code in the body of a class runs in its constructor,
@@ -122,7 +124,11 @@ A few rules:
   code only the class. An `extension` uses the type and adds its members to it. In the type's file
   they are the type's, and in another file they keep the place of that file, as Rust's `impl` blocks do.
   Its members count only in the files that see its module. `extension Ship: Mast` makes `Ship` inherit
-  `Mast`. A method that a protocol asks for is overridden by the one of a type that has the protocol. A
+  `Mast`. An extension of a type that the code does not define, as `extension Sequence`, adds its
+  members to each type of the code that names that type as a parent, and to the types below it:
+  `queue.tally()` for a `struct Queue: Sequence`, and `expectTied(...)` in a class that is an
+  `XCTestCase`. In a method, a name that the class does not have can be such a member. A method that
+  a protocol asks for is overridden by the one of a type that has the protocol. A
   property with code, as `var weight: Int { ... }`, is a function of the type, and reading it is a use
   of that function, as in Apex. A stored property is a field. A case of an enum is a field, and `.low`
   is the case of the type that the code says is there: of the variable, of what the function gives
