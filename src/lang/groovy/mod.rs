@@ -1047,6 +1047,11 @@ impl<'s> Scan<'s> {
                 }
             }
         }
+        self.cast_at(open, edits, aside)
+    }
+
+    /// The cast at `open`, wherever it is
+    fn cast_at(&self, open: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) -> Option<usize> {
         let at = self.skip_spaces(open + 1);
         let builtin = self.starts_word(at) && is_plain_type(&self.text[at..self.word_end(at)]);
         let (names, end) = self.type_end(at)?;
@@ -1066,7 +1071,7 @@ impl<'s> Scan<'s> {
         let starts = match self.kind[from] {
             Byte::Text => true,
             Byte::Comment => false,
-            Byte::Code if self.b[from] == b'(' => true,
+            Byte::Code if matches!(self.b[from], b'(' | b'[') => true,
             Byte::Code => {
                 is_word(self.b[from]) && {
                     let w = &self.text[from..self.word_end(from)];
@@ -1102,6 +1107,14 @@ impl<'s> Scan<'s> {
                 b'?' | b'*' if self.b.get(to + 1) == Some(&b'.') => to += 2,
                 _ => break,
             }
+        }
+        // `(Runnable) new Hold() { ... }` casts the class that it makes.
+        if self.text[from..].starts_with("new ") && self.b.get(self.skip_spaces(to)) == Some(&b'{') {
+            to = self.matching(self.skip_spaces(to))? + 1;
+        }
+        // `(Hold) (Object) x` is written `((x as Object) as Hold)`: the cast inside comes first.
+        if self.b[from] == b'(' {
+            self.cast_at(from, edits, aside);
         }
         let mut ty = self.text[at..end].to_string();
         if end > names {
@@ -2955,6 +2968,7 @@ mod tests {
             "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
             "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
             "def f(List<Crate> crates) {\n    assert crates.any { it.heavy() },\n        'no heavy crate'\n}\n",
+            "def f(Object x) {\n    def h = (Hold)(Object)x.first()\n    def m = (Map) [name: 'tea']\n    def r = (Runnable)new Hold() {\n        void run() { 1 }\n    }\n}\n",
             "def f(Project project) {\n    project.plugins.apply harbor.kit.RopePlugin\n    project.plugins.apply KnotPlugin\n\n    project.plugins.apply BendPlugin\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];

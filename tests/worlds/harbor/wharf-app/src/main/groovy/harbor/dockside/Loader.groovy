@@ -90,4 +90,9 @@ class Loader {
         barge.stow(last = crate)  // => call src/main/groovy/harbor/dockside/Barge.groovy::Barge.stow; field ::Loader.barge; field ::Loader.last
         return last = Crate.of(name)  // => call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.of; field ::Loader.last
     }
+
+    boolean weighs(Object thing) {
+        def crate = (Crate)(Object)thing  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
+        crate.heavy()  // => call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.heavy
+    }
 }
