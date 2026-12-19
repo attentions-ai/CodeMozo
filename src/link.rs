@@ -153,6 +153,8 @@ struct Order {
     classes: Vec<SymId>,
     /// Some parent class was not read, so a missing method may be there.
     outside: bool,
+    /// The parents outside the code that the class or a class above it names, as `Sequence`
+    outside_parents: Vec<String>,
     /// Parents that may each be the one the code names, as a PowerBuilder object that two
     /// libraries hold. A method found in one of them may be in the other instead.
     choices: Vec<SymId>,
@@ -185,10 +187,18 @@ struct Linker<'a> {
     reads: BTreeSet<crate::settings::Read>,
     /// C#: the type that each extension method extends
     receivers: HashMap<SymId, Val>,
+    /// The names of the types outside the code that each extension method extends
+    outside_receivers: HashMap<SymId, Rc<Vec<String>>>,
     /// Rust: the traits that a type outside the code has, each with the names of those types: as
     /// `[]` for `impl ByteSlice for [u8]`, `u32` for `impl U32 for u32`, and nothing for
     /// `impl<T: Read> BufReadExt for T`, which every type of a kind has
     outside_traits: HashMap<SymId, Vec<&'a str>>,
+}
+
+/// Whether two names of types outside the code name one type: the same name, or one of them the
+/// full name of the other, as `XCTest.XCTestCase` and `XCTestCase`
+fn same_outside(a: &str, b: &str) -> bool {
+    a == b || a.strip_suffix(b).is_some_and(|rest| rest.ends_with('.')) || b.strip_suffix(a).is_some_and(|rest| rest.ends_with('.'))
 }
 
 /// C#: ``Result`1`` is `Result<T>`, which the code names `Result`.
@@ -218,6 +228,7 @@ impl<'a> Linker<'a> {
             sends: HashMap::new(),
             setting_params: HashMap::new(),
             receivers: HashMap::new(),
+            outside_receivers: HashMap::new(),
             traffic: Traffic::default(),
             reads: BTreeSet::new(),
             outside_traits: HashMap::new(),
@@ -1215,8 +1226,9 @@ impl<'a> Linker<'a> {
             return known.clone();
         }
         // While it is being worked out, a class that inherits from itself ends here.
-        self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true, choices: Vec::new() }));
+        self.orders.insert(class, Rc::new(Order { classes: vec![class], outside: true, outside_parents: Vec::new(), choices: Vec::new() }));
         let (mut parents, mut outside, mut choices) = (Vec::new(), false, Vec::new());
+        let mut outside_parents: Vec<String> = Vec::new();
         let n = self.n;
         let parts = n.parts_of(class);
         let defs = std::iter::once(class).chain(parts.iter().copied()).flat_map(|p| n.symbols[p].defs.iter().map(move |d| (p, d)));
@@ -1255,6 +1267,9 @@ impl<'a> Linker<'a> {
                         Target::Outside(name) => {
                             let last = name.rsplit('.').next().unwrap_or("");
                             outside |= !PLAIN_PARENTS.contains(&last);
+                            if !outside_parents.contains(&name) {
+                                outside_parents.push(name);
+                            }
                         }
                         // A name that stands for a class, as `typedef Drum Spool`: the parent is that class.
                         Target::Symbol(_) => {
@@ -1282,6 +1297,11 @@ impl<'a> Linker<'a> {
         for p in &parents {
             let above = self.order(*p);
             outside |= above.outside;
+            for name in &above.outside_parents {
+                if !outside_parents.contains(name) {
+                    outside_parents.push(name.clone());
+                }
+            }
             choices.extend(above.choices.iter().filter(|c| !choices.contains(c)).copied().collect::<Vec<_>>());
             lists.push(above.classes.clone());
         }
@@ -1303,7 +1323,7 @@ impl<'a> Linker<'a> {
                 l.retain(|c| *c != next);
             }
         }
-        let order = Rc::new(Order { classes, outside, choices });
+        let order = Rc::new(Order { classes, outside, outside_parents, choices });
         self.orders.insert(class, order.clone());
         order
     }
@@ -2317,6 +2337,14 @@ impl<'a> Linker<'a> {
                 _ => val,
             };
         }
+        // Swift: in a method, a name that the class does not have can be a member of an extension
+        // of a type that `self` is, as `expectTied(...)` in a class that is an `XCTestCase`.
+        if lang == Lang::Swift
+            && !env.typing
+            && let Some(val) = self.self_extension(name, line, role, env)
+        {
+            return val;
+        }
         if let Some(class) = env.class_body.filter(|_| self.n.world.files[env.file].lang == Lang::Python) {
             if let Some(member) = self.n.member(class, name) {
                 let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
@@ -2495,7 +2523,7 @@ impl<'a> Linker<'a> {
             let fits = match alt.ty {
                 Ty::Function(f, _) if is_extension(f) => {
                     let want = self.receiver(f);
-                    !want.is_empty() && receivers.iter().any(|r| self.fits(&r.ty, &want))
+                    !want.is_empty() && receivers.iter().any(|r| self.fits(&r.ty, &want) || matches!(r.ty, Ty::Object(c) if self.outside_fits(c, f)))
                 }
                 _ => true,
             };
@@ -2529,6 +2557,20 @@ impl<'a> Linker<'a> {
             }
         }
         None
+    }
+
+    /// Swift: the members of this name of the extensions that `self` has, which code in a method
+    /// names without `self.`
+    fn self_extension(&mut self, name: &str, line: Line, role: Role, env: &mut Env<'a>) -> Option<Val> {
+        let this = env.layers.iter().rev().find_map(|l| match l.slots.get("this") {
+            Some(Slot::Value(v)) => Some(v.clone()),
+            _ => None,
+        })?;
+        let mut out = Vec::new();
+        for alt in &this {
+            out.extend(self.extension(alt, name, line, role, env).unwrap_or_default());
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// Dart: an extension of the nearest receiver that has one of this name
@@ -2583,7 +2625,7 @@ impl<'a> Linker<'a> {
                 continue;
             }
             let receiver = self.receiver(method);
-            if self.fits(&alt.ty, &receiver) {
+            if self.fits(&alt.ty, &receiver) || object.is_some_and(|c| self.outside_fits(c, method)) {
                 found.push(method);
             }
         }
@@ -2823,6 +2865,48 @@ impl<'a> Linker<'a> {
         }
         self.receivers.insert(method, val.clone());
         val
+    }
+
+    /// The names of the types outside the code that an extension method extends, as `Sequence`
+    /// for a member of Swift's `extension Sequence` or Kotlin's `fun <T> Iterable<T>.tally()`
+    fn outside_receivers(&mut self, method: SymId) -> Rc<Vec<String>> {
+        if let Some(known) = self.outside_receivers.get(&method) {
+            return known.clone();
+        }
+        let n = self.n;
+        let mut names = Vec::new();
+        for def in &n.symbols[method].defs {
+            let Def::Function(f) = def else { continue };
+            let Some(mut hint) = f.params.first().and_then(|p| p.hint.as_ref()) else { continue };
+            // `Iterable<T>` extends every `Iterable`.
+            if let ExprKind::Index(base, _) = &hint.kind {
+                hint = base;
+            }
+            let mut env = self.env(n.symbols[method].file, method);
+            env.class = n.symbols[method].parent;
+            for found in self.place(hint, &env) {
+                if let Target::Outside(name) = found.target
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+            }
+        }
+        let names = Rc::new(names);
+        self.outside_receivers.insert(method, names.clone());
+        names
+    }
+
+    /// Whether an object of the class is of a type outside the code that an extension method
+    /// extends, as a `struct Queue: Sequence` for a member of `extension Sequence`: the class, or
+    /// a class above it, names that type as a parent.
+    fn outside_fits(&mut self, class: SymId, method: SymId) -> bool {
+        let order = self.order(class);
+        if order.outside_parents.is_empty() {
+            return false;
+        }
+        let wanted = self.outside_receivers(method);
+        order.outside_parents.iter().any(|have| wanted.iter().any(|want| same_outside(have, want)))
     }
 
     fn fits(&mut self, object: &Ty, receiver: &Val) -> bool {
