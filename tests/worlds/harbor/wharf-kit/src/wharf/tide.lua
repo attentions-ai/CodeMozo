@@ -7,6 +7,16 @@ local function low(day)
   return high(day) - 1  -- => call ::high
 end
 
+local chart, marks = {}, {}
+
+chart.depth = function(day)
+  return marks.read(day)  -- => call ::marks.read
+end
+
+marks.read = function(day)
+  return day
+end
+
 return {
   high = high,
   low = low,

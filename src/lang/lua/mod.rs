@@ -383,6 +383,16 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// Whether an expression reads one of these names
+    fn mentions(&self, node: Node, names: &HashSet<&str>) -> bool {
+        if node.kind() == "identifier" {
+            return names.contains(self.text(node).as_str());
+        }
+        let mut cursor = node.walk();
+        let found = node.named_children(&mut cursor).any(|c| self.mentions(c, names));
+        found
+    }
+
     /// The names and the values of an assignment
     fn sides<'t>(&self, node: Node<'t>) -> (Vec<Expr>, Vec<Node<'t>>) {
         let mut targets = Vec::new();
@@ -415,6 +425,17 @@ impl<'s> Reader<'s> {
     }
 
     fn assign(&self, targets: Vec<Expr>, values: Vec<Node>, local: bool, notes: &[Note], out: &mut Vec<Stmt>) {
+        // `local util, parse = {}, {}` gives each name its value, unless a value reads one of the
+        // names, as `a, b = b, a`, where all values are read before any name is set.
+        if targets.len() > 1 && targets.len() == values.len() {
+            let names: HashSet<&str> = targets.iter().filter_map(|t| if let ExprKind::Name(n) = &t.kind { Some(n.as_str()) } else { None }).collect();
+            if !values.iter().any(|v| self.mentions(*v, &names)) {
+                for (target, value) in targets.into_iter().zip(values) {
+                    self.assign(vec![target], vec![value], local, &[], out);
+                }
+                return;
+            }
+        }
         let line = targets.first().map_or(0, |t| t.line);
         if let ([target], [value]) = (&targets[..], &values[..]) {
             // `local Boat = require("wharf.boat")`: what that file returns
@@ -1056,6 +1077,14 @@ mod tests {
         function(&buoy.body, "light");
         assert!(matches!(&module.body[1], Stmt::Expr(Expr { kind: ExprKind::Call(..), .. })));
         assert!(matches!(&module.body[2], Stmt::Assign { .. }));
+    }
+
+    #[test]
+    fn each_name_of_a_statement_gets_its_value_unless_they_swap() {
+        let module = read("local util, parse = {}, {}\nutil.f = function() end\na, b = b, a\n").unwrap();
+        class(&module.body, "util");
+        assert!(matches!(&module.body[1], Stmt::Assign { targets, .. } if targets[0].kind == ExprKind::Name("parse".into())));
+        assert!(matches!(&module.body[2], Stmt::Assign { targets, .. } if matches!(targets[0].kind, ExprKind::Tuple(_))));
     }
 
     #[test]
