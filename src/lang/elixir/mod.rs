@@ -192,6 +192,12 @@ impl<'s> Reader<'s> {
         node.end_position().row as Line + 1
     }
 
+    /// What an operator works on. In `&(f(&1))` the bracket is in the field too, before it.
+    fn operand<'t>(&self, node: Node<'t>) -> Option<Node<'t>> {
+        let mut cursor = node.walk();
+        node.children_by_field_name("operand", &mut cursor).find(|c| c.is_named())
+    }
+
     fn operator(&self, node: Node) -> String {
         node.child_by_field_name("operator").map(|o| self.text(o)).unwrap_or_default()
     }
@@ -410,7 +416,7 @@ impl<'s> Reader<'s> {
 
     /// `@name value`: what the module says of itself
     fn attribute(&self, item: Node, body: &mut Vec<Stmt>, bases: &mut Vec<Arg>, doc: &mut Option<String>) {
-        let Some(operand) = item.child_by_field_name("operand").filter(|o| o.kind() == "call") else { return };
+        let Some(operand) = self.operand(item).filter(|o| o.kind() == "call") else { return };
         let (Some(target), args, _) = call_parts(operand) else { return };
         let args = args.unwrap_or_default();
         match self.text(target).as_str() {
@@ -707,7 +713,7 @@ impl<'s> Reader<'s> {
             "call" => code.push(Stmt::Expr(self.expr(p))),
             // `^ship` uses the ship.
             "unary_operator" => {
-                if let Some(operand) = p.child_by_field_name("operand") {
+                if let Some(operand) = self.operand(p) {
                     code.push(Stmt::Expr(self.expr(operand)));
                 }
             }
@@ -881,7 +887,15 @@ impl<'s> Reader<'s> {
                 let f = Function { name: "do".into(), line, end: self.end(node), params: Vec::new(), returns: None, decorators: Vec::new(), body: code, doc: None };
                 ExprKind::Call(Box::new(Expr { line, kind: ExprKind::Func(Box::new(f)) }), Vec::new())
             }
-            "atom" | "quoted_atom" | "float" | "boolean" | "nil" | "char" | "charlist" | "sigil" => ExprKind::Plain,
+            // `~s(<b>#{label(ship)}</b>)`: the code in it
+            "sigil" => {
+                let parts: Vec<Expr> = children(node).into_iter().filter(|c| c.kind() == "interpolation").flat_map(children).map(|e| self.expr(e)).collect();
+                match parts.is_empty() {
+                    true => ExprKind::Plain,
+                    false => ExprKind::Format(parts.into_iter().map(Part::Value).collect()),
+                }
+            }
+            "atom" | "quoted_atom" | "float" | "boolean" | "nil" | "char" | "charlist" => ExprKind::Plain,
             _ => ExprKind::Other(children(node).into_iter().map(|c| self.expr(c)).collect()),
         };
         Expr { line, kind }
@@ -1017,7 +1031,7 @@ impl<'s> Reader<'s> {
 
     fn unary(&self, node: Node) -> Expr {
         let line = self.line(node);
-        let Some(operand) = node.child_by_field_name("operand") else { return Expr { line, kind: ExprKind::Plain } };
+        let Some(operand) = self.operand(node) else { return Expr { line, kind: ExprKind::Plain } };
         match self.operator(node).as_str() {
             // `&Ship.label/1` and `&label/1`: the function itself
             "&" => {

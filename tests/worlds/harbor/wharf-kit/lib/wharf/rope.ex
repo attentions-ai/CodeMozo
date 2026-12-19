@@ -60,5 +60,9 @@ defmodule Wharf.Rope do
   end
 
   def wrap(name), do: seal(name)  # => call ::Wharf.Rope.seal/1
+
+  # A capture of code in brackets calls what it names, and so does the code in a sigil.
+  def count(knots), do: Enum.count(knots, &(not knotted?(&1)))  # => call ::Wharf.Rope.knotted?/1
+  def show(knot), do: ~s(<b>#{coil(knot)}</b>)  # => call ::Wharf.Rope.coil/1
   defp check(name), do: {:ok, name}
 end
