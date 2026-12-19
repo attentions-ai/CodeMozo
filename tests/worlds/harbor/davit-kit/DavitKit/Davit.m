@@ -50,6 +50,22 @@ static NSInteger clamp(NSInteger feet) {
     }
 }
 
+// The first line of the method is written for each system, before one body.
+#if TARGET_OS_IPHONE
+- (void)hoist:(NSInteger)feet
+#else
+- (void)hoist:(long)feet
+#endif
+{
+#if DVT_SAFE
+    if (feet > 0) {
+#endif
+        [self lower:feet];  // => call ::Davit.lower:
+#if DVT_SAFE
+    }
+#endif
+}
+
 #ifdef DVT_STOWING
 - (void)stow {
     [self lower:0];  // => call ::Davit.lower:
