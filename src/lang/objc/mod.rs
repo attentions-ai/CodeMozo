@@ -2,7 +2,8 @@
 //!
 //! - `#import "Ship.h"` is `#include "Ship.h"`: a file sees what the headers it imports declare,
 //!   and what those import in turn. A header `.h` is Objective-C in a repository that has more
-//!   `.m` and `.mm` files than C and C++ files.
+//!   `.m` and `.mm` files than C and C++ files. `@import ShipKit;` imports the framework's own
+//!   header, `ShipKit/ShipKit.h`.
 //! - `@interface Ship : NSObject <Docking>` is a class whose parents are its class and its
 //!   protocols, and a `@protocol` is a class too. Properties and instance variables are fields. A
 //!   method is named by its whole selector, as `dock:at:`, and gets `self` as its first parameter;
@@ -331,6 +332,14 @@ impl<'s> Reader<'s> {
                 let spec = self.text(path);
                 let spec = spec.trim_matches(|c| c == '"' || c == '<' || c == '>').to_string();
                 out.push(Stmt::From { dotted: spec, up: 0, names: Vec::new(), all: true, line });
+            }
+            // `@import DavitKit;` imports the framework's own header, `DavitKit/DavitKit.h`, and
+            // `@import Kit.Part;` the header `Kit/Part.h`.
+            "module_import" => {
+                let parts: Vec<String> = children(node).into_iter().filter(|c| c.kind() == "identifier").map(|c| self.text(c)).collect();
+                if let (Some(kit), Some(part)) = (parts.first(), parts.last()) {
+                    out.push(Stmt::From { dotted: format!("{kit}/{part}.h"), up: 0, names: Vec::new(), all: true, line });
+                }
             }
             "preproc_def" => {
                 if let Some(name) = node.child_by_field_name("name") {
@@ -1247,6 +1256,13 @@ mod tests {
         assert!(matches!(&init.kind, ExprKind::Attr(made, name) if name == "initWithFeet:" && matches!(&made.kind, ExprKind::Call(c, a) if a.is_empty() && matches!(&c.kind, ExprKind::Name(n) if n == "Davit"))));
         let Stmt::Assign { value: Some(Expr { kind: ExprKind::Call(c, _), .. }), .. } = &f.body[1] else { panic!() };
         assert!(matches!(&c.kind, ExprKind::Name(n) if n == "Davit"));
+    }
+
+    #[test]
+    fn a_module_import_is_the_frameworks_own_header() {
+        let m = read("@import DavitKit;\n@import Kit.Rigging;\n").unwrap();
+        let specs: Vec<&str> = m.body.iter().filter_map(|s| match s { Stmt::From { dotted, .. } => Some(dotted.as_str()), _ => None }).collect();
+        assert_eq!(specs, ["DavitKit/DavitKit.h", "Kit/Rigging.h"]);
     }
 
     #[test]
