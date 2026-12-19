@@ -119,8 +119,8 @@ pub fn read(source: &str) -> Result<Module> {
 // ---------- the words that tree-sitter must not see ----------
 
 /// The text with the words of Apple's headers that tree-sitter cannot read made into spaces, and
-/// `typedef NS_ENUM(NSInteger, Speed)` made into `enum Speed`. Every line stays where it was,
-/// and a line of the preprocessor stays as it is.
+/// `typedef NS_ENUM(NSInteger, Speed)` made into `enum Speed`, and `#ifdef X` into `#if    X`.
+/// Every line stays where it was.
 pub fn mend(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out: Vec<u8> = bytes.to_vec();
@@ -135,8 +135,19 @@ pub fn mend(source: &str) -> String {
     let mut line_start = true;
     while i < bytes.len() {
         let c = bytes[i];
-        // A line of the preprocessor, with the lines it goes on to
+        // A line of the preprocessor, with the lines it goes on to. `#ifdef X` is written
+        // `#if    X`, which tree-sitter reads around methods too; every branch is read anyway.
         if line_start && c == b'#' {
+            let mut j = i + 1;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            for word in ["ifdef", "ifndef"] {
+                let end = j + word.len();
+                if source[j..].starts_with(word) && bytes.get(end).is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_')) {
+                    blank(&mut out, j + 2, end);
+                }
+            }
             while i < bytes.len() && !(bytes[i] == b'\n' && (i == 0 || bytes[i - 1] != b'\\')) {
                 i += 1;
             }
@@ -1283,6 +1294,7 @@ mod tests {
         let text = "typedef NS_ENUM(NSInteger, DVTState) {\n  DVTStateUp,\n};\nFOUNDATION_EXPORT NSString *const DVTName API_AVAILABLE(ios(13));\n#define KIT_EXTERN extern\n";
         let mended = mend(text);
         assert_eq!(mended.lines().count(), text.lines().count());
+        assert_eq!(mend("#ifdef DVT_KIT\n#ifndef DVT_SHIP_H\n#  ifdef X\n#ifdefined\n"), "#if    DVT_KIT\n#if     DVT_SHIP_H\n#  if    X\n#ifdefined\n");
         assert!(mended.starts_with("enum DVTState"));
         assert!(!mended.contains("FOUNDATION_EXPORT") && !mended.contains("API_AVAILABLE") && mended.contains("#define KIT_EXTERN extern"));
         let m = read(text).unwrap();
