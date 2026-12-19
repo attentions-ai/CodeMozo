@@ -4,12 +4,12 @@ class Capstan {
     final String path = "deck"
     int bars
 
-    Capstan(int bars) { this.bars = bars }
+    Capstan(int bars) { this.bars = bars }  // => field ::Capstan.bars
 
     int wind(int turns) {
         return clamp(turns) + rest(turns) + this.rest(1)  // => call ::Capstan.clamp; call ::Capstan.rest
     }
-    int rest(int n) { return n * bars }
+    int rest(int n) { return n * bars }  // => field ::Capstan.bars
     static int clamp(int t) { return Math.max(t, 0) }
 
     int haul(int n) {

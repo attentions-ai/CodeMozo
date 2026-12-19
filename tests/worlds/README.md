@@ -148,6 +148,13 @@ A few rules:
   `case tied(Boat, to: Post)`, is a class inside the enum: `.tied(boat, to: post)` calls it, and
   `case .tied(let boat, _)` uses it and gives `boat` the type of the value. A closure that names no
   parameters gets `$0` and `$1`. `Package.swift` describes the package and is not read.
+- In Groovy, code finds classes by package, as in Java, and the two see each other. A field written
+  without `private`, `protected` or `public` is a property, and `crate.name` reads the field. A `trait` is
+  a parent, as an interface is, and a case of an enum is a field. `new Manifest(port: 'north')` makes the
+  object and sets the fields it names. A closure that names no parameter gets `it`, and `each`, `find`,
+  `collect` and Groovy's other methods of a list give it the things of the list. `a*.lash()` calls `lash`
+  on each thing of `a`. A method written at the top of a script, as `scripts/unload.groovy`, belongs to
+  that file only, and so do the statements there. A `.gradle` file is a script too.
 - In Elixir, a module is named in full, as `Wharf.Ship`, wherever it is defined, and a module inside another
   one is named after both. A function is named with how many arguments it takes, as `sail/1`, and a default
   `\\ 10` makes one more that leaves the argument out. Its clauses are one function, where the first one is.
@@ -170,10 +177,10 @@ A few rules:
   each key of a table that `setmetatable` makes an object. The annotations of the Lua language server
   give types: `---@param boat Boat`, `---@return Boat` and `---@type Boat`.
 - The shallow tier (Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
-  Elm, Groovy, Julia, F#) links a call only to a definition of the same file that the code
+  Elm, Julia, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
   in a class or module names its members without `self` in OCaml, Zig,
-  Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
+  Erlang and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `stats/helpers.R` for `source("stats/helpers.R")`.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,

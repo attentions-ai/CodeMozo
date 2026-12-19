@@ -1,0 +1,8 @@
+plugins {
+    id 'groovy'
+}
+
+dependencies {
+    implementation project(':wharf-kit')
+    testImplementation 'org.spockframework:spock-core:2.3-groovy-4.0'
+}

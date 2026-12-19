@@ -202,6 +202,24 @@ swift swift-server/swift-service-lifecycle 41bfb86163f6
 swift apple/swift-service-context 87567ddf6b9d
 swift apple/swift-distributed-tracing d9acf0253296
 
+# Groovy: nf-schema, nf-prov, nf-sqldb, nf-validation and nf-hello are plugins of Nextflow and use its
+# classes. The Nebula plugins use each other: nebula-publishing-plugin and nebula-project-plugin use
+# gradle-info-plugin and gradle-contacts-plugin, nebula-project-plugin uses nebula-publishing-plugin,
+# and the tests of all of them use nebula-test.
+groovy nextflow-io/nextflow 8deadc9b4d27
+groovy nextflow-io/nf-schema c3986dfbf08c
+groovy nextflow-io/nf-prov 7dcc1b2c29a3
+groovy nextflow-io/nf-sqldb ffa0d7f5ff8d
+groovy nextflow-io/nf-validation 750a56d02ce9
+groovy nextflow-io/nf-hello 1d9b2c217dfb
+groovy nebula-plugins/nebula-test 4515d69d5a5c
+groovy nebula-plugins/gradle-contacts-plugin c0f219d25f31
+groovy nebula-plugins/gradle-info-plugin ea79dbccd3ea
+groovy nebula-plugins/nebula-publishing-plugin 836025735108
+groovy nebula-plugins/nebula-project-plugin d77d0959f5a3
+groovy nebula-plugins/gradle-dependency-lock-plugin e72c67f1bc8b
+groovy nebula-plugins/nebula-release-plugin 4bc2f7a51a2b
+
 # Objective-C: XMPPFramework uses KissXML, CocoaAsyncSocket and CocoaLumberjack, CocoaAsyncSocket can
 # log with CocoaLumberjack, and AFOAuth2Manager and AFNetworkActivityLogger use AFNetworking. YapDatabase
 # and fmdb use none of the others. judges/objc/prepare.sh deleted the example apps and the copies of
