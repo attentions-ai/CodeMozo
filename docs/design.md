@@ -50,7 +50,8 @@ the method and path of a web call that stayed unclear, and the name of the setti
 - **Web calls.** The HTTP method and the full path must match one route, following routers and their
   prefixes. That is not enough, because another company can use the same path. Something must also
   show whose address it is: the path starts with the service's name, the setting or client is named
-  after it, a gateway's list says so, or the user said so. Only FastAPI routes are read for now.
+  after it, a gateway's list says so, or the user said so. Only FastAPI routes are read for now. A
+  prefix from a setting that no file sets is the value that the code gives it.
 - **Web pages.** JavaScript and TypeScript call with `fetch`, axios, a client that `axios.create`
   makes with its `baseURL`, and Angular's `HttpClient`. A path alone, as `fetch("/api/ships/1")`,
   goes to the address that the page was loaded from, which the code does not say. So does a client

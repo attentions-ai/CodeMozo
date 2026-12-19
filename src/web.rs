@@ -14,7 +14,7 @@ use crate::ask::{Answer, Answers};
 use crate::facts::Line;
 use crate::map::{AddressUse, Link, LinkKind, MapFile, Question, Unresolved};
 use crate::names::{Names, Step, SymId};
-use crate::settings::{Addresses, OperationAt};
+use crate::settings::{Addresses, OperationAt, Set};
 use crate::text::{Piece, Site, Text, Unknown, words};
 use crate::world::{FileId, RepoId};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -283,8 +283,19 @@ fn segs(path: &str) -> Vec<Seg> {
     path.split('/').filter(|p| !p.is_empty()).map(seg).collect()
 }
 
+/// A path or a prefix that the code gives, when it is known. A setting that no file sets is the
+/// value that the code gives it, as `prefix: str = "/ships"` in a class of settings.
+fn known_path(text: &Text, set: &Set) -> Option<String> {
+    let piece = |p: &Piece| match p {
+        Piece::Known(t) => Some(t.clone()),
+        Piece::Unknown(u) if !set.contains(&(u.repo, u.name.to_lowercase())) => u.default.clone(),
+        _ => None,
+    };
+    text.0.iter().map(piece).collect()
+}
+
 /// All routes below a router, in the order in which they are tried
-fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>) -> Vec<Route> {
+fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>) -> Vec<Route> {
     let mut out = Vec::new();
     if seen.contains(&site) {
         return out;
@@ -292,7 +303,7 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
     seen.push(site);
     let no_prefix = vec![Text::default()];
     let own = traffic.routers.get(&site).map_or(&no_prefix, |(_, prefixes)| prefixes);
-    for own in own.iter().filter_map(Text::as_known) {
+    for own in own.iter().filter_map(|t| known_path(t, set)) {
         let start = format!("{start}{own}");
         let mut why = why.to_vec();
         if !own.is_empty() {
@@ -301,7 +312,7 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
         for (_, entry) in traffic.entries.iter().filter(|(s, _)| *s == site) {
             match entry {
                 Entry::Route(r) => {
-                    for path in r.paths.iter().filter_map(Text::as_known) {
+                    for path in r.paths.iter().filter_map(|t| known_path(t, set)) {
                         let mut why = why.clone();
                         why.push(Step { file: r.file, line: r.line, what: "route set here" });
                         let path = segs(&format!("{start}{path}"));
@@ -309,10 +320,10 @@ fn routes(traffic: &Traffic, site: Site, start: &str, why: &[Step], seen: &mut V
                     }
                 }
                 Entry::Mount(m) => {
-                    for prefix in m.prefixes.iter().filter_map(Text::as_known) {
+                    for prefix in m.prefixes.iter().filter_map(|t| known_path(t, set)) {
                         let mut why = why.clone();
                         why.push(Step { file: m.file, line: m.line, what: "router added here" });
-                        out.extend(routes(traffic, m.child, &format!("{start}{prefix}"), &why, seen));
+                        out.extend(routes(traffic, set, m.child, &format!("{start}{prefix}"), &why, seen));
                     }
                 }
             }
@@ -478,9 +489,9 @@ pub struct Followed {
 }
 
 /// `files` says where the files that web calls need for their proof start in the map.
-pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addresses, operations: &[OperationAt], files: usize) -> Followed {
+pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addresses, set: &Set, operations: &[OperationAt], files: usize) -> Followed {
     let mut out = Followed::default();
-    let (matcher, served) = Matcher::new(n, traffic, addresses, operations, &mut out.files, files);
+    let (matcher, served) = Matcher::new(n, traffic, addresses, set, operations, &mut out.files, files);
     let mut questions: BTreeMap<(RepoId, String), Question> = BTreeMap::new();
     let nobody_calls = |(waits, _): &&(Vec<SymId>, Ask)| !waits.iter().any(|f| traffic.reached.contains(f));
     let alone = traffic.waiting.iter().filter(nobody_calls).map(|(_, ask)| ask);
@@ -511,6 +522,7 @@ impl<'a> Matcher<'a> {
         n: &'a Names<'a>,
         traffic: &'a Traffic,
         addresses: &'a Addresses,
+        set: &Set,
         operations: &[OperationAt],
         files: &mut Vec<MapFile>,
         first: usize,
@@ -522,7 +534,7 @@ impl<'a> Matcher<'a> {
             .into_iter()
             .map(|site| {
                 let file = &world.files[site.0];
-                let routes = routes(traffic, site, "", &[], &mut Vec::new());
+                let routes = routes(traffic, set, site, "", &[], &mut Vec::new());
                 App { site, repo: file.repo, is_test: file.is_test, routes }
             })
             .collect();

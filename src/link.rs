@@ -281,7 +281,7 @@ impl<'a> Linker<'a> {
         reads.extend(self.spring_classes());
         let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
         let files = n.world.files.len() + settings.files.len();
-        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, &settings.operations, files);
+        let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, &settings.set, &settings.operations, files);
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();

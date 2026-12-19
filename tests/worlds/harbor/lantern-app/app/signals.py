@@ -27,3 +27,13 @@ def fetch_signal_by_path(signal_id: int):
 # A route of a router made from a class of the code that is FastAPI's router
 def fetch_lamp(lamp_id: int):
     return httpx.get(f"{settings.beacon_url}/lamps/{lamp_id}").json()  # => ref app/config.py::settings; field app/config.py::Settings.beacon_url; web signal-api:app/lamps.py::read_lamp
+
+
+# The signals add the flares at the prefix that a setting gives, and nothing sets it.
+def fetch_flare(flare_id: int):
+    return httpx.get(f"{settings.beacon_url}/flares/{flare_id}").json()  # => ref app/config.py::settings; field app/config.py::Settings.beacon_url; web signal-api:app/flares.py::read_flare
+
+
+# The horns are not at the prefix that the code gives, because a file of settings sets another one.
+def fetch_horn(horn_id: int):
+    return httpx.get(f"{settings.beacon_url}/horns/{horn_id}").json()  # ?? ref app/config.py::settings; field app/config.py::Settings.beacon_url
