@@ -159,7 +159,7 @@ fn bytes_of(b: &[u8]) -> Vec<Byte> {
         } else if rest[0] == b'\'' || rest[0] == b'"' {
             (i + 1 + closing(&rest[1..], &rest[..1], false).map_or(line_len(&rest[1..]), |p| p + 1), Byte::Text)
         } else if rest[0] == b'/' && b"(,=~!&|?:[{;\n".contains(&last) && rest.get(1).is_some_and(|c| !matches!(c, b'/' | b'*' | b' ' | b'=' | b'\n')) {
-            match closing(&rest[1..], b"/", false) {
+            match slashy_closing(&rest[1..]) {
                 Some(p) => (i + 2 + p, Byte::Text),
                 None => {
                     last = b'/';
@@ -181,6 +181,21 @@ fn bytes_of(b: &[u8]) -> Vec<Byte> {
         i = end;
     }
     out
+}
+
+/// Where a slashy string closes in `rest`, on the same line. Only `\/` is an escape in it: a `\`
+/// before another byte is the byte itself.
+fn slashy_closing(rest: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            b'\\' if rest.get(i + 1) == Some(&b'/') => i += 2,
+            b'\n' => return None,
+            b'/' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// Where the quote `q` closes in `rest`, past escapes: on the same line, unless `lines`
@@ -732,9 +747,10 @@ impl<'s> Scan<'s> {
         if !last.starts_with(|c: char| c.is_ascii_uppercase()) && last != "byte" {
             return None;
         }
-        // A name follows, and then what may follow the name of a declaration.
+        // A name follows, and then what may follow the name of a declaration, or of the parameter
+        // of a closure. A name in capitals names a constant, given its value.
         let name = self.skip_spaces(end);
-        if name == end || !self.starts_word(name) || self.b[name].is_ascii_uppercase() {
+        if name == end || !self.starts_word(name) {
             return None;
         }
         let name_end = self.word_end(name);
@@ -742,10 +758,12 @@ impl<'s> Scan<'s> {
             return None;
         }
         let after = self.skip_spaces(name_end);
+        let constant = self.b[name].is_ascii_uppercase();
         let follows = match self.b.get(after) {
-            None => true,
+            None => !constant,
             Some(b'=') => self.b.get(after + 1) != Some(&b'='),
-            Some(c) => matches!(c, b',' | b')' | b';' | b'(' | b':' | b'\n' | b'\r' | b'}') || self.kind[after] == Byte::Comment,
+            Some(b'-') => !constant && self.b.get(after + 1) == Some(&b'>'),
+            Some(c) => !constant && (matches!(c, b',' | b')' | b';' | b'(' | b':' | b'\n' | b'\r' | b'}') || self.kind[after] == Byte::Comment),
         };
         if !follows {
             return None;
@@ -1089,7 +1107,13 @@ impl<'s> Scan<'s> {
             }
             return;
         }
-        if &self.text[at..end] == "def" && self.b.get(next).is_some_and(|c| c.is_ascii_uppercase()) {
+        // `def <T> T lock(...)`: the type parameters are taken out with `def`.
+        if &self.text[at..end] == "def" && self.b.get(next) == Some(&b'<') && let Some(close) = self.matching(next) {
+            edits.push(self.blank(at, close + 1));
+            return;
+        }
+        let builtin = self.starts_word(next) && is_plain_type(&self.text[next..self.word_end(next)]) && &self.text[next..self.word_end(next)] != "def";
+        if &self.text[at..end] == "def" && (builtin || self.b.get(next).is_some_and(|c| c.is_ascii_uppercase())) {
             let Some((_, type_end)) = self.type_end(next) else { return };
             let name = self.skip_spaces(type_end);
             if name > type_end && self.starts_word(name) && !self.b[name].is_ascii_uppercase() {
@@ -1098,10 +1122,40 @@ impl<'s> Scan<'s> {
         }
     }
 
+    /// Whether the `(` at `open` follows `try`
+    fn after_try(&self, open: usize) -> bool {
+        self.before(open).is_some_and(|p| p >= 2 && &self.text[p - 2..=p] == "try" && (p < 3 || !is_word(self.b[p - 3])))
+    }
+
+    /// `try (def in = open()) { ... }` is written `try { def in = open(); ... }`.
+    fn resources(&self, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let open = self.skip(end);
+        if self.b.get(open) != Some(&b'(') {
+            return;
+        }
+        let Some(close) = self.matching(open) else { return };
+        let brace = self.skip(close + 1);
+        if self.b.get(brace) != Some(&b'{') {
+            return;
+        }
+        edits.push((open, open + 1, "{".into()));
+        edits.push((close, close + 1, ";".into()));
+        edits.push((brace, brace + 1, " ".into()));
+    }
+
     /// `(line = reader.readLine())`: the grammar knows no assignment inside brackets. It is written
     /// as `(line == reader.readLine())`, which uses the same names.
     fn assigned_in_parens(&self, open: usize, edits: &mut Vec<(usize, usize, String)>) {
-        if self.before(open).is_none_or(|p| self.b[p] != b'(') {
+        // Brackets that group, or those of `while (...)` and `if (...)`; not those of a call
+        let grouping = match self.before(open) {
+            None => true,
+            Some(p) if is_word(self.b[p]) => {
+                let start = (0..=p).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(p);
+                matches!(&self.text[start..=p], "while" | "if" | "return")
+            }
+            Some(p) => !matches!(self.b[p], b')' | b']'),
+        };
+        if !grouping {
             return;
         }
         let at = self.skip_spaces(open + 1);
@@ -1218,6 +1272,74 @@ fn rewrite(source: &str) -> (String, Aside) {
         }
     }
     // `"\033[0m"`: the grammar knows no escape by number. The text of a string names no code.
+    // In a slashy string, `~/\d+/`, a `\` that is no escape is written as a space: the grammar
+    // reads `\\/` as the end of the string, and Groovy as a `\` and a `/`.
+    let mut i = 0;
+    while i < b.len() {
+        if scan.kind[i] == Byte::Text && b[i] == b'/' && (i == 0 || scan.kind[i - 1] != Byte::Text) {
+            let mut j = i + 1;
+            while j < b.len() && scan.kind[j] == Byte::Text && !(b[j] == b'/' && (j + 1 == b.len() || scan.kind[j + 1] != Byte::Text)) {
+                if b[j] == b'\\' && b.get(j + 1) == Some(&b'/') {
+                    j += 2;
+                    continue;
+                }
+                if b[j] == b'\\' {
+                    edits.push((j, j + 1, " ".into()));
+                }
+                // `~/^[a-z]+$/`: a `$` that starts no value
+                if b[j] == b'$' && !b.get(j + 1).is_some_and(|c| *c == b'{' || c.is_ascii_alphabetic() || *c == b'_') {
+                    edits.push((j, j + 1, " ".into()));
+                }
+                j += 1;
+            }
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    // `"${crates.collect { it.name }}"`: in a string the scan sees no code, and the grammar reads
+    // no closure given to a call without brackets. It is written `crates.collect ({ it.name })`.
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if scan.kind[i] == Byte::Text && b[i] == b'$' && b[i + 1] == b'{' && (i == 0 || b[i - 1] != b'\\') {
+            let close = |open: usize| {
+                let mut depth = 0usize;
+                for j in open..b.len() {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(j);
+                            }
+                        }
+                        b'\n' if scan.kind[j] != Byte::Text => return None,
+                        _ => {}
+                    }
+                }
+                None
+            };
+            let Some(end) = close(i + 1) else {
+                i += 2;
+                continue;
+            };
+            // `${-> crates}` is read when the string is: the grammar knows `${ crates}`.
+            let first = i + 2 + b[i + 2..end].iter().take_while(|c| c.is_ascii_whitespace()).count();
+            if b[first..end].starts_with(b"->") {
+                edits.push((first, first + 2, "  ".into()));
+            }
+            for j in i + 2..end {
+                let before = b[i + 2..j].iter().rposition(|c| !c.is_ascii_whitespace()).map(|p| b[i + 2 + p]);
+                if b[j] == b'{' && before.is_some_and(|c| is_word(c) && c != b'$') && let Some(c) = close(j) {
+                    edits.push((j, j + 1, "({".into()));
+                    edits.push((c + 1, c + 1, ")".into()));
+                }
+            }
+            i = end + 1;
+            continue;
+        }
+        i += 1;
+    }
     let mut i = 0;
     while i + 1 < b.len() {
         if scan.kind[i] == Byte::Text && b[i] == b'\\' {
@@ -1261,6 +1383,12 @@ fn rewrite(source: &str) -> (String, Aside) {
                 continue;
             }
             b'@' if scan.starts_word(i + 1) => scan.annotation(i, &mut edits),
+            // `Crate::weight` is written `Crate.&weight`, which the grammar knows.
+            b':' if b.get(i + 1) == Some(&b':') && i > 0 && (is_word(b[i - 1]) || b[i - 1] == b')') && scan.starts_word(i + 2) => {
+                edits.push((i, i + 2, ".&".into()));
+                i += 2;
+                continue;
+            }
             b'-' if b.get(i + 1) == Some(&b'>') => scan.lambda(i, &mut edits, &mut late),
             // A line that goes on after `\`
             b'\\' if matches!(b.get(i + 1), Some(b'\n' | b'\r')) => edits.push((i, i + 1, " ".into())),
@@ -1291,7 +1419,7 @@ fn rewrite(source: &str) -> (String, Aside) {
             b'(' | b'[' => nest += 1,
             b')' | b']' => nest -= 1,
             // `Crate... more` takes any number of crates: the grammar knows `Crate[] more`.
-            b'.' if b[i..].starts_with(b"...") && i > 0 && (is_word(b[i - 1]) || matches!(b[i - 1], b'>' | b']')) => {
+            b'.' if b[i..].starts_with(b"...") && scan.before(i).is_some_and(|p| is_word(b[p]) || matches!(b[p], b'>' | b']')) => {
                 edits.push((i, i + 3, "[] ".into()));
                 i += 3;
                 continue;
@@ -1339,11 +1467,12 @@ fn rewrite(source: &str) -> (String, Aside) {
             } => edits.push((end, end, ";".into())),
             // `synchronized (hold) { ... }` runs its block.
             "synchronized" if b.get(scan.skip_spaces(end)) == Some(&b'(') => edits.push((i, end, format!("if{}", " ".repeat(end - i - 2)))),
-            // `def f(final String name)`
-            "final" if scan.before(i).is_some_and(|p| matches!(b[p], b'(' | b',')) => edits.push(scan.blank(i, end)),
+            // `def f(final String name)`, and not `try (final hold = ...)`
+            "final" if scan.before(i).is_some_and(|p| matches!(b[p], b'(' | b',') && !scan.after_try(p)) => edits.push(scan.blank(i, end)),
+            "try" => scan.resources(end, &mut edits),
             "def" | "final" => scan.declares(i, end, &mut edits),
-            // `x as List<Crate>` and `x as byte[]`
-            "as" => {
+            // `x as List<Crate>`, `x as byte[]` and `x instanceof List<Crate>`
+            "as" | "instanceof" | "in" => {
                 let at = scan.skip_spaces(end);
                 if let Some((names, type_end)) = scan.type_end(at).filter(|(n, e)| e > n || &source[at..*n] == "byte") {
                     scan.one_word(at, names, type_end, &mut edits, &mut aside);
@@ -1370,6 +1499,9 @@ fn rewrite(source: &str) -> (String, Aside) {
                 after >= b.len() || matches!(b[after], b'\n' | b'\r') || scan.kind[after] != Byte::Code
             } && !KEYWORDS.contains(&word) =>
             {
+                if let Some(end) = scan.ends_value(i) {
+                    edits.push((end, end, ";".into()));
+                }
                 edits.push(scan.blank(i, end + 1));
                 next = end + 1;
             }
@@ -2612,6 +2744,17 @@ mod tests {
             "def f(Reader r) {\n    String line\n    while ((line = r.readLine()) != null) { println line }\n}\n",
             "def f() { new String[] { 'tea', 'salt' } }\n",
             "def f() {\n    try { load() }\n    catch (IOException | CrateException e) { e.printStackTrace() }\n}\n",
+            "class Hold {\n    static Pattern PORT = ~/^([a-z]*):\\\\/\\\\/.+/\n    def f() { ~/\\d+\\.tea/ }\n}\n",
+            "def f(List<Crate> crates) { println \"names=${crates.collect { it.name }} heavy=${crates.findAll { c -> c.heavy() }.size()}\" }\n",
+            "def f(Hold hold) { println \"hold ${hold.name ? \" (${hold.name})\" : ''} ${-> hold.crates}\" }\n",
+            "class Hold {\n    static final Pattern NAME = ~/^[a-z0-9]{1,8}$/\n    static final Pattern KEY = ~/\\$\\{([a-z]+)\\}/\n    def f() { 1 }\n}\n",
+            "def 'reads the manifest'() {\n    def m = manifest()\n    expect:\n    [port: 'north'].port == m.port\n}\n",
+            "def f(String name) {\n    try (final hold = new Hold(name)) {\n        hold.lash()\n    }\n}\n",
+            "def f(Reader r) {\n    String line\n    while( line = r.readLine() ) { println line }\n    while( r.ready() && (line = r.readLine()) != null ) { println line }\n}\n",
+            "class Hold {\n    def void wait(long millis = 0) { }\n    def <T> T lock(Closure<T> closure) { closure() }\n}\n",
+            "def f(List<Crate> crates) { crates.stream().map(Crate::weight).map(String::valueOf) }\n",
+            "def f(Object x) {\n    if (x instanceof List<Crate>) { 1 }\n    if (x in List<Crate>) { 2 }\n}\n",
+            "class Hold {\n    static Hold of(Object ... crates) { null }\n    static final Map<String, Class<? extends Crate>> KINDS = [:]\n    def f() { crates.each { URL url -> 1 }; crates.sort { Map.Entry<String, Integer> e -> e.value } }\n}\n",
         ];
         for code in shapes {
             let m = read(code).unwrap();
