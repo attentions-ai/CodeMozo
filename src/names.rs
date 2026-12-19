@@ -599,10 +599,10 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// Lua: the file that `require("a.b")` names: `a/b.lua` or `a/b/init.lua`, or a file whose path
-    /// ends with one of them, as Lua finds it on its search path. One of the same repository comes
-    /// first, the nearest to the file; then one of another repository that is not a test. Any other
-    /// module is outside the code, as Lua's own `string`.
+    /// Lua: the file that `require("a.b")` names: `a/b.lua` or `a/b/init.lua`, at the top of a
+    /// repository or in a folder `lua`, `src` or `lib`, as Lua finds it on its search path. One of the
+    /// same repository comes first, the nearest to the file; then one of another repository that is
+    /// not a test. Any other module is outside the code, as Lua's own `string`.
     pub fn lua_module(&self, file: FileId, spec: &str) -> Where {
         let from = &self.world.files[file];
         // The file itself, for a name that it gives to another of its own, as its `default`
@@ -623,9 +623,16 @@ impl<'a> Names<'a> {
         let path = spec.replace('.', "/");
         let name = path.rsplit('/').next().unwrap_or(&path);
         let ends = [format!("{path}.lua"), format!("{path}/init.lua")];
+        // Lua looks for a module from a root: the top of the repository, or a folder `lua` (as
+        // Neovim's), `src` or `lib`. So `require("notify")` never finds `lua/noice/source/notify.lua`.
         let fits = |f: &FileId| {
             let p = &self.world.files[*f].path;
-            ends.iter().any(|end| p == end || p.ends_with(&format!("/{end}")))
+            ends.iter().any(|end| {
+                p == end
+                    || p.strip_suffix(end.as_str()).and_then(|root| root.strip_suffix('/')).is_some_and(|root| {
+                        matches!(root.rsplit('/').next(), Some("lua" | "src" | "lib"))
+                    })
+            })
         };
         // A file never requires itself, as `plugin/dock.lua` that requires `dock`.
         let all: Vec<FileId> =
