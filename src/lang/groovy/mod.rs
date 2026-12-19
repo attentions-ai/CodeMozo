@@ -471,7 +471,8 @@ impl<'s> Scan<'s> {
             if !MODIFIERS.contains(&word) || !self.before_name(end) {
                 break;
             }
-            if word == "default" {
+            // `static final public`: the grammar knows `public` only first. It names no code.
+            if word == "default" || modifiers && matches!(word, "public" | "protected" | "private") {
                 edits.push(self.blank(i, end));
             }
             modifiers = true;
@@ -907,7 +908,8 @@ impl<'s> Scan<'s> {
             }
             i += 1;
         }
-        self.before(i).map_or(i, |p| (p + 1).max(at))
+        // After the last code or string, before the spaces and comments
+        (at..i).rev().find(|&j| self.kind[j] != Byte::Comment && !self.b[j].is_ascii_whitespace()).map_or(i, |p| p + 1)
     }
 
     /// `(Crate c) -> c.heavy()` and `c -> { c.lash() }` are written as closures,
@@ -2762,6 +2764,20 @@ mod tests {
             let m = read(code).unwrap();
             assert!(!m.has_errors, "{code}{}", rewrite(code).0);
         }
+    }
+
+    #[test]
+    fn a_class_keeps_its_members() {
+        let code = "class Hold {\n    static final public String PORT = 'north'\n    def f(List<String> names) { names.findIndexOf(n->n!='/') }\n    def g() { 1 }\n}\n";
+        let m = read(code).unwrap();
+        assert!(!m.has_errors, "{}", rewrite(code).0);
+        let hold = class(&m.body, "Hold");
+        function(&hold.body, "g");
+        let names: Vec<String> = hold.body.iter().filter_map(|s| match s {
+            Stmt::Assign { targets, .. } => Some(format!("{:?}", targets[0].kind)),
+            _ => None,
+        }).collect();
+        assert_eq!(names, ["Name(\"PORT\")"]);
     }
 
     #[test]
