@@ -92,6 +92,7 @@ with these arguments after the image name.
 | `rust` | rust | see below | Two steps. |
 | `scala` | scala | `/corpus /out` | Scala 2.13. Run `judges/scala/prepare.sh <corpus>` after fetching. |
 | `swift` | swift | `/corpus /out /work` | Add `--tmpfs /work:size=4g,exec`. `JOBS=n` sets how many files are checked at once. |
+| `lua` | lua | `/corpus /out /work` | Add `--tmpfs /work:size=2g`. LuaLS finds a module from the top of a repository and its folders `lua`, `src` and `lib`. |
 | `ts` | ts, js | `/corpus /out` | The same judge for TypeScript and JavaScript. |
 | `python` | python | see below | Jedi. |
 

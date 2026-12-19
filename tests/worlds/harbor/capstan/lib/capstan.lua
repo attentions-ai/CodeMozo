@@ -1,5 +1,5 @@
 -- A capstan: the drum a crew walks around to wind a rope.
-local rope = require("lib.rope")  -- => import lib/rope.lua
+local rope = require("lib.rope")  -- => import lib/rope.lua::M
 local Capstan = {}
 
 local function clamp(turns)
@@ -7,7 +7,7 @@ local function clamp(turns)
 end
 
 function Capstan.new(bars)
-  return setmetatable({ bars = bars }, { __index = Capstan })
+  return setmetatable({ bars = bars }, { __index = Capstan })  -- => ref ::Capstan
 end
 
 function Capstan:wind(turns)
