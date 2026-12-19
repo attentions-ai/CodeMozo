@@ -434,9 +434,10 @@ impl<'a> Names<'a> {
         let mut declared = Vec::new();
         let mut homes = Vec::new();
         for (id, s) in self.symbols.iter().enumerate() {
-            // C++: a member function declared in its class stands for the one written outside it,
-            // in a part of the class.
-            if s.kind == Kind::Method && self.world.files[s.file].lang == Lang::Cpp && c_mark(s) == Some(crate::lang::c::DECLARATION) {
+            // C++ and Objective-C: a member function declared in its class stands for the one
+            // written outside it, in a part of the class.
+            let spec = self.world.files[s.file].lang.spec();
+            if s.kind == Kind::Method && spec.includes && spec.classes_in_parts && c_mark(s) == Some(crate::lang::c::DECLARATION) {
                 let parts = s.parent.map(|c| self.parts_of(c)).unwrap_or_default();
                 let defined: Vec<SymId> = parts.iter().filter_map(|p| self.member(*p, s.name())).filter(|m| c_mark(&self.symbols[*m]).is_none()).collect();
                 if let [one] = defined[..] {

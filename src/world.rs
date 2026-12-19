@@ -238,16 +238,13 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
-        // A header is C++ in a repository that has more files of C++ than of C.
-        let cpp_files = paths.iter().filter(|p| crate::lang::c::is_cpp(&p.to_string_lossy())).count();
-        let c_files = paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c")).count();
-        let headers_are_cpp = cpp_files > c_files;
+        let headers = headers(&paths);
         let files: Vec<File> = paths
             .par_iter()
             .filter_map(|p| {
                 let path = relative(&root, p);
                 let lang = Lang::of(&path)?;
-                let lang = if lang == Lang::C && headers_are_cpp && path.ends_with(".h") { Lang::Cpp } else { lang };
+                let lang = if lang == Lang::C && path.ends_with(".h") { headers } else { lang };
                 (!(lang.spec().skip)(&path, p)).then_some((p, path, lang))
             })
             .map(|(p, path, lang)| -> Result<Vec<File>> {
@@ -705,6 +702,23 @@ fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String
 fn relative(root: &Path, path: &Path) -> String {
     let path = path.strip_prefix(root).unwrap_or(path);
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// The language of a repository's `.h` headers: Objective-C where it has more files of
+/// Objective-C than of C and C++ together, C++ where it has more files of C++ than of C, and C
+/// otherwise
+fn headers(paths: &[PathBuf]) -> Lang {
+    let count = |is: &dyn Fn(&Path) -> bool| paths.iter().filter(|p| is(p)).count();
+    let cpp = count(&|p| crate::lang::c::is_cpp(&p.to_string_lossy()));
+    let c = count(&|p| p.extension().is_some_and(|e| e == "c"));
+    let objc = count(&|p| p.extension().is_some_and(|e| e == "m" || e == "mm"));
+    if objc > c + cpp {
+        Lang::ObjC
+    } else if cpp > c {
+        Lang::Cpp
+    } else {
+        Lang::C
+    }
 }
 
 fn is_test(path: &str) -> bool {
@@ -1274,6 +1288,19 @@ mod tests {
         assert_eq!(name, "pier");
         assert_eq!(needs.into_iter().collect::<Vec<_>>(), ["plug", "wharf_kit"]);
         assert_eq!(mix_project("defmodule Umbrella.MixProject do\nend\n"), (String::new(), BTreeSet::new()));
+    }
+
+    #[test]
+    fn header_languages() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(headers(&paths(&["a/ship.h", "a/ship.c"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/ship.h"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.cpp", "a/dock.c"])), Lang::C);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.cpp", "a/Dock.cc", "a/dock.c"])), Lang::Cpp);
+        // Objective-C: `.m` and `.mm` files, more than those of C and C++ together
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/Dock.mm", "a/dock.c"])), Lang::ObjC);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/Dock.cpp", "a/Rope.cc"])), Lang::Cpp);
+        assert_eq!(headers(&paths(&["a/Ship.h", "a/Ship.m", "a/dock.c"])), Lang::C);
     }
 
     #[test]
