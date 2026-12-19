@@ -187,6 +187,8 @@ the route and every call that reaches it. When no route of the code serves an op
 written with Spring or Express, a web call to that service is linked to the operation instead.
 Clients made from a contract are followed too: openapi-fetch and openapi-react-query, as
 `client.GET("/ships/{id}")`, and the code that hey-api and oazapfts write, as `ShipService.getShip()`.
+So is a client that orval writes when the code is built, also when the repository does not keep it:
+`orval.config.ts` names its contract, and orval names each function after an operation, as `useGetShip()`.
 
 Tables in databases are followed too:
 
