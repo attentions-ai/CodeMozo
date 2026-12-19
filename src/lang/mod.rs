@@ -290,6 +290,9 @@ pub struct Context<'a> {
     pub repo: &'a str,
     /// Go: the folder and module path of each `go.mod` of the repository
     pub go_mods: &'a [(String, String)],
+    /// Swift: the folder and module name of each SwiftPM target of the repository whose `path:` names
+    /// its folder
+    pub swift_targets: &'a [(String, String)],
     /// C and C++: the macros of all the code
     pub macros: &'a c::Macros,
     /// Apex: how the code of all repositories writes each name

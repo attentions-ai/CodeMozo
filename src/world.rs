@@ -238,6 +238,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
+        let swift_targets = swift_targets(&root, &paths);
         // A header is C++ in a repository that has more files of C++ than of C.
         let cpp_files = paths.iter().filter(|p| crate::lang::c::is_cpp(&p.to_string_lossy())).count();
         let c_files = paths.iter().filter(|p| p.extension().is_some_and(|e| e == "c")).count();
@@ -254,7 +255,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
-                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, macros: &macros, apex: &spellings };
+                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, swift_targets: &swift_targets, macros: &macros, apex: &spellings };
                 let spec = lang.spec();
                 let modules = (spec.read)(source, &cx)?;
                 let made_by = made_by(source);
@@ -623,6 +624,145 @@ fn go_modules(root: &Path, paths: &[PathBuf]) -> (Vec<(String, String)>, BTreeSe
     let offers = found.iter().map(|(_, m, _)| m.clone()).collect();
     let needs = found.into_iter().flat_map(|(.., n)| n).collect();
     (mods, offers, needs, projects)
+}
+
+/// Swift: the folder and module name of each SwiftPM target whose `path:` names its folder, as
+/// `.target(name: "JettyCleats", path: "Sources/Cleats")`, from each `Package.swift`. SwiftPM runs a
+/// manifest as Swift code; here it is only read as text. A target without a `path:` is in the folder
+/// of its name, which the Swift reader finds without this.
+fn swift_targets(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let is_manifest = |p: &&PathBuf| {
+        p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n == "Package.swift" || n.starts_with("Package@swift") && n.ends_with(".swift"))
+    };
+    let mut manifests: Vec<&PathBuf> = paths.iter().filter(is_manifest).collect();
+    manifests.sort();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for path in manifests {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let at = relative(root, path);
+        let dir = at.rsplit_once('/').map_or("", |(d, _)| d);
+        for (name, folder) in manifest_targets(&text) {
+            let folder = normal(&join_path(dir, &folder));
+            if !out.iter().any(|(f, _)| *f == folder) {
+                out.push((folder, name));
+            }
+        }
+    }
+    out
+}
+
+/// The targets of a `Package.swift` that name their folder: their name and `path:`, each written as
+/// plain text. The `name:` of a product or of a dependency is not a target's, and a target that a
+/// helper of the manifest makes counts only where it calls SwiftPM with plain text.
+fn manifest_targets(text: &str) -> Vec<(String, String)> {
+    let code = without_swift_comments(text);
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    for kind in [".target(", ".testTarget(", ".executableTarget(", ".macro(", ".plugin("] {
+        let mut from = 0;
+        while let Some(at) = code[from..].find(kind) {
+            let open = from + at + kind.len() - 1;
+            from = open + 1;
+            let args = call_arguments(&code, open);
+            let value = |label: &str| {
+                args.iter().find_map(|a| {
+                    let (l, v) = a.split_once(':')?;
+                    if l.trim() != label {
+                        return None;
+                    }
+                    let v = v.trim().strip_prefix('"')?.strip_suffix('"')?;
+                    (!v.is_empty() && !v.contains(['"', '\\'])).then(|| v.to_string())
+                })
+            };
+            if let (Some(name), Some(path)) = (value("name"), value("path")) {
+                found.push((open, name, path));
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().map(|(_, name, path)| (name, path)).collect()
+}
+
+/// Swift code with its comments as spaces, so that only code is read
+fn without_swift_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut string = false;
+    while let Some(c) = chars.next() {
+        if string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' | '\n' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                out.push(' ');
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                    out.push(' ');
+                }
+            }
+            ('/', Some('*')) => {
+                out.push(' ');
+                let mut last = ' ';
+                for n in chars.by_ref() {
+                    out.push(if n == '\n' { '\n' } else { ' ' });
+                    if last == '*' && n == '/' {
+                        break;
+                    }
+                    last = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The arguments of the call whose `(` is at `open`, each as its text
+fn call_arguments(code: &str, open: usize) -> Vec<&str> {
+    let bytes = code.as_bytes();
+    let mut args = Vec::new();
+    let (mut depth, mut start, mut string) = (0usize, open + 1, false);
+    let mut i = open;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if string {
+            match b {
+                b'\\' => i += 1,
+                b'"' | b'\n' => string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth <= 1 => {
+                args.push(&code[start..i]);
+                return args;
+            }
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 1 => {
+                args.push(&code[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    args
 }
 
 /// Rust: the library crate of each `Cargo.toml`, by the name that code uses for it, and its root
@@ -1206,6 +1346,34 @@ mod tests {
         assert_eq!(needed("https://example.com/x.whl"), None);
         assert_eq!(needed(""), None);
         assert_eq!(needed("a @ git+https://example.com/a"), Some("a".into()));
+    }
+
+    #[test]
+    fn swift_targets_that_name_their_folder() {
+        let manifest = r#"
+// swift-tools-version:5.9
+let package = Package(
+    name: "jetty-kit",
+    products: [.library(name: "JettyCleats", targets: ["JettyCleats"]), .plugin(name: "Tar", targets: ["Tar"])],
+    dependencies: [.package(path: "../rope-kit"), .package(url: "https://example.com/a.git", from: "1.0.0")],
+    targets: [
+        .target(name: "JettyKit"),
+        // .target(name: "Old", path: "Sources/Old"),
+        .target(
+            name: "JettyCleats",
+            dependencies: [.product(name: "RopeKit", package: "rope-kit"), .target(name: "JettyKit")],
+            path: "Sources/Cleats",
+            exclude: ["a, b (c)"]
+        ),
+        .testTarget(name: "CleatTests", path: "Tests/Cleats"), /* .macro(name: "M", path: "M") */
+        .target(name: makeName("x"), path: "Sources/X"),
+        .target(name: "Y", path: "Sources/\(y)"),
+    ]
+)
+"#;
+        let found = manifest_targets(manifest);
+        assert_eq!(found, vec![("JettyCleats".to_string(), "Sources/Cleats".to_string()), ("CleatTests".to_string(), "Tests/Cleats".to_string())]);
+        assert_eq!(normal(&join_path("Packages/Dock", "./Sources/Dock/")), "Packages/Dock/Sources/Dock");
     }
 
     #[test]
