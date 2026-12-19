@@ -152,13 +152,23 @@ A few rules:
   `defdelegate` calls the function it names. A function inside `describe`, or inside `if` or `for` at the top
   of a module, is the module's own. A module of another repository is found when its `mix.exs` names the
   package that this one asks for.
-- The shallow tier (Lua, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
+- In Lua, `require("wharf.boat")` is the file `wharf/boat.lua` or `wharf/boat/init.lua`, under a folder
+  such as `src/` or `lua/`, of the same repository first. It gives what that file returns:
+  `local Boat = require("wharf.boat")` is the class `Boat` that the file returns, and the import is
+  `Boat`. A file that returns a table written in place, as `return { high = high }`, is the whole file,
+  and the keys are its names. A table that gets functions, as `function Boat:weigh()`, is a class:
+  `self` is its object, and `function Boat.new()` is a function of the class itself.
+  `setmetatable({}, Boat)` makes an object of `Boat`, and `setmetatable({}, { __index = Boat })` a class
+  whose parent is `Boat`. `self.name = x` in a function of the class adds the field `name`, and so does
+  each key of a table that `setmetatable` makes an object. The annotations of the Lua language server
+  give types: `---@param boat Boat`, `---@return Boat` and `---@type Boat`.
+- The shallow tier (Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
   Elm, Groovy, Julia, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
   in a class or module names its members without `self` in OCaml, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
-  the one file whose path ends with what it names, as `lib/rope.lua` for `require("lib.rope")`.
+  the one file whose path ends with what it names, as `stats/helpers.R` for `source("stats/helpers.R")`.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
