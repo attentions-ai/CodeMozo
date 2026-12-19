@@ -116,7 +116,8 @@ A few rules:
   (`ref`). A mixin's `on` type is a parent. A member of an extension, as `route.time`, is the
   extension's, and its code names the members of the object without `this`. After `x is NightFerry`,
   and in `case NightFerry night:`, the value is a NightFerry.
-- In Swift, a module is the folder of a SwiftPM target, as `Sources/JettyKit`. Its files see each
+- In Swift, a module is the folder of a SwiftPM target, as `Sources/JettyKit`, or the folder that the
+  target's `path:` names in `Package.swift`, as `Sources/Cleats` for `JettyCleats`. Its files see each
   other's names without an import, and `import JettyKit` sees them from another module. `init` is the
   constructor: `Boat(name: "x")` calls `Boat` and `Boat.constructor`, and a struct with no `init` in the
   code only the class. An `extension` uses the type and adds its members to it. In the type's file
