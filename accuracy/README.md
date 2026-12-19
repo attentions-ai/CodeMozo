@@ -83,6 +83,7 @@ with these arguments after the image name.
 | `cs` | cs | `/corpus /out` | |
 | `dart` | dart | `/corpus /out` | Finds the packages by their `pubspec.yaml`. One outside the corpus is not found. |
 | `go` | go | `/corpus /out` | |
+| `groovy` | groovy | `/corpus /out` | Reads the Java files beside the Groovy ones with Groovy's own parser. |
 | `java` | java | `/corpus /out` | |
 | `kotlin` | kotlin | `/corpus /out` | Reads the Java files beside the Kotlin ones. Writes `twins.tsv` too. |
 | `pb` | pb | `/corpus /out` | Reads `.pbl` libraries with its own reader, `pbl.py`. |
@@ -94,7 +95,7 @@ with these arguments after the image name.
 | `ts` | ts, js | `/corpus /out` | The same judge for TypeScript and JavaScript. |
 | `python` | python | see below | Jedi. |
 
-The Java, Kotlin and PHP judges need 6 to 10 GB of memory. Give Docker enough.
+The Java, Kotlin, Groovy and PHP judges need 6 to 10 GB of memory. Give Docker enough.
 
 **Apex groups.** Salesforce code is deployed in groups of packages. Each `<group>` argument is
 `repo,repo|repo,repo`: first the repositories deployed together, then those whose uses are judged in that
