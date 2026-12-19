@@ -128,6 +128,9 @@ struct Aside {
     /// The type arguments of `new ArrayList<Crate>()`: the line, the last name of the type and the
     /// arguments
     news: Vec<(Line, String, String)>,
+    /// The types written as one word that the grammar knows, as `Map$Entry` for `Map.Entry`: by
+    /// the line and the word, the type as written
+    types: HashMap<(Line, String), String>,
 }
 
 /// What a byte of the source is part of
@@ -425,9 +428,11 @@ impl<'s> Scan<'s> {
 
     /// The first code of a line in the body of a class: a member. A constructor is written as a
     /// method, `def crate(...)`, since the grammar knows no method named in upper case, and its line
-    /// is kept aside. `default` and the type parameters of a method are taken out.
+    /// is kept aside. `default` and the type parameters of a method are taken out, and a field with
+    /// no type, as `private full = false`, gets `def`.
     fn member(&self, at: usize, class: &str, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) {
         let mut i = at;
+        let mut modifiers = false;
         loop {
             if self.b.get(i) == Some(&b'@') && self.starts_word(i + 1) {
                 let end = self.word_end(i + 1);
@@ -452,7 +457,27 @@ impl<'s> Scan<'s> {
             if word == "default" {
                 edits.push(self.blank(i, end));
             }
+            modifiers = true;
             i = self.skip(end);
+        }
+        if modifiers && self.starts_word(i) && !self.b[i].is_ascii_uppercase() {
+            let end = self.word_end(i);
+            let after = self.skip_spaces(end);
+            let field = match self.b.get(after) {
+                None => true,
+                Some(b'=') => self.b.get(after + 1) != Some(&b'='),
+                Some(c) => matches!(c, b';' | b'\n' | b'\r' | b'}') || self.kind[after] == Byte::Comment,
+            };
+            // `private weigh(Crate c) { ... }`
+            let method = self.b.get(after) == Some(&b'(')
+                && self.matching(after).is_some_and(|close| {
+                    let next = self.skip(close + 1);
+                    self.b.get(next) == Some(&b'{') || self.text[next..].starts_with("throws")
+                });
+            if (field || method) && !KEYWORDS.contains(&&self.text[i..end]) && !is_plain_type(&self.text[i..end]) {
+                edits.push((i, i, "def ".into()));
+                return;
+            }
         }
         // `public <T> T find(Class<T> type)`: the grammar reads no type parameters of a method.
         if self.b.get(i) == Some(&b'<') {
@@ -619,8 +644,500 @@ impl<'s> Scan<'s> {
         let Some(close) = self.matching(open) else { return end };
         let name = self.text[start..name_end].rsplit('.').next().unwrap_or_default();
         aside.news.push((self.line_of(start), name.to_string(), self.text[open + 1..close].trim().to_string()));
-        edits.push(self.blank(open, close + 1));
+        // Taken out, with the spaces before the `(` that follows
+        let after = self.skip_spaces(close + 1);
+        if self.line_of(open) == self.line_of(close) && self.b.get(after) == Some(&b'(') {
+            edits.push((name_end, after, String::new()));
+        } else {
+            edits.push(self.blank(open, close + 1));
+        }
         close + 1
+    }
+
+    /// Where the bracket that closes at `close` opens, in code
+    fn opening(&self, close: usize) -> Option<usize> {
+        let (o, c) = match self.b[close] {
+            b')' => (b'(', b')'),
+            b'}' => (b'{', b'}'),
+            b']' => (b'[', b']'),
+            _ => return None,
+        };
+        let mut depth = 0usize;
+        for i in (0..=close).rev() {
+            if !self.code(i) {
+                continue;
+            }
+            if self.b[i] == c {
+                depth += 1;
+            } else if self.b[i] == o {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
+    /// Where a type written from `at` ends, as `Map.Entry<String, Crate>[]`, and where its names end
+    fn type_end(&self, at: usize) -> Option<(usize, usize)> {
+        if !self.starts_word(at) {
+            return None;
+        }
+        let mut end = self.word_end(at);
+        while self.b.get(end) == Some(&b'.') && self.starts_word(end + 1) {
+            end = self.word_end(end + 1);
+        }
+        let names = end;
+        if self.b.get(end) == Some(&b'<') {
+            end = self.matching(end)? + 1;
+        }
+        while self.text[end..].starts_with("[]") {
+            end += 2;
+        }
+        Some((names, end))
+    }
+
+    /// The type from `at` to `end`, as `Map<String, ?>` or `byte[]`, written as one word that the
+    /// grammar knows, as `Map$12`, and kept aside
+    fn one_word(&self, at: usize, names: usize, end: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) {
+        let last = self.text[at..names].rsplit('.').next().unwrap_or("T");
+        let last: String = last.chars().take_while(|c| is_word(*c as u8)).collect();
+        let line = self.line_of(at);
+        let column = at - self.starts[line as usize - 1];
+        let first = if last.starts_with(|c: char| c.is_ascii_uppercase()) { last.to_string() } else { format!("T{last}") };
+        let word = format!("{first}${column}");
+        edits.push((at, end, word.clone()));
+        aside.types.insert((line, word), self.text[at..end].to_string());
+    }
+
+    /// Whether the generics of a type hold what the grammar does not know there: `?`, a dotted type,
+    /// or `byte`
+    fn odd_generics(&self, names: usize, end: usize) -> bool {
+        let inner = &self.text[names..end];
+        inner.contains('?') || inner.contains('.') || inner.split(|c: char| !is_word(c as u8)).any(|w| w == "byte")
+    }
+
+    /// `Map.Entry<String, Crate> first` and `URL url`: a type before a name that the grammar does
+    /// not know, as it knows a type only as one word, and a word in capitals only as a name. Each
+    /// dotted type is written as one word, `Map$Entry`, without its package, and a type in capitals
+    /// gets a small letter, `URL$t`. The type as written is kept aside. Gives where the type ends.
+    fn typed(&self, at: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) -> Option<usize> {
+        let (names, end) = self.type_end(at)?;
+        // `Crate.Kind... more`
+        let dots = self.text[end..].starts_with("...").then_some(end);
+        let type_end = end;
+        let end = end + if dots.is_some() { 3 } else { 0 };
+        let last = self.text[at..names].rsplit('.').next()?;
+        if !last.starts_with(|c: char| c.is_ascii_uppercase()) && last != "byte" {
+            return None;
+        }
+        // A name follows, and then what may follow the name of a declaration.
+        let name = self.skip_spaces(end);
+        if name == end || !self.starts_word(name) || self.b[name].is_ascii_uppercase() {
+            return None;
+        }
+        let name_end = self.word_end(name);
+        if KEYWORDS.contains(&&self.text[name..name_end]) {
+            return None;
+        }
+        let after = self.skip_spaces(name_end);
+        let follows = match self.b.get(after) {
+            None => true,
+            Some(b'=') => self.b.get(after + 1) != Some(&b'='),
+            Some(c) => matches!(c, b',' | b')' | b';' | b'(' | b':' | b'\n' | b'\r' | b'}') || self.kind[after] == Byte::Comment,
+        };
+        if !follows {
+            return None;
+        }
+        if let Some(d) = dots {
+            edits.push((d, d + 3, "[] ".into()));
+        }
+        if last == "byte" || self.odd_generics(names, type_end) {
+            self.one_word(at, names, type_end, edits, aside);
+            return Some(end);
+        }
+        let line = self.line_of(at);
+        let mut changed = false;
+        let mut j = at;
+        while j < type_end {
+            if !self.starts_word(j) {
+                j += 1;
+                continue;
+            }
+            let mut e = self.word_end(j);
+            while self.b.get(e) == Some(&b'.') && self.starts_word(e + 1) {
+                e = self.word_end(e + 1);
+            }
+            let text = &self.text[j..e];
+            let parts: Vec<&str> = text.split('.').collect();
+            let Some(keep) = parts.iter().position(|p| p.starts_with(|c: char| c.is_ascii_uppercase())) else {
+                j = e;
+                continue;
+            };
+            let mut word = parts[keep..].join("$");
+            let capitals = j == at && !word.bytes().any(|c| c.is_ascii_lowercase());
+            if parts.len() > 1 || capitals {
+                if capitals {
+                    word.push_str("$t");
+                }
+                let start = j + parts[..keep].iter().map(|p| p.len() + 1).sum::<usize>();
+                if start > j {
+                    edits.push(self.blank(j, start));
+                }
+                edits.push((start, e, word.clone()));
+                aside.types.insert((line, word), text.to_string());
+                changed = true;
+            }
+            j = e;
+        }
+        if !changed && let Some(d) = dots {
+            edits.retain(|e| e.0 != d);
+        }
+        changed.then_some(end)
+    }
+
+    /// `@ToString(includeNames = true)` is written `@ToString(includeNames: true)`, and
+    /// `@groovy.transform.ToString` as `@ToString`.
+    fn annotation(&self, at: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let Some((names, _)) = self.type_end(at + 1) else { return };
+        // The grammar knows no annotation of a parameter, `lash(@DelegatesTo(Crate) Closure c)`:
+        // it is taken out.
+        if self.before(at).is_some_and(|p| matches!(self.b[p], b'(' | b',')) {
+            let open = self.skip_spaces(names);
+            let end = match self.b.get(open) {
+                Some(b'(') => self.matching(open).map_or(names, |c| c + 1),
+                _ => names,
+            };
+            edits.push(self.blank(at, end));
+            return;
+        }
+        if let Some(dot) = self.text[at + 1..names].rfind('.') {
+            edits.push((at + 1, at + 2 + dot, String::new()));
+        }
+        let open = self.skip_spaces(names);
+        if self.b.get(open) != Some(&b'(') {
+            return;
+        }
+        let Some(close) = self.matching(open) else { return };
+        let mut depth = 0i32;
+        for i in open + 1..close {
+            if !self.code(i) {
+                continue;
+            }
+            match self.b[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'=' if depth == 0 && self.b[i + 1] != b'=' && !matches!(self.b[i - 1], b'=' | b'!' | b'<' | b'>') => {
+                    edits.push((i, i + 1, ":".into()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `assert full, 'message'` and `assert full: 'message'` are written `assert full; 'message'`.
+    fn assertion(&self, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let mut depth = 0i32;
+        let mut asks = 0;
+        for i in end..self.b.len() {
+            if !self.code(i) {
+                continue;
+            }
+            match self.b[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => return,
+                b')' | b']' | b'}' => depth -= 1,
+                b'\n' | b';' if depth == 0 => return,
+                // `a ? b : c` and `a ?: b`
+                b'?' if depth == 0 && !matches!(self.b.get(i + 1), Some(b'.' | b':')) => asks += 1,
+                b':' if depth == 0 && self.b[i - 1] != b'?' && self.b.get(i + 1) != Some(&b':') && self.b[i - 1] != b':' => {
+                    if asks > 0 {
+                        asks -= 1;
+                    } else {
+                        edits.push((i, i + 1, ";".into()));
+                        return;
+                    }
+                }
+                b',' if depth == 0 => {
+                    edits.push((i, i + 1, ";".into()));
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Where an expression that starts at `at` ends: at a `,`, `;` or bracket that closes one opened
+    /// before it, or at the end of the line
+    fn expression_end(&self, at: usize) -> usize {
+        let mut depth = 0i32;
+        let mut i = at;
+        while i < self.b.len() {
+            if self.code(i) {
+                match self.b[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' if depth == 0 => break,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b',' | b';' | b'\n' if depth == 0 => break,
+                    _ => {}
+                }
+            } else if self.b[i] == b'\n' && depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+        self.before(i).map_or(i, |p| (p + 1).max(at))
+    }
+
+    /// `(Crate c) -> c.heavy()` and `c -> { c.lash() }` are written as closures,
+    /// `{ Crate c  -> c.heavy() }`. `arrow` is where the `->` is.
+    fn lambda(&self, arrow: usize, edits: &mut Vec<(usize, usize, String)>, late: &mut Vec<(usize, usize, String)>) {
+        let Some(last) = self.before(arrow) else { return };
+        if self.b[last] == b')' {
+            let Some(open) = self.opening(last) else { return };
+            edits.push((open, open + 1, "{ ".into()));
+            edits.push((last, last + 1, " ".into()));
+        } else if is_word(self.b[last]) {
+            let start = (0..=last).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(last);
+            // A closure names its parameters after its `{`: a lambda is given to a call or a list.
+            let mut depth = 0i32;
+            let mut inside = None;
+            for i in (0..start).rev() {
+                if !self.code(i) {
+                    continue;
+                }
+                match self.b[i] {
+                    b')' | b']' | b'}' => depth += 1,
+                    b'(' | b'[' | b'{' if depth == 0 => {
+                        inside = Some(self.b[i]);
+                        break;
+                    }
+                    b'(' | b'[' | b'{' => depth -= 1,
+                    _ => {}
+                }
+            }
+            if !matches!(inside, Some(b'(' | b'[')) || !matches!(self.before(start).map(|p| self.b[p]), Some(b'(' | b',' | b'[')) {
+                return;
+            }
+            edits.push((start, start, "{ ".into()));
+        } else {
+            return;
+        }
+        let body = self.skip(arrow + 2);
+        if self.b.get(body) == Some(&b'{') {
+            edits.push((body, body + 1, " ".into()));
+        } else {
+            // After what other edits put at the same place, as the `)` of `findAll ({ ... })`
+            let end = self.expression_end(body);
+            late.push((end, end, " }".into()));
+        }
+    }
+
+    /// `(List) crates` is written `(crates as List)`, which the grammar knows: `open` is where the
+    /// `(` is. Gives where the cast ends.
+    fn cast(&self, open: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) -> Option<usize> {
+        // `lash(Crate)` and `@DelegatesTo(Crate)` give values to a call.
+        if let Some(p) = self.before(open) {
+            if matches!(self.b[p], b')' | b']' | b'}') {
+                return None;
+            }
+            if is_word(self.b[p]) {
+                let start = (0..=p).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(p);
+                if !matches!(&self.text[start..=p], "return" | "assert" | "throw" | "else" | "in" | "case" | "yield") {
+                    return None;
+                }
+            }
+        }
+        let at = self.skip_spaces(open + 1);
+        let builtin = self.starts_word(at) && is_plain_type(&self.text[at..self.word_end(at)]);
+        let (names, end) = self.type_end(at)?;
+        let last = self.text[at..names].rsplit('.').next()?;
+        if !builtin && !last.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let close = self.skip_spaces(end);
+        if self.b.get(close) != Some(&b')') {
+            return None;
+        }
+        // What is cast: a name, a string, a number, `new`, `this` or a bracket, with what follows it
+        let from = self.skip_spaces(close + 1);
+        if from >= self.b.len() {
+            return None;
+        }
+        let starts = match self.kind[from] {
+            Byte::Text => true,
+            Byte::Comment => false,
+            Byte::Code if self.b[from] == b'(' => true,
+            Byte::Code => {
+                is_word(self.b[from]) && {
+                    let w = &self.text[from..self.word_end(from)];
+                    !KEYWORDS.contains(&w) || matches!(w, "new" | "this" | "super" | "true" | "false" | "null")
+                }
+            }
+        };
+        if !starts {
+            return None;
+        }
+        let mut to = from;
+        loop {
+            let Some(&c) = self.b.get(to) else { break };
+            match self.kind[to] {
+                Byte::Text => {
+                    to += 1;
+                    continue;
+                }
+                Byte::Comment => break,
+                Byte::Code => {}
+            }
+            if is_word(c) {
+                to = self.word_end(to);
+                // `new Crate(...)`: the type follows.
+                if &self.text[to - 3.min(to)..to] == "new" && self.skip_spaces(to) > to {
+                    to = self.skip_spaces(to);
+                }
+                continue;
+            }
+            match c {
+                b'(' | b'[' => to = self.matching(to)? + 1,
+                b'.' => to += 1,
+                b'?' | b'*' if self.b.get(to + 1) == Some(&b'.') => to += 2,
+                _ => break,
+            }
+        }
+        let mut ty = self.text[at..end].to_string();
+        if end > names {
+            // `(Map<String, ?>) x` is written `(x as Map$9)`.
+            let mut word = Vec::new();
+            self.one_word(at, names, end, &mut word, aside);
+            ty = word.pop()?.2;
+        }
+        edits.push((open, from, "(".into()));
+        edits.push((to, to, format!(" as {ty})")));
+        Some(close + 1)
+    }
+
+    /// `new File(dir, 'hold.txt').text = 'full'` is written `(new File(dir, 'hold.txt')).text = ...`:
+    /// the grammar gives no value to a field of `new` otherwise. `at` is where `new` is.
+    fn new_assigned(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let Some((_, type_end)) = self.type_end(self.skip(end)) else { return };
+        let open = self.skip_spaces(type_end);
+        if self.b.get(open) != Some(&b'(') {
+            return;
+        }
+        let Some(close) = self.matching(open) else { return };
+        let mut to = close + 1;
+        if self.b.get(to) != Some(&b'.') {
+            return;
+        }
+        loop {
+            match self.b.get(to) {
+                Some(b'.') if self.starts_word(to + 1) => to = self.word_end(to + 1),
+                Some(b'(' | b'[') => match self.matching(to) {
+                    Some(c) => to = c + 1,
+                    None => return,
+                },
+                _ => break,
+            }
+        }
+        let eq = self.skip_spaces(to);
+        if self.b.get(eq) == Some(&b'=') && self.b.get(eq + 1) != Some(&b'=') {
+            if let Some(end) = self.ends_value(at) {
+                edits.push((end, end, ";".into()));
+            }
+            edits.push((at, at, "(".into()));
+            edits.push((close + 1, close + 1, ")".into()));
+        }
+    }
+
+    /// `catch (IOException | CrateException e)`: the types are written as one word, kept aside.
+    fn multi_catch(&self, end: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) {
+        let open = self.skip_spaces(end);
+        if self.b.get(open) != Some(&b'(') {
+            return;
+        }
+        let Some(close) = self.matching(open) else { return };
+        if !self.text[open..close].contains('|') {
+            return;
+        }
+        let Some(last) = self.before(close) else { return };
+        let name = (open..=last).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(last);
+        let Some(types_end) = self.before(name).map(|p| p + 1) else { return };
+        let mut at = self.skip(open + 1);
+        if self.text[at..].starts_with("final ") {
+            at = self.skip(at + 5);
+        }
+        if types_end <= at {
+            return;
+        }
+        let first_end = self.type_end(at).map_or(types_end, |(names, _)| names);
+        self.one_word(at, first_end, types_end, edits, aside);
+    }
+
+    /// `def List<Crate> crates` is written without `def`, and `def (name, weight) = ...` without
+    /// what it declares, which the grammar does not know.
+    fn declares(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let next = self.skip_spaces(end);
+        if self.b.get(next) == Some(&b'(') && self.before(at).is_none_or(|p| !matches!(self.b[p], b'(' | b',')) {
+            let Some(close) = self.matching(next) else { return };
+            let eq = self.skip_spaces(close + 1);
+            if self.b.get(eq) == Some(&b'=') && self.b.get(eq + 1) != Some(&b'=') {
+                if let Some(end) = self.ends_value(at) {
+                    edits.push((end, end, ";".into()));
+                }
+                edits.push(self.blank(at, eq + 1));
+            }
+            return;
+        }
+        if &self.text[at..end] == "def" && self.b.get(next).is_some_and(|c| c.is_ascii_uppercase()) {
+            let Some((_, type_end)) = self.type_end(next) else { return };
+            let name = self.skip_spaces(type_end);
+            if name > type_end && self.starts_word(name) && !self.b[name].is_ascii_uppercase() {
+                edits.push(self.blank(at, end));
+            }
+        }
+    }
+
+    /// `(line = reader.readLine())`: the grammar knows no assignment inside brackets. It is written
+    /// as `(line == reader.readLine())`, which uses the same names.
+    fn assigned_in_parens(&self, open: usize, edits: &mut Vec<(usize, usize, String)>) {
+        if self.before(open).is_none_or(|p| self.b[p] != b'(') {
+            return;
+        }
+        let at = self.skip_spaces(open + 1);
+        if !self.starts_word(at) {
+            return;
+        }
+        let eq = self.skip_spaces(self.word_end(at));
+        if self.b.get(eq) == Some(&b'=') && self.b.get(eq + 1) != Some(&b'=') {
+            edits.push((eq, eq + 1, "==".into()));
+        }
+    }
+
+    /// `new String[] { 'tea', 'salt' }` is written as a list, `[ 'tea', 'salt' ]`.
+    fn new_array(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let Some((names, type_end)) = self.type_end(self.skip(end)) else { return };
+        if type_end == names || !self.text[names..type_end].chars().all(|c| c == '[' || c == ']') {
+            return;
+        }
+        let brace = self.skip_spaces(type_end);
+        if self.b.get(brace) != Some(&b'{') {
+            return;
+        }
+        let Some(close) = self.matching(brace) else { return };
+        edits.push(self.blank(at, brace));
+        edits.push((brace, brace + 1, "[".into()));
+        edits.push((close, close + 1, "]".into()));
+    }
+
+    /// Whether the `catch` at `at` follows the block of another `catch`
+    fn after_catch(&self, at: usize) -> bool {
+        let Some(brace) = self.before(at).filter(|&p| self.b[p] == b'}') else { return false };
+        let Some(open) = self.opening(brace) else { return false };
+        let Some(paren) = self.before(open).filter(|&p| self.b[p] == b')') else { return false };
+        let Some(start) = self.opening(paren) else { return false };
+        let Some(word) = self.before(start).filter(|&p| self.b[p] == b'h') else { return false };
+        word >= 4 && &self.text[word - 4..=word] == "catch"
     }
 
     /// `throws IOException, CrateException` is taken out, and the types are kept aside.
@@ -680,6 +1197,7 @@ fn rewrite(source: &str) -> (String, Aside) {
     let scan = Scan { text: source, b, kind: bytes_of(b), starts };
     let mut aside = Aside::default();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut late: Vec<(usize, usize, String)> = Vec::new();
     let mut depth = 0usize;
     // The classes being read: the name and the depth of the body
     let mut classes: Vec<(String, usize)> = Vec::new();
@@ -689,6 +1207,28 @@ fn rewrite(source: &str) -> (String, Aside) {
     let mut next;
     // How many `(` and `[` are open
     let mut nest = 0i32;
+    // A doc comment is written as a plain one, and `/**/` as `/* */`: the grammar loses the code
+    // around a doc comment that ends on its first line.
+    for i in 0..b.len() {
+        let starts = scan.kind[i] == Byte::Comment && (i == 0 || scan.kind[i - 1] != Byte::Comment || b[..i].ends_with(b"*/"));
+        if starts && b[i..].starts_with(b"/**/") {
+            edits.push((i + 2, i + 2, " ".into()));
+        } else if starts && b[i..].starts_with(b"/**") {
+            edits.push((i + 2, i + 3, " ".into()));
+        }
+    }
+    // `"\033[0m"`: the grammar knows no escape by number. The text of a string names no code.
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if scan.kind[i] == Byte::Text && b[i] == b'\\' {
+            if matches!(b[i + 1], b'0'..=b'7') && scan.kind[i + 1] == Byte::Text {
+                edits.push((i + 1, i + 2, "t".into()));
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
     let mut line_start = true;
     let mut i = 0;
     while i < b.len() {
@@ -710,7 +1250,27 @@ fn rewrite(source: &str) -> (String, Aside) {
         if first && nest == 0 && matches!(c, b'[' | b'(') && let Some(end) = scan.ends_value(i) {
             edits.push((end, end, ";".into()));
         }
+        if c == b'(' {
+            scan.assigned_in_parens(i, &mut edits);
+        }
         match c {
+            // `crates.@weight` reads the field: the grammar knows `crates.weight`.
+            b'.' if b.get(i + 1) == Some(&b'@') => {
+                edits.push((i + 1, i + 2, String::new()));
+                i += 2;
+                continue;
+            }
+            b'@' if scan.starts_word(i + 1) => scan.annotation(i, &mut edits),
+            b'-' if b.get(i + 1) == Some(&b'>') => scan.lambda(i, &mut edits, &mut late),
+            // A line that goes on after `\`
+            b'\\' if matches!(b.get(i + 1), Some(b'\n' | b'\r')) => edits.push((i, i + 1, " ".into())),
+            b'(' if let Some(_) = scan.cast(i, &mut edits, &mut aside) => nest += 1,
+            // `Collections.<String, Crate>emptyMap()`
+            b'<' if i > 0 && b[i - 1] == b'.' && let Some(close) = scan.matching(i) => {
+                edits.push(scan.blank(i, close + 1));
+                i = close + 1;
+                continue;
+            }
             b'{' => {
                 depth += 1;
                 if let Some((name, is_enum)) = header.take() {
@@ -756,7 +1316,40 @@ fn rewrite(source: &str) -> (String, Aside) {
                 }
             }
             "for" => scan.for_loop(i, end, &mut edits, &mut aside),
-            "new" => next = scan.new_types(end, &mut edits, &mut aside),
+            "new" => {
+                scan.new_array(i, end, &mut edits);
+                next = scan.new_types(end, &mut edits, &mut aside);
+                // At the start of a statement
+                if first || scan.before(i).is_none_or(|p| matches!(b[p], b'{' | b';' | b'>')) {
+                    scan.new_assigned(i, end, &mut edits);
+                }
+            }
+            "assert" => scan.assertion(end, &mut edits),
+            // The grammar reads one `catch`: each one after it is written `try {} catch (...) {`.
+            "catch" => {
+                if scan.after_catch(i) {
+                    edits.push((i, i, "try {} ".into()));
+                }
+                scan.multi_catch(end, &mut edits, &mut aside);
+            }
+            // `return` alone on its line gives nothing: the next line is no value of it.
+            "return" if {
+                let after = scan.skip_spaces(end);
+                after >= b.len() || matches!(b[after], b'\n' | b'\r') || scan.kind[after] == Byte::Comment
+            } => edits.push((end, end, ";".into())),
+            // `synchronized (hold) { ... }` runs its block.
+            "synchronized" if b.get(scan.skip_spaces(end)) == Some(&b'(') => edits.push((i, end, format!("if{}", " ".repeat(end - i - 2)))),
+            // `def f(final String name)`
+            "final" if scan.before(i).is_some_and(|p| matches!(b[p], b'(' | b',')) => edits.push(scan.blank(i, end)),
+            "def" | "final" => scan.declares(i, end, &mut edits),
+            // `x as List<Crate>` and `x as byte[]`
+            "as" => {
+                let at = scan.skip_spaces(end);
+                if let Some((names, type_end)) = scan.type_end(at).filter(|(n, e)| e > n || &source[at..*n] == "byte") {
+                    scan.one_word(at, names, type_end, &mut edits, &mut aside);
+                    next = type_end;
+                }
+            }
             "throws" => next = scan.throws(i, end, &mut edits, &mut aside),
             // `var x = 1` is `def x = 1`.
             "var" if scan.starts_word(scan.skip(end)) => {
@@ -771,12 +1364,28 @@ fn rewrite(source: &str) -> (String, Aside) {
                 aside.statics.insert(scan.line_of(scan.skip(end)));
                 edits.push(scan.blank(i, end));
             }
-            _ if !KEYWORDS.contains(&word) => scan.closure_call(i, end, &mut edits),
+            // `when:` alone on its line, a label of Spock that names no code
+            _ if first && nest == 0 && b.get(end) == Some(&b':') && b.get(end + 1) != Some(&b':') && {
+                let after = scan.skip_spaces(end + 1);
+                after >= b.len() || matches!(b[after], b'\n' | b'\r') || scan.kind[after] != Byte::Code
+            } && !KEYWORDS.contains(&word) =>
+            {
+                edits.push(scan.blank(i, end + 1));
+                next = end + 1;
+            }
+            _ if !KEYWORDS.contains(&word) || word == "byte" => {
+                if let Some(end) = scan.typed(i, &mut edits, &mut aside) {
+                    next = end;
+                } else {
+                    scan.closure_call(i, end, &mut edits);
+                }
+            }
             _ => {}
         }
         i = next;
     }
     // Each edit in the order of the source, an edit that overlaps one before it left out
+    edits.append(&mut late);
     edits.sort_by_key(|e| e.0);
     let mut out = String::with_capacity(source.len() + 64);
     let mut at = 0;
@@ -1778,6 +2387,7 @@ impl<'s> Reader<'s> {
         use ExprKind::*;
         let line = self.line(node);
         let kind = match node.kind() {
+            "identifier" if let Some(written) = self.aside.types.get(&(line, self.text(node))) => return self.type_text(written, line),
             "identifier" if self.generics.borrow().contains(&self.text(node)) => Plain,
             "identifier" => Name(self.text(node)),
             "dotted_identifier" => {
@@ -1808,6 +2418,11 @@ impl<'s> Reader<'s> {
     fn type_text(&self, text: &str, line: Line) -> Expr {
         use ExprKind::*;
         let text = text.trim();
+        // The types of `catch (IOException | CrateException e)`
+        let types = split_top(text, '|');
+        if types.len() > 1 {
+            return Expr { line, kind: Other(types.into_iter().map(|t| self.type_text(t, line)).collect()) };
+        }
         let text = text.strip_prefix("? extends ").or_else(|| text.strip_prefix("? super ")).unwrap_or(text).trim();
         if let Some(inner) = text.strip_suffix("[]") {
             return Expr { line, kind: Index(Box::new(name_expr("Array", line)), vec![self.type_text(inner, line)]) };
@@ -1952,13 +2567,71 @@ mod tests {
         assert!(plain.contains(".findAll ({ it.heavy() })") && plain.contains(".each ({ c -> c.lash() })"), "{plain}");
         assert!(plain.contains("CrateException {") || plain.contains("               {"), "{plain}");
         assert!(plain.contains("for (") && plain.contains(" e  in  byName)") && !plain.contains("Map.Entry"), "{plain}");
-        assert!(plain.contains("new ArrayList       ()") && plain.contains("'class X implements Y {'"), "{plain}");
+        assert!(plain.contains("new ArrayList()") && plain.contains("'class X implements Y {'"), "{plain}");
         let parents: Vec<&str> = aside.parents[&1].iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(parents, ["Store<T>", "Weighed", "Comparable<Hold>"]);
         assert!(aside.parents[&1][0].1 && !aside.parents[&1][1].1);
         assert_eq!(aside.throws, [(3, "IOException".to_string()), (3, "CrateException".to_string())]);
         assert_eq!(aside.loops[&8], "Map.Entry<String, Crate>");
         assert_eq!(aside.news, [(9, "ArrayList".to_string(), "Crate".to_string())]);
+    }
+
+    #[test]
+    fn a_doc_comment_on_one_line_keeps_its_class() {
+        let m = read("class Hold {\n    /** The crates, or {@code null} */\n    List<Crate> crates\n    /**/\n    int room() { 1 }\n}\n").unwrap();
+        assert!(!m.has_errors);
+        function(&class(&m.body, "Hold").body, "room");
+    }
+
+    #[test]
+    fn reads_the_shapes_the_grammar_lacks() {
+        let shapes = [
+            "@ToString(includeNames = true, excludes = 'crates')\nclass Hold { }\n",
+            "class Hold {\n    private full = false\n    protected owner\n}\n",
+            "def f(final String name) { 1 }\n",
+            "def f() {\n    assert crates, 'no crates'\n    assert full: \"full $name\"\n}\n",
+            "def f(Hold copy) { copy.@crates = [] }\n",
+            "def f(List<Crate> crates) {\n    crates.removeIf((Crate c) -> c.heavy())\n    crates.forEach(c -> c.lash())\n    crates.each((c) -> {\n        c.lash()\n    })\n}\n",
+            "def f(File dir) { new File(dir, 'hold.txt').text = 'full' }\n",
+            "def f() {\n    return \\\n        1\n}\n",
+            "def f(Object x) { g((List) x) }\n",
+            "def f(Object x) {\n    def n = (Crate)x.first()\n    def m = (Map<String, ?>) x\n    def all = x as List<Crate>\n    def raw = x as byte[]\n}\n",
+            "def f() {\n    try { load() }\n    catch (CrateException e) { 1 }\n    catch (Exception e) { 2 }\n    finally { 3 }\n}\n",
+            "def 'loads a crate'() {\n    setup:\n\n    when:\n    def x = 1\n    then:\n    x == 1\n}\n",
+            "def f() { println \"\\033[0;31mred\" }\n",
+            "class Hold {\n    @harbor.kit.Lashed\n    byte[] bytes(Class<?> type, List<? extends Crate> crates) { null }\n    private weigh(Crate c) { 1 }\n    static count() { 0 }\n}\n",
+            "def f() { Collections.<String, Crate>emptyMap() }\n",
+            "def f(File dir) {\n    def x = dir\n    new File(dir, 'hold.txt').text = 'full'\n}\n",
+            "def f(Hold hold) { hold.load(new Loader<Crate>   () { void run() { 1 } }) }\n",
+            "def f(Hold hold) {\n    if (!hold)\n        return\n    hold.lash()\n}\n",
+            "def f(Hold hold) {\n    hold.run(() ->\n        hold.crates.findAll { it.heavy() }\n    )\n}\n",
+            "Crate lash(String name, @DelegatesTo(Crate) Closure closure) { null }\n",
+            "def f(Hold hold) {\n    synchronized (hold) {\n        hold.lash()\n    }\n}\n",
+            "def f(Crate.Kind first, Crate.Kind... more) { 1 }\n",
+            "def f() {\n    def List<Crate> crates = []\n    def (name, weight) = ['tea', 4]\n}\n",
+            "def f(Reader r) {\n    String line\n    while ((line = r.readLine()) != null) { println line }\n}\n",
+            "def f() { new String[] { 'tea', 'salt' } }\n",
+            "def f() {\n    try { load() }\n    catch (IOException | CrateException e) { e.printStackTrace() }\n}\n",
+        ];
+        for code in shapes {
+            let m = read(code).unwrap();
+            assert!(!m.has_errors, "{code}{}", rewrite(code).0);
+        }
+    }
+
+    #[test]
+    fn types_the_grammar_lacks_keep_their_names() {
+        let code = "class Hold {\n    Map.Entry<String, Crate> first(URL url, harbor.kit.Rope rope) { null }\n    List<Map.Entry<String, Crate>> all() { [] }\n}\n";
+        let m = read(code).unwrap();
+        assert!(!m.has_errors, "{}", rewrite(code).0);
+        let hold = class(&m.body, "Hold");
+        let first = function(&hold.body, "first");
+        let text = format!("{:?} {:?}", first.returns, first.params);
+        assert!(text.contains("Attr(Expr { line: 2, kind: Name(\"Map\") }, \"Entry\")"), "{text}");
+        assert!(text.contains("Name(\"URL\")") && !text.contains('$'), "{text}");
+        assert!(text.contains("Attr(Expr { line: 2, kind: Attr(Expr { line: 2, kind: Name(\"harbor\") }, \"kit\") }, \"Rope\")"), "{text}");
+        let all = format!("{:?}", function(&hold.body, "all").returns);
+        assert!(all.contains("\"Entry\"") && !all.contains('$'), "{all}");
     }
 
     #[test]
@@ -2071,6 +2744,49 @@ mod tests {
     fn print_rewrite() {
         let source = std::fs::read_to_string(std::env::var("GROOVY_FILE").unwrap()).unwrap();
         println!("{}", rewrite(&source).0);
+    }
+
+    /// `GROOVY_DIR=folder cargo test print_errors -- --ignored --nocapture` shows, for each Groovy file
+    /// of the folder that the grammar does not read whole, the first line it cannot read.
+    #[test]
+    #[ignore]
+    fn print_errors() {
+        let mut todo = vec![std::path::PathBuf::from(std::env::var("GROOVY_DIR").unwrap())];
+        let (mut files, mut bad) = (0, 0);
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter::Language::new(GROOVY)).unwrap();
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    todo.push(path);
+                    continue;
+                }
+                let Some(source) = path.extension().filter(|x| *x == "groovy").and_then(|_| std::fs::read_to_string(&path).ok()) else { continue };
+                files += 1;
+                let (plain, _) = rewrite(&source);
+                let tree = parser.parse(&plain, None).unwrap();
+                if !tree.root_node().has_error() {
+                    continue;
+                }
+                bad += 1;
+                // The first error that holds no other
+                let mut node = tree.root_node();
+                'down: loop {
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        if child.has_error() || child.is_missing() {
+                            node = child;
+                            continue 'down;
+                        }
+                    }
+                    break;
+                }
+                let row = node.start_position().row;
+                println!("{}:{}: {}", path.display(), row + 1, plain.lines().nth(row).unwrap_or("").trim());
+            }
+        }
+        println!("{bad} of {files} files have errors");
     }
 
     /// `GROOVY_FILE=x.groovy cargo test print_facts -- --ignored --nocapture` shows the facts.
