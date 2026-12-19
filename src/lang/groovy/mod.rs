@@ -971,6 +971,16 @@ impl<'s> Scan<'s> {
         let mut depth = 0i32;
         let mut i = at;
         while i < self.b.len() {
+            // `new LinkedHashMap<String, Crate>()`: the `,` of the type is no end.
+            if self.code(i) && self.b[i] == b'<' && i > at && is_word(self.b[i - 1]) && {
+                let start = (at..i).rev().take_while(|&j| is_word(self.b[j])).last().unwrap_or(i);
+                self.b[start].is_ascii_uppercase()
+            } && let Some(close) = self.matching(i)
+                && self.text[i..=close].bytes().all(|c| is_word(c) || matches!(c, b'<' | b'>' | b',' | b'.' | b'?' | b' ' | b'[' | b']'))
+            {
+                i = close + 1;
+                continue;
+            }
             if self.code(i) {
                 match self.b[i] {
                     b'(' | b'[' | b'{' => depth += 1,
@@ -1624,6 +1634,33 @@ fn rewrite(source: &str) -> (String, Aside) {
                 if b[j] == b'{' && before.is_some_and(|c| is_word(c) && c != b'$') && let Some(c) = close(j) {
                     edits.push((j, j + 1, "({".into()));
                     edits.push((c + 1, c + 1, ")".into()));
+                }
+                // `${crates.collect(c -> c.name)}` is written `${crates.collect({ c -> c.name })}`.
+                if b[j] == b'(' {
+                    let name = j + 1 + b[j + 1..end].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    let name_end = name + b[name..end].iter().take_while(|c| is_word(**c)).count();
+                    let arrow = name_end + b[name_end..end].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    if name_end > name && b[name..end].first().is_some_and(|c| !c.is_ascii_digit()) && b[arrow..end].starts_with(b"->") {
+                        let mut depth = 0usize;
+                        let mut quote = None;
+                        for k in j..end {
+                            match (quote, b[k]) {
+                                (Some(q), c) if c == q => quote = None,
+                                (Some(_), _) => {}
+                                (None, b'\'' | b'"') => quote = Some(b[k]),
+                                (None, b'(') => depth += 1,
+                                (None, b')') => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        edits.push((j + 1, j + 1, "{ ".into()));
+                                        edits.push((k, k, " }".into()));
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
             }
             i = end + 1;
@@ -3089,6 +3126,8 @@ mod tests {
             "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
             "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
             "def f(List<Crate> crates) {\n    assert crates.any { it.heavy() },\n        'no heavy crate'\n}\n",
+            "def f(Map<String, Map<String, Crate>> all, Hold h) {\n    all.computeIfAbsent(h.name, k -> new LinkedHashMap<String,Crate>()).put(h.name, null)\n}\n",
+            "def f(List<Crate> crates) { println \"names: ${crates.collect(c -> c.name).join(', ')} and ${crates.findAll( c -> c.heavy() ).size()}\" }\n",
             "def f(Hold hold) {\n    hold.crate?.name = 'tea'\n    hold?.crate.name = 'salt'\n    def n = hold?.crate?.name\n}\n",
             "def f(Object x) {\n    if (x instanceof Crate c)\n        c.lash()\n    if (x instanceof List<Crate> all && all) { 1 }\n}\n",
             "def f(Object x) {\n    switch (x) {\n        case Crate.Kind -> load(x)\n        case 'a', 'b' -> { lash(x) }\n        default -> null\n    }\n}\n",
