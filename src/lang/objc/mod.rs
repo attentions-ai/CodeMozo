@@ -793,14 +793,18 @@ impl<'s> Reader<'s> {
     fn fields_of(&self, nodes: &[Node], fields: &mut Vec<Stmt>, inner: &mut Vec<Stmt>) {
         for &f in nodes {
             match f.kind() {
-                "field_declaration" | "struct_declaration" => {
+                // An instance variable inside `#if` is a declaration to tree-sitter.
+                "field_declaration" | "struct_declaration" | "declaration" => {
                     let parts = children(f);
                     let Some(ty) = f.child_by_field_name("type").or_else(|| parts.iter().copied().find(|c| !c.kind().ends_with("declarator") && !matches!(c.kind(), "type_qualifier" | "storage_class_specifier" | "attribute_specifier")))
                     else {
                         continue;
                     };
                     let hint = self.type_of(ty, inner);
-                    let declarators: Vec<Node> = parts.iter().copied().filter(|c| c.kind().ends_with("declarator") && c.id() != ty.id()).collect();
+                    let declarators: Vec<Node> = match f.kind() {
+                        "declaration" => f.children_by_field_name("declarator", &mut f.walk()).collect(),
+                        _ => parts.iter().copied().filter(|c| c.kind().ends_with("declarator") && c.id() != ty.id()).collect(),
+                    };
                     if declarators.is_empty() {
                         // An anonymous struct or union inside: its fields are this one's.
                         if let Some(Stmt::Class(c)) = inner.last().cloned()
