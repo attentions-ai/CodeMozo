@@ -115,7 +115,8 @@ A few rules:
   `lower:` and `[Davit davitWithBoat:b]` a method of the class itself; `[Davit alloc]` and `[Davit new]`
   call the class, and `[super lower:feet]` the method of the parent. `davit.boat` reads the property
   `boat`, also when the code writes its getter, as `- (NSInteger)feet`. A name alone, as `lifeboat`, or
-  `self->lifeboat`, is an instance variable, and never the method of that name. `typedef NS_ENUM(NSInteger, DVTState)` is an enum whose constants are names of the file.
+  `self->lifeboat`, is an instance variable, and never the method of that name. `Boat<Lowering> *` is a
+  boat with the methods of `Lowering` too. `typedef NS_ENUM(NSInteger, DVTState)` is an enum whose constants are names of the file.
 - In Dart, `import 'package:ferry_kit/ferry_kit.dart'` is the file `lib/ferry_kit.dart` of the package
   that a `pubspec.yaml` names `ferry_kit`, in the same repository or in another one. An import is
   linked as the whole file, and `show Ferry` as the name, at its definition: `export` and `part` pass

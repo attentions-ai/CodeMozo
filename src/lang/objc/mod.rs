@@ -15,7 +15,7 @@
 //! - `[ship dock:1 at:pier]` calls `dock:at:` on `ship`. `[Ship alloc]` and `[Ship new]` make a
 //!   ship, and `instancetype` is the class of the method. `ship.name` reads the property `name`. A
 //!   name alone, as `name`, or `self->name`, is an instance variable, and never a method of that
-//!   name. A block is a function.
+//!   name. `Ship<Docking> *` is a ship with the methods of `Docking` too. A block is a function.
 //! - The words of Apple's headers that tree-sitter cannot read, as `NS_ASSUME_NONNULL_BEGIN` and
 //!   `API_AVAILABLE(ios(13))`, are read as spaces, and `typedef NS_ENUM(NSInteger, Speed)` as
 //!   `enum Speed`, on the same lines.
@@ -721,10 +721,13 @@ impl<'s> Reader<'s> {
                 if MAPS.contains(&base_name.as_str()) {
                     return Expr { line, kind: ExprKind::Index(Box::new(name_expr("Dict", line)), args) };
                 }
-                // `Ship<Docking> *` is a ship, and `id<Docking>` a `Docking`.
+                // `Ship<Docking> *` is a ship that has the methods of `Docking` too, and `id<Docking>` a
+                // `Docking`. In `Box<Ship *> *` the ship is what the box holds: a protocol has no `*`.
+                let protocols = parts[1..].iter().zip(args).filter(|(a, _)| !children(**a).iter().any(|c| c.kind().contains("pointer"))).map(|(_, t)| t);
+                let mut protocols = protocols.filter(|t| t.kind != ExprKind::Plain);
                 match self.type_of(*base, out) {
-                    Expr { kind: ExprKind::Plain, .. } => args.into_iter().next().unwrap_or_else(|| plain(line)),
-                    ty => ty,
+                    Expr { kind: ExprKind::Plain, .. } => protocols.next().unwrap_or_else(|| plain(line)),
+                    ty => protocols.fold(ty, |both, p| Expr { line, kind: ExprKind::Binary("|".into(), Box::new(both), Box::new(p)) }),
                 }
             }
             "type_name" | "type_descriptor" | "method_type" => {
