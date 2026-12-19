@@ -52,7 +52,7 @@ static NSInteger clamp(NSInteger feet) {
 }
 #else
 - (void)stowOnDeck:(Boat *)boat {  // => ref DavitKit/Boat.h::Boat
-    [boat rig];  // => call DavitKit/Boat+Rigging.m::Boat.rig
+    [boat isFull];  // => call DavitKit/Boat.m::Boat.isFull
 }
 #endif
 
