@@ -1233,6 +1233,23 @@ impl<'a> Linker<'a> {
                             let last = name.rsplit('.').next().unwrap_or("");
                             outside |= !PLAIN_PARENTS.contains(&last);
                         }
+                        // A name that stands for a class, as `typedef Drum Spool`: the parent is that class.
+                        Target::Symbol(_) => {
+                            let named: Vec<SymId> = self
+                                .quiet(parent, Role::Base, &mut env)
+                                .into_iter()
+                                .filter_map(|alt| match alt.ty {
+                                    Ty::Class(c) => Some(c),
+                                    _ => None,
+                                })
+                                .collect();
+                            outside |= named.is_empty();
+                            for s in named {
+                                if s != class && !parts.contains(&s) && !parents.contains(&s) {
+                                    parents.push(s);
+                                }
+                            }
+                        }
                         _ => outside = true,
                     }
                 }
