@@ -39,6 +39,50 @@ impl Client {
     }
 }
 
+/// The name of an operation as orval writes it, in lower case and without anything but letters and
+/// digits: its `operationId`, else its method and the parts of its path, as `getshipsshipid` for
+/// `GET /ships/{shipId}`.
+pub fn orval_operation(id: Option<&str>, method: &str, path: &str) -> String {
+    match id {
+        Some(id) => plain(id),
+        None => plain(&format!("{method}{path}")),
+    }
+}
+
+/// What a function that orval writes does with an operation, by the operation's name as
+/// [`orval_operation`] gives it: `Some(true)` when it sends the call, as `readShip`, `useReadShip` and
+/// `getReadShipQueryOptions` do, `Some(false)` when it only names the call, as `getReadShipQueryKey`
+/// does, and `None` when it is about another operation.
+pub fn orval_fits(name: &str, operation: &str) -> Option<bool> {
+    const HOOKS: &[&str] = &["", "suspense", "infinite", "suspenseinfinite"];
+    const SENDS: &[(&str, &[&str])] = &[
+        ("", &["", "mutationoptions"]),
+        ("use", HOOKS),
+        ("create", HOOKS),
+        ("inject", HOOKS),
+        ("prefetch", &["", "query", "infinitequery"]),
+        ("get", &["queryoptions", "infinitequeryoptions", "suspensequeryoptions", "suspenseinfinitequeryoptions", "mutationoptions"]),
+    ];
+    const NAMES: &[(&str, &[&str])] = &[("get", &["key", "querykey", "infinitequerykey", "mutationkey"])];
+    let name = plain(name);
+    let fits = |list: &[(&str, &[&str])]| {
+        list.iter().any(|(start, ends)| {
+            name.strip_prefix(start).and_then(|rest| rest.strip_prefix(operation)).is_some_and(|end| ends.contains(&end))
+        })
+    };
+    if fits(SENDS) {
+        Some(true)
+    } else if fits(NAMES) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn plain(name: &str) -> String {
+    name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
 /// orval's settings, in JavaScript or TypeScript
 pub fn is_orval(name: &str) -> bool {
     name.strip_prefix("orval.config.").is_some_and(|ending| matches!(ending, "ts" | "js" | "mjs" | "cjs" | "mts" | "cts"))
@@ -132,6 +176,20 @@ mod tests {
         let source = "module.exports = {\n  ships: {\n    input: './ships.yaml',\n    output: {\n      target: './src/ships.ts',\n      \
             override: { operationName: (op) => op.summary },\n    },\n  },\n  checks: { input: './ships.yaml', output: { target: './src/zod.ts', client: 'zod' } },\n};\n";
         assert_eq!(read_orval(source), []);
+    }
+
+    #[test]
+    fn orval_names_its_functions_after_the_operation() {
+        let ship = orval_operation(Some("read_ship"), "GET", "/ships/{shipId}");
+        for name in ["readShip", "useReadShip", "useReadShipSuspenseInfinite", "getReadShipQueryOptions", "prefetchReadShipQuery"] {
+            assert_eq!(orval_fits(name, &ship), Some(true), "{name}");
+        }
+        assert_eq!(orval_fits("getReadShipQueryKey", &ship), Some(false));
+        for name in ["useReadShips", "readShipLog", "getReadShip"] {
+            assert_eq!(orval_fits(name, &ship), None, "{name}");
+        }
+        // Without a name, orval names an operation after its method and its path.
+        assert_eq!(orval_fits("useGetShipsShipId", &orval_operation(None, "GET", "/ships/{shipId}")), Some(true));
     }
 
     #[test]

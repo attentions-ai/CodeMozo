@@ -76,6 +76,20 @@ pub struct Traffic {
     pub routers: HashMap<Site, (bool, Vec<Text>)>,
     /// In the order of the code, because the first route that fits gets the call
     pub entries: Vec<(Site, Entry)>,
+    /// Calls of clients that a tool writes from a contract
+    pub made: Vec<MadeCall>,
+}
+
+/// A call of a function of a client that a tool writes from a contract, as `useReadShip(1)`
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeCall {
+    pub from: SymId,
+    pub file: FileId,
+    pub line: Line,
+    /// The repository and the client in its list
+    pub client: (RepoId, usize),
+    /// The name that the code calls, as `useReadShip`
+    pub name: String,
 }
 
 impl Send {
@@ -335,6 +349,63 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
 
 // ---------- contracts ----------
 
+/// Links each call of a client that a tool writes from a contract to the operation that it calls, by the
+/// name that the tool gives the function: to the route that serves the operation, or else to the
+/// operation itself.
+fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: &[Link], out: &mut Followed) {
+    for call in &traffic.made {
+        let (repo, at) = call.client;
+        let Some(client) = n.world.repos.get(repo).and_then(|r| r.clients.get(at)) else { continue };
+        let not = |why: &str| Unresolved { from: call.from, line: call.line, name: call.name.clone(), why: format!("web call: {why}"), maybe: Vec::new() };
+        let contract = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path));
+        let Some(contract) = contract else {
+            out.unresolved.push(not("the contract of the client is not in the code that was read"));
+            continue;
+        };
+        let mut sends = Vec::new();
+        let mut names = false;
+        // The files of the settings come after those of the code.
+        for at in operations.iter().filter(|o| o.file == n.world.files.len() + contract) {
+            let op = &at.operation;
+            match crate::clients::orval_fits(&call.name, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) {
+                Some(true) => sends.push(at),
+                Some(false) => names = true,
+                None => {}
+            }
+        }
+        let at = match &sends[..] {
+            [at] => *at,
+            [] if names => continue,
+            [] => {
+                out.unresolved.push(not("the contract has no operation that the client names so"));
+                continue;
+            }
+            _ => {
+                out.unresolved.push(not("several operations of the contract fit the name"));
+                continue;
+            }
+        };
+        let settings = n.world.files.iter().position(|f| f.repo == repo && f.path == client.file);
+        let mut proof = vec![Step { file: call.file, line: call.line, what: "used here" }];
+        let what = match client.tool {
+            crate::clients::ORVAL => "orval writes the client from the contract",
+            _ => "a tool writes the client from the contract",
+        };
+        proof.extend(settings.map(|file| Step { file, line: client.line, what }));
+        let describes = Step { file: at.file, line: at.operation.line, what: "the contract describes it here" };
+        proof.push(describes.clone());
+        let to = match served.iter().find(|l| l.to == at.symbol) {
+            // The operation is served by a route of the code.
+            Some(route) => {
+                proof.extend(route.proof.iter().filter(|s| **s != describes).cloned());
+                route.from
+            }
+            None => at.symbol,
+        };
+        out.links.push(Link { from: call.from, to, kind: LinkKind::Web, line: call.line, likely: false, proof });
+    }
+}
+
 /// Links each route to the operation of a contract that it serves: one of the same repository, with
 /// the same method and the same path. Each contract whose operations no route serves becomes an app
 /// of its own, whose routes are those operations.
@@ -498,6 +569,7 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
     for ask in traffic.asks.iter().chain(alone) {
         matcher.follow(ask, answers, &mut out, &mut questions);
     }
+    made_calls(n, traffic, operations, &served, &mut out);
     let mut seen = HashSet::new();
     out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
     // One address of several can be unclear while another one is found.

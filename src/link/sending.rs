@@ -664,6 +664,19 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// A function of a client that a tool writes from a contract, as `2:0.useReadShip`: the repository,
+    /// the client and the name. `web.rs` finds the operation it calls.
+    fn made_call(&mut self, made: &str, line: Line, env: &Env<'a>) {
+        let Some((client, path)) = made.split_once('.') else { return };
+        let Some((repo, at)) = client.split_once(':') else { return };
+        let (Ok(repo), Ok(at)) = (repo.parse(), at.parse()) else { return };
+        let name = path.rsplit('.').next().unwrap_or(path).to_string();
+        let call = crate::web::MadeCall { from: env.from, file: env.file, line, client: (repo, at), name };
+        if env.emit && !self.traffic.made.contains(&call) {
+            self.traffic.made.push(call);
+        }
+    }
+
     /// `client.get(url)`, `httpx.post(url)` and the like
     pub(super) fn web_call(
         &mut self,
@@ -905,6 +918,10 @@ impl<'a> Linker<'a> {
         given: &[Val],
         env: &mut Env<'a>,
     ) -> Option<Val> {
+        if let Some(made) = name.strip_prefix(crate::clients::MADE) {
+            self.made_call(made, line, env);
+            return None;
+        }
         if self.n.world.files[env.file].lang == Lang::TypeScript
             && let Some(val) = self.script_call(name, line, args, given, env)
         {

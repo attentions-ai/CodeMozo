@@ -1,0 +1,9 @@
+{
+  "name": "chart-ui",
+  "dependencies": {
+    "@tanstack/react-query": "5.0.0"
+  },
+  "devDependencies": {
+    "orval": "7.0.0"
+  }
+}
