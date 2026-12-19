@@ -1032,6 +1032,19 @@ fn value(body: &mut Vec<Stmt>) -> BTreeSet<String> {
         return exports;
     }
     let Some(Stmt::Return(Some(value), line)) = body.pop() else { return exports };
+    // `return setmetatable(M, mt)` returns `M` itself, with a metatable, which is still read.
+    let value = match value.kind {
+        ExprKind::Cast(inner, _) if matches!(inner.kind, ExprKind::Name(_)) => *inner,
+        ExprKind::Call(f, mut args)
+            if matches!(&f.kind, ExprKind::Name(n) if n == "setmetatable")
+                && args.len() == 2
+                && matches!(args[0].value.kind, ExprKind::Name(_)) =>
+        {
+            body.push(Stmt::Expr(args.pop().expect("two arguments").value));
+            args.pop().expect("two arguments").value
+        }
+        kind => Expr { line: value.line, kind },
+    };
     match value.kind {
         ExprKind::Name(name) => {
             exports.insert(DEFAULT.to_string());
@@ -1171,6 +1184,13 @@ mod tests {
         let module = read("local assert = require(\"check\")\nlocal a = assert(boat, \"no\")\n").unwrap();
         let Stmt::Assign { value: Some(a), .. } = &module.body[1] else { panic!() };
         assert!(matches!(&a.kind, ExprKind::Call(f, _) if f.kind == ExprKind::Name("assert".into())));
+    }
+
+    #[test]
+    fn a_file_that_returns_its_table_with_a_metatable_returns_the_table() {
+        let module = read("local M = {}\nfunction M.open() end\nreturn setmetatable(M, { __call = function() return M.open() end })\n").unwrap();
+        assert!(matches!(module.body.last(), Some(Stmt::From { names, .. }) if names[0].name == "M" && names[0].known_as == DEFAULT));
+        assert!(matches!(&module.body[module.body.len() - 2], Stmt::Expr(Expr { kind: ExprKind::Dict(_), .. })));
     }
 
     #[test]
