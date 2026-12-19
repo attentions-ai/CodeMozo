@@ -15,6 +15,8 @@
     [spare swing:^(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
         [self.boats addObject:b];  // => field App/Deck.h::Deck.boats
     }];
+    // An init that gives back id gives back an object of its class.
+    [[[Boat alloc] initWithOldName:@"skiff"] isFull];  // => call davit-kit:DavitKit/Boat.h::Boat; call davit-kit:DavitKit/Boat.m::Boat.initWithOldName:; call davit-kit:DavitKit/Boat.m::Boat.isFull
     __weak typeof(Davit) *weakDavit = davit;  // => ref davit-kit:DavitKit/Davit.h::Davit
     [spare swing:^(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
         [weakDavit lower:3];  // => call davit-kit:DavitKit/Davit.m::Davit.lower:
