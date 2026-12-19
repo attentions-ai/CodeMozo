@@ -46,4 +46,14 @@ static NSInteger clamp(NSInteger feet) {
     }
 }
 
+#ifdef DVT_STOWING
+- (void)stow {
+    [self lower:0];  // => call ::Davit.lower:
+}
+#else
+- (void)stowOnDeck:(Boat *)boat {  // => ref DavitKit/Boat.h::Boat
+    [boat rig];  // => call DavitKit/Boat+Rigging.m::Boat.rig
+}
+#endif
+
 @end
