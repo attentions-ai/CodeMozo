@@ -721,22 +721,26 @@ impl<'s> Reader<'s> {
     }
 
     /// The code of a `do` block, whose last value it gives back. Its `else`, `rescue` and other
-    /// blocks are functions written in place.
+    /// blocks are functions written in place, put first: the code after the value given back is
+    /// not reached.
     fn block(&self, block: Node, code: &mut Vec<Stmt>) {
         let (others, items): (Vec<Node>, Vec<Node>) = children(block).into_iter().partition(|c| c.kind().ends_with("_block"));
-        self.sequence(&items, None, code);
         for other in others {
             let f = self.clauses(other, None);
             code.push(Stmt::Expr(Expr { line: self.line(other), kind: ExprKind::Func(Box::new(f)) }));
         }
+        self.sequence(&items, None, code);
     }
 
     /// Statements one after the other, or the clauses `pattern -> code` of a `case`, which each
-    /// take `subject` apart
+    /// take `subject` apart. Each clause is one branch, so that each one gives back its own value.
     fn sequence(&self, items: &[Node], subject: Option<&Expr>, code: &mut Vec<Stmt>) {
+        let mut cases = Vec::new();
         for (i, item) in items.iter().enumerate() {
             if item.kind() == "stab_clause" {
-                self.clause(*item, subject, code);
+                let mut body = Vec::new();
+                self.clause(*item, subject, &mut body);
+                cases.push((Vec::new(), body));
             } else if i + 1 == items.len() && !matches!(item.kind(), "binary_operator" if self.operator(*item) == "=") {
                 let is_import = item.kind() == "call"
                     && item.child_by_field_name("target").is_some_and(|t| IMPORTS.contains(&self.text(t).as_str()) || matches!(self.text(t).as_str(), "defmodule" | "defimpl" | "defprotocol"));
@@ -747,6 +751,10 @@ impl<'s> Reader<'s> {
             } else {
                 self.statement(*item, code);
             }
+        }
+        if let Some(first) = items.first().filter(|_| !cases.is_empty()) {
+            let line = self.line(*first);
+            code.push(Stmt::Match { subject: Expr { line, kind: ExprKind::Nothing }, cases });
         }
     }
 
@@ -769,11 +777,11 @@ impl<'s> Reader<'s> {
         let mut body = Vec::new();
         self.aliases.borrow_mut().push(HashMap::new());
         let (others, items): (Vec<Node>, Vec<Node>) = children(block).into_iter().partition(|c| c.kind().ends_with("_block"));
-        self.sequence(&items, subject, &mut body);
         for other in others {
             let f = self.clauses(other, None);
             body.push(Stmt::Expr(Expr { line: self.line(other), kind: ExprKind::Func(Box::new(f)) }));
         }
+        self.sequence(&items, subject, &mut body);
         self.aliases.borrow_mut().pop();
         Function { name: "do".into(), line, end: self.end(block), params: Vec::new(), returns: None, decorators: Vec::new(), body, doc: None }
     }
@@ -1001,12 +1009,14 @@ impl<'s> Reader<'s> {
     }
 
     /// `fn x -> ... end`. Each clause after the first takes apart what the first one is given.
+    /// Each clause is one branch, so that each one gives back its own value.
     fn anonymous(&self, node: Node) -> Function {
         let line = self.line(node);
         let mut params = Vec::new();
-        let mut body = Vec::new();
+        let mut cases = Vec::new();
         self.aliases.borrow_mut().push(HashMap::new());
         for (n, clause) in children(node).into_iter().filter(|c| c.kind() == "stab_clause").enumerate() {
+            let mut body = Vec::new();
             let patterns = clause.child_by_field_name("left").map(children).unwrap_or_default();
             for (i, p) in patterns.into_iter().enumerate() {
                 let p = match p.kind() {
@@ -1030,8 +1040,14 @@ impl<'s> Reader<'s> {
             if let Some(right) = clause.child_by_field_name("right") {
                 self.sequence(&children(right), None, &mut body);
             }
+            cases.push((Vec::new(), body));
         }
         self.aliases.borrow_mut().pop();
+        let body = match cases.len() {
+            0 => Vec::new(),
+            1 => cases.pop().map(|(_, body)| body).unwrap_or_default(),
+            _ => vec![Stmt::Match { subject: Expr { line, kind: ExprKind::Nothing }, cases }],
+        };
         Function { name: "fn".into(), line, end: self.end(node), params, returns: None, decorators: Vec::new(), body, doc: None }
     }
 }

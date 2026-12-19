@@ -6,4 +6,36 @@ defmodule Wharf.Rope do
   # Two clauses of one function: `tie/2` is where the first one is.
   defp tie(name, :loose), do: {name, :loose}
   defp tie(name, knot) when is_atom(knot), do: {name, knot}
+
+  # Each branch is read, not only the first one.
+  def splice(knot) do
+    case knot do
+      :loose -> coil(1)  # => call ::Wharf.Rope.coil/1
+      _ -> tie(knot, :tight)  # => call ::Wharf.Rope.tie/2
+    end
+  end
+
+  def mend(name) do
+    with {:ok, knot} <- check(name) do  # => call ::Wharf.Rope.check/1
+      tie(name, knot)  # => call ::Wharf.Rope.tie/2
+    else
+      :frayed -> coil(2)  # => call ::Wharf.Rope.coil/1
+      _ -> cast_off(name)  # => call ::Wharf.Rope.cast_off/1
+    end
+  end
+
+  def haul(name) do
+    check(name)  # => call ::Wharf.Rope.check/1
+  rescue
+    _ -> coil(3)  # => call ::Wharf.Rope.coil/1
+  end
+
+  def sort(knots) do
+    Enum.map(knots, fn
+      :loose -> coil(4)  # => call ::Wharf.Rope.coil/1
+      knot -> tie(knot, :tight)  # => call ::Wharf.Rope.tie/2
+    end)
+  end
+
+  defp check(name), do: {:ok, name}
 end
