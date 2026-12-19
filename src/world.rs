@@ -849,16 +849,16 @@ fn clients(root: &Path, paths: &[PathBuf], homes: &[PathBuf]) -> Vec<crate::clie
         }
         let Ok(source) = std::fs::read_to_string(path) else { continue };
         let folder = path.parent().unwrap_or(root);
-        for (contract, output, line) in crate::clients::read_orval(&source) {
-            let output = clean(&join(dir, &output));
+        for mut client in crate::clients::read_orval(&source) {
+            let output = clean(&join(dir, &client.output));
             // `src/api/ships.ts` is `src/api/ships`, as an import names it.
-            let output = match output.rsplit_once('.') {
+            client.output = match output.rsplit_once('.') {
                 Some((base, ending)) if !ending.contains('/') && Lang::of(&output).is_some() => base.to_string(),
                 _ => output,
             };
-            let found = if contract.contains("://") { None } else { found(homes, folder, &contract) };
-            let tool = crate::clients::ORVAL;
-            out.push(crate::clients::Client { tool, file: inside.clone(), line, output, contract, found });
+            client.found = if client.contract.contains("://") { None } else { found(homes, folder, &client.contract) };
+            client.file = inside.clone();
+            out.push(client);
         }
     }
     out

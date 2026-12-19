@@ -27,15 +27,36 @@ pub struct Client {
     pub contract: String,
     /// The contract's file, when it is in the code that was read: its repository and its path there
     pub found: Option<(RepoId, String)>,
+    /// Whether it writes a file or a folder for each tag of the contract, in the folder of `output`
+    pub by_tags: bool,
+    pub writes: Writes,
+}
+
+/// What the functions of a client are
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Writes {
+    /// Functions that send the calls, named after the operations
+    Calls,
+    /// Functions that send the calls, with names that the settings make
+    Renamed,
+    /// Code that sends no call, as checks of values
+    Other,
 }
 
 impl Client {
-    /// Whether the tool writes the file at this path, in the repository and without the ending. orval
-    /// writes the client, the files next to it, and a file or a folder for each tag of the contract.
-    pub fn writes(&self, path: &str) -> bool {
+    /// How much of the path the tool writes, in the repository and without the ending: the length of
+    /// its own part, or `None` when it does not write it. orval writes the client, the files next to it,
+    /// and, by tags, a file or a folder for each tag.
+    pub fn writes_at(&self, path: &str) -> Option<usize> {
         let folder = self.output.rsplit_once('/').map_or("", |(folder, _)| folder);
         let under = |dir: &str| !dir.is_empty() && (path == dir || path.starts_with(&format!("{dir}/")));
-        path == self.output || path.starts_with(&format!("{}.", self.output)) || under(&self.output) || under(folder)
+        if path == self.output || path.starts_with(&format!("{}.", self.output)) || under(&self.output) {
+            Some(self.output.len())
+        } else if self.by_tags && under(folder) {
+            Some(folder.len())
+        } else {
+            None
+        }
     }
 }
 
@@ -88,10 +109,9 @@ pub fn is_orval(name: &str) -> bool {
     name.strip_prefix("orval.config.").is_some_and(|ending| matches!(ending, "ts" | "js" | "mjs" | "cjs" | "mts" | "cts"))
 }
 
-/// The clients that orval's settings make: for each one, its contract, where its code goes, and its
-/// line. Settings that give the functions other names, with `operationName`, make none, and neither
-/// does a client that only checks values, as `zod`, or that serves the calls, as `hono`.
-pub fn read_orval(source: &str) -> Vec<(String, String, Line)> {
+/// The clients that orval's settings make, with their contract and their output as the settings write
+/// them. Their file and the contract's file are for the caller to fill in.
+pub fn read_orval(source: &str) -> Vec<Client> {
     let mut parser = Parser::new();
     let language = tree_sitter::Language::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT);
     let Some(tree) = parser.set_language(&language).ok().and_then(|()| parser.parse(source, None)) else {
@@ -104,13 +124,25 @@ pub fn read_orval(source: &str) -> Vec<(String, String, Line)> {
         let (Some(input), Some(output)) = (value(object, "input", source), value(object, "output", source)) else { continue };
         let contract = text(input, source).or_else(|| value(input, "target", source).and_then(|t| text(t, source)));
         let target = text(output, source).or_else(|| value(output, "target", source).and_then(|t| text(t, source)));
+        let (Some(contract), Some(output_path)) = (contract, target) else { continue };
         let client = value(output, "client", source).and_then(|c| text(c, source));
-        let renames = has_key(output, "operationName", source);
-        let writes_calls = !matches!(client.as_deref(), Some("zod" | "hono" | "mcp"));
-        if let (Some(contract), Some(target), true, false) = (contract, target, writes_calls, renames) {
-            let line = object.parent().unwrap_or(object).start_position().row as Line + 1;
-            out.push((contract, target, line));
-        }
+        let mode = value(output, "mode", source).and_then(|c| text(c, source));
+        // A client that only checks values, as `zod`, or that serves the calls, as `hono`, sends none.
+        let writes = match client.as_deref() {
+            Some("zod" | "hono" | "mcp") => Writes::Other,
+            _ if has_key(output, "operationName", source) => Writes::Renamed,
+            _ => Writes::Calls,
+        };
+        out.push(Client {
+            tool: ORVAL,
+            file: String::new(),
+            line: object.parent().unwrap_or(object).start_position().row as Line + 1,
+            output: output_path,
+            contract,
+            found: None,
+            by_tags: matches!(mode.as_deref(), Some("tags" | "tags-split")),
+            writes,
+        });
     }
     out
 }
@@ -160,22 +192,27 @@ fn text(node: Node, source: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn read(source: &str) -> Vec<(String, String, Line, bool, Writes)> {
+        read_orval(source).into_iter().map(|c| (c.contract, c.output, c.line, c.by_tags, c.writes)).collect()
+    }
+
     #[test]
     fn reads_each_client_of_orval() {
         let source = "import { defineConfig } from 'orval';\n\nexport default defineConfig({\n  ships: {\n    \
-            input: '../ships-api/openapi.yaml',\n    output: { target: './src/api/ships.ts', client: 'react-query' },\n  },\n  \
+            input: '../ships-api/openapi.yaml',\n    output: { target: './src/api/ships.ts', client: 'react-query', mode: 'tags-split' },\n  },\n  \
             berths: {\n    input: { target: \"./berths.json\" },\n    output: `src/api/berths.ts`,\n  },\n});\n";
-        assert_eq!(read_orval(source), [
-            ("../ships-api/openapi.yaml".into(), "./src/api/ships.ts".into(), 4),
-            ("./berths.json".into(), "src/api/berths.ts".into(), 8),
+        assert_eq!(read(source), [
+            ("../ships-api/openapi.yaml".into(), "./src/api/ships.ts".into(), 4, true, Writes::Calls),
+            ("./berths.json".into(), "src/api/berths.ts".into(), 8, false, Writes::Calls),
         ]);
     }
 
     #[test]
-    fn other_names_and_other_clients_make_none() {
+    fn knows_other_names_and_clients_that_send_nothing() {
         let source = "module.exports = {\n  ships: {\n    input: './ships.yaml',\n    output: {\n      target: './src/ships.ts',\n      \
             override: { operationName: (op) => op.summary },\n    },\n  },\n  checks: { input: './ships.yaml', output: { target: './src/zod.ts', client: 'zod' } },\n};\n";
-        assert_eq!(read_orval(source), []);
+        let writes: Vec<Writes> = read(source).into_iter().map(|c| c.4).collect();
+        assert_eq!(writes, [Writes::Renamed, Writes::Other]);
     }
 
     #[test]
@@ -193,20 +230,26 @@ mod tests {
     }
 
     #[test]
-    fn a_client_writes_its_file_and_the_files_beside_it() {
-        let client = Client {
+    fn a_client_writes_its_file_the_files_beside_it_and_by_tags_its_folder() {
+        let mut client = Client {
             tool: ORVAL,
             file: "orval.config.ts".into(),
             line: 1,
             output: "src/api/ships".into(),
             contract: String::new(),
             found: None,
+            by_tags: false,
+            writes: Writes::Calls,
         };
-        for path in ["src/api/ships", "src/api/ships.schemas", "src/api/berths/berths", "src/api"] {
-            assert!(client.writes(path), "{path}");
+        for path in ["src/api/ships", "src/api/ships.schemas", "src/api/ships/model"] {
+            assert_eq!(client.writes_at(path), Some(13), "{path}");
         }
-        for path in ["src/apis", "src/app", "ships"] {
-            assert!(!client.writes(path), "{path}");
+        for path in ["src/api/berths/berths", "src/api", "src/apis", "ships"] {
+            assert_eq!(client.writes_at(path), None, "{path}");
+        }
+        client.by_tags = true;
+        for path in ["src/api/berths/berths", "src/api"] {
+            assert_eq!(client.writes_at(path), Some(7), "{path}");
         }
     }
 }

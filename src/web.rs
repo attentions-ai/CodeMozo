@@ -357,6 +357,10 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
         let (repo, at) = call.client;
         let Some(client) = n.world.repos.get(repo).and_then(|r| r.clients.get(at)) else { continue };
         let not = |why: &str| Unresolved { from: call.from, line: call.line, name: call.name.clone(), why: format!("web call: {why}"), maybe: Vec::new() };
+        if client.writes == crate::clients::Writes::Renamed {
+            out.unresolved.push(not("the settings of the client give its functions other names"));
+            continue;
+        }
         let contract = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path));
         let Some(contract) = contract else {
             out.unresolved.push(not("the contract of the client is not in the code that was read"));

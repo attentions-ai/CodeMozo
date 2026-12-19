@@ -2175,8 +2175,13 @@ impl Names<'_> {
             Some((base, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")) => base,
             _ => path,
         };
-        let at = self.world.repos[repo].clients.iter().position(|c| c.writes(path))?;
-        let target = Target::Outside(format!("{}{repo}:{at}", crate::clients::MADE));
+        let clients = &self.world.repos[repo].clients;
+        // The client that writes the most of the path, when several write into the same folder
+        let (at, client) = clients.iter().enumerate().filter_map(|(at, c)| Some((c.writes_at(path)?, at, c))).max_by_key(|(len, ..)| *len).map(|(_, at, c)| (at, c))?;
+        let target = match client.writes {
+            crate::clients::Writes::Other => Target::Outside(path.to_string()),
+            _ => Target::Outside(format!("{}{repo}:{at}", crate::clients::MADE)),
+        };
         Some(Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]))
     }
 
