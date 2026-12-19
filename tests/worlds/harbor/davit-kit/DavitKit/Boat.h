@@ -12,4 +12,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+#if TARGET_OS_IPHONE
+// On iOS, code written for the old name of the class gets this one.
+#ifndef DVTBoat
+  #define DVTBoat Boat  // => ref ::Boat
+#endif
+#endif
+
 NS_ASSUME_NONNULL_END
