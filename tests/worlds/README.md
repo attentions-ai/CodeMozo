@@ -106,6 +106,17 @@ A few rules:
   written in another file than the class, the class is only named. `Drum::make()` calls the
   function and names no class, and `PowerDrum() : Drum(1)` calls the parent's constructor.
   `std::unique_ptr<Drum>` and `std::vector<Drum>` hold drums.
+- In Objective-C, `#import` is C's `#include`, and a header `.h` is Objective-C in a repository with more
+  `.m` and `.mm` files than C and C++ files. `@interface Davit : NSObject <Lowering>` declares the class
+  `Davit`, whose parents are `NSObject` and the protocol `Lowering`; its properties and instance variables
+  are fields. A method is named by its whole selector, as `lower:by:`. `@implementation Davit`, a class
+  extension `@interface Davit ()` and a category `@interface Boat (Rigging)` are parts of the class, and a
+  method that the class only declares is the one that a part writes with its code. `[davit lower:3]` calls
+  `lower:` and `[Davit davitWithBoat:b]` a method of the class itself; `[Davit alloc]` and `[Davit new]`
+  call the class, and `[super lower:feet]` the method of the parent. `davit.boat` reads the property
+  `boat`, also when the code writes its getter, as `- (NSInteger)feet`. A name alone, as `lifeboat`, or
+  `self->lifeboat`, is an instance variable, and never the method of that name. `Boat<Lowering> *` is a
+  boat with the methods of `Lowering` too. `typedef NS_ENUM(NSInteger, DVTState)` is an enum whose constants are names of the file.
 - In Dart, `import 'package:ferry_kit/ferry_kit.dart'` is the file `lib/ferry_kit.dart` of the package
   that a `pubspec.yaml` names `ferry_kit`, in the same repository or in another one. An import is
   linked as the whole file, and `show Ferry` as the name, at its definition: `export` and `part` pass
@@ -142,7 +153,7 @@ A few rules:
   of a module, is the module's own. A module of another repository is found when its `mix.exs` names the
   package that this one asks for.
 - The shallow tier (Lua, Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang,
-  Elm, Groovy, Julia, Objective-C, F#) links a call only to a definition of the same file that the code
+  Elm, Groovy, Julia, F#) links a call only to a definition of the same file that the code
   there sees: one around it or at the top of the file, unless a parameter or local name hides it. Code
   in a class or module names its members without `self` in OCaml, Zig,
   Erlang, Groovy and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
