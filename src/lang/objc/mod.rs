@@ -337,6 +337,15 @@ pub fn first_branches(source: &str) -> String {
     (0..count).map(|k| if blank[k] { line(k).chars().map(|c| if c == '\n' { c } else { ' ' }).collect() } else { line(k).to_string() }).collect()
 }
 
+/// The parameters of a block that says what it gives back, as `^void(Boat *b)`, which are in its type
+fn typed_parameters(block: Node) -> Option<Node> {
+    let mut at = children(block).into_iter().find(|c| c.kind() == "type_name")?;
+    while at.kind() != "abstract_function_declarator" {
+        at = children(at).into_iter().find(|c| c.kind().ends_with("declarator"))?;
+    }
+    at.child_by_field_name("parameters")
+}
+
 /// Whether code is whole by itself: its brackets close in order, and it is empty or ends as a
 /// statement or a definition does, with `;`, `}` or `@end`
 fn whole_code(code: &str) -> bool {
@@ -1229,7 +1238,9 @@ impl<'s> Reader<'s> {
             ),
             "message_expression" => return self.message(node),
             "block_literal" => {
-                let params = children(node).into_iter().find(|c| c.kind() == "parameter_list").map(|p| self.params(p)).unwrap_or_default();
+                // `^(Boat *b) {...}`, or `^void(Boat *b) {...}`, whose parameters are in its type
+                let list = children(node).into_iter().find(|c| c.kind() == "parameter_list").or_else(|| typed_parameters(node));
+                let params = list.map(|p| self.params(p)).unwrap_or_default();
                 let body = children(node).into_iter().find(|c| c.kind() == "compound_statement").map(|b| self.block(b)).unwrap_or_default();
                 let f = Function { name: "lambda".into(), line, end: self.end(node), params, returns: None, decorators: Vec::new(), body, doc: None };
                 Func(Box::new(f))
