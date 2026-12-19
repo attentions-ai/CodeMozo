@@ -15,6 +15,10 @@
     [spare swing:^(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
         [self.boats addObject:b];  // => field App/Deck.h::Deck.boats
     }];
+    // A block that says what it gives back
+    [spare swing:^void(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
+        [b rig];  // => call davit-kit:DavitKit/Boat+Rigging.m::Boat.rig
+    }];
     for (Davit *d in self.davits) {  // => ref davit-kit:DavitKit/Davit.h::Davit; field App/Deck.h::Deck.davits
         NSLog(@"%ld", (long)d.feet);  // => field davit-kit:DavitKit/Davit.h::Davit.feet
     }
