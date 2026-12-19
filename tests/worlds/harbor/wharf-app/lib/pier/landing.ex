@@ -13,6 +13,14 @@ defmodule Pier.Landing do
     coil(3)
   end
 
+  # A call is on the line where its name is written.
+  def drift(name) do
+    name
+    |> Wharf.open()  # => call wharf-kit:lib/wharf.ex::Wharf.open/1
+    |> Ship.sail()  # => call wharf-kit:lib/wharf/ship.ex::Wharf.Ship.sail/1
+    |> settle  # => call ::Pier.Landing.settle/1
+  end
+
   defp settle({ship, _knots}), do: Wharf.Ship.label(ship)  # => call wharf-kit:lib/wharf/ship.ex::Wharf.Ship.label/1
 
   def name_of(%Ship{name: name}), do: name  # => ref wharf-kit:lib/wharf/ship.ex::Wharf.Ship; field wharf-kit:lib/wharf/ship.ex::Wharf.Ship.name

@@ -958,9 +958,10 @@ impl<'s> Reader<'s> {
                 let first = self.expr(left);
                 match right.kind() {
                     "call" => self.call(right, Some(first)),
+                    // The call is on the line of its name, which may be below the start of the pipe.
                     "identifier" => {
-                        let name = format!("{}/1", self.text(right));
-                        Expr { line, kind: ExprKind::Call(Box::new(name_expr(&name, self.line(right))), vec![arg(first)]) }
+                        let (name, line) = (format!("{}/1", self.text(right)), self.line(right));
+                        Expr { line, kind: ExprKind::Call(Box::new(name_expr(&name, line)), vec![arg(first)]) }
                     }
                     _ => Expr { line, kind: ExprKind::Other(vec![first, self.expr(right)]) },
                 }
