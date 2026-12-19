@@ -605,6 +605,10 @@ impl<'a> Names<'a> {
     /// module is outside the code, as Lua's own `string`.
     pub fn lua_module(&self, file: FileId, spec: &str) -> Where {
         let from = &self.world.files[file];
+        // The file itself, for a name that it gives to another of its own, as its `default`
+        if spec.is_empty() {
+            return Where::Found(vec![Found { target: Target::File(file), likely: false, steps: Vec::new() }]);
+        }
         let key = (from.repo, from.dir().to_string(), spec.to_string());
         if let Some(known) = self.lua_found.borrow().get(&key) {
             return known.clone();
