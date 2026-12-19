@@ -37,5 +37,19 @@ defmodule Wharf.Rope do
     end)
   end
 
+  # A value is read even when its pattern binds nothing, and a test of `cond` is code.
+  def stow(name) do
+    _ = coil(5)  # => call ::Wharf.Rope.coil/1
+    with true <- knotted?(name),  # => call ::Wharf.Rope.knotted?/1
+         {:ok, knot} <- check(name) do  # => call ::Wharf.Rope.check/1
+      knot
+    end
+    cond do
+      knotted?(name) -> coil(6)  # => call ::Wharf.Rope.knotted?/1; call ::Wharf.Rope.coil/1
+      true -> name
+    end
+  end
+
+  defp knotted?(name), do: name == :tight
   defp check(name), do: {:ok, name}
 end

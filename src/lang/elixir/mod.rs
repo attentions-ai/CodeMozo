@@ -623,12 +623,11 @@ impl<'s> Reader<'s> {
     fn bind(&self, p: Node, value: Expr, code: &mut Vec<Stmt>) {
         let line = self.line(p);
         match p.kind() {
-            "identifier" => {
-                let name = self.text(p);
-                if !name.starts_with('_') {
-                    code.push(assign(name_expr(&name, line), None, value));
-                }
-            }
+            // `_ = f()` binds nothing, and still calls f.
+            "identifier" => match self.text(p) {
+                name if name.starts_with('_') => code.push(Stmt::Expr(value)),
+                name => code.push(assign(name_expr(&name, line), None, value)),
+            },
             "tuple" | "list" => {
                 let items = children(p);
                 if !items.is_empty() && items.iter().all(|i| i.kind() == "identifier") {
@@ -663,8 +662,17 @@ impl<'s> Reader<'s> {
                         code.push(Stmt::Expr(self.expr(right)));
                     }
                 }
-                _ => {}
+                // `"pier:" <> rest` and `[first | rest]` take a value apart.
+                "<>" | "|" => {
+                    for side in [p.child_by_field_name("left"), p.child_by_field_name("right")].into_iter().flatten() {
+                        self.bind(side, Expr { line, kind: ExprKind::Nothing }, code);
+                    }
+                }
+                // A test of `cond`, as `a > b`
+                _ => code.push(Stmt::Expr(self.expr(p))),
             },
+            // A test of `cond`, as `full?(ship)`
+            "call" => code.push(Stmt::Expr(self.expr(p))),
             // `^ship` uses the ship.
             "unary_operator" => {
                 if let Some(operand) = p.child_by_field_name("operand") {
@@ -892,7 +900,10 @@ impl<'s> Reader<'s> {
                         "for" => Expr { line: value.line, kind: ExprKind::Index(Box::new(value), vec![Expr { line, kind: ExprKind::Int(0) }]) },
                         _ => value,
                     };
-                    self.bind(left, value, &mut bound);
+                    // The value is read once, also when the pattern binds nothing, as `true <- full?(ship)`.
+                    let (name, at) = (self.temp(), self.line(left));
+                    bound.push(assign(name_expr(&name, at), None, value));
+                    self.bind(left, name_expr(&name, at), &mut bound);
                     given.push(arg(Expr { line: self.line(*a), kind: ExprKind::Nothing }));
                 }
                 _ => given.push(arg(self.expr(*a))),
