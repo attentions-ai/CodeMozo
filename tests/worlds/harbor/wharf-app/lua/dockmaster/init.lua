@@ -1,10 +1,11 @@
 local wharf = require("wharf")  -- => import wharf-kit:src/wharf/init.lua::M
 local Berth = require("dockmaster.berth")  -- => import lua/dockmaster/berth.lua::Berth
 local Buoy = require("wharf.buoy")  -- => import wharf-kit:src/wharf/buoy.lua::Buoy
+local settings = require("dockmaster.wharf")  -- => import lua/dockmaster/wharf.lua
 
 local M = {}
 
-local berth = Berth.new(4)  -- => call lua/dockmaster/berth.lua::Berth.new
+local berth = Berth.new(settings.berths)  -- => call lua/dockmaster/berth.lua::Berth.new; ref lua/dockmaster/wharf.lua::berths
 
 function M.setup(opts)
   local boat = wharf.launch(opts.name)  -- => call wharf-kit:src/wharf/init.lua::M.launch
