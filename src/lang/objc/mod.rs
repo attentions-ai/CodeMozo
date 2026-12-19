@@ -107,7 +107,7 @@ const LIST_GETTERS: &[&str] = &["firstObject", "lastObject", "anyObject", "allOb
 
 /// Reads one file of Objective-C
 pub fn read(source: &str) -> Result<Module> {
-    let text = mend(source);
+    let text = first_branches(&mend(source));
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_objc::LANGUAGE.into())?;
     let tree = parser.parse(&text, None).context("tree-sitter gave no tree")?;
@@ -250,6 +250,142 @@ pub fn mend(source: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| source.to_string())
+}
+
+/// The text with each `#if` that tree-sitter cannot read made into its first branch alone, as a
+/// method's first line written once for iOS and once for macOS before one body, or an `if (...) {`
+/// that opens inside one `#if` and closes inside another. tree-sitter reads a branch only when it is
+/// whole: its brackets close, and it ends where a statement or a definition ends. Every line stays
+/// where it was.
+pub fn first_branches(source: &str) -> String {
+    let mut starts = vec![0];
+    starts.extend(source.match_indices('\n').map(|(i, _)| i + 1));
+    let count = starts.len();
+    let line = |n: usize| &source[starts[n]..starts.get(n + 1).copied().unwrap_or(source.len())];
+    // The word of a line of the preprocessor, as `if` or `endif`, and what follows it
+    let directive = |text: &str| -> Option<(String, String)> {
+        let rest = text.trim_start().strip_prefix('#')?.trim_start();
+        let end = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+        Some((rest[..end].to_string(), rest[end..].trim().to_string()))
+    };
+    struct Group {
+        /// The lines of its `#if`, `#else` and `#endif`
+        lines: Vec<usize>,
+        /// The lines of each branch, from and to
+        branches: Vec<(usize, usize)>,
+        /// `#if 0`, whose first branch is no code
+        zero: bool,
+    }
+    let mut preprocessor = vec![false; count];
+    let mut open: Vec<Group> = Vec::new();
+    // The groups in the order they close: the inner ones first
+    let mut closed: Vec<Group> = Vec::new();
+    let mut n = 0;
+    while n < count {
+        let Some((word, rest)) = directive(line(n)) else {
+            n += 1;
+            continue;
+        };
+        let first = n;
+        while n + 1 < count && line(n).trim_end().ends_with('\\') {
+            n += 1;
+        }
+        preprocessor[first..=n].iter_mut().for_each(|p| *p = true);
+        let these = first..=n;
+        match word.as_str() {
+            "if" | "ifdef" | "ifndef" => open.push(Group { lines: these.collect(), branches: vec![(n + 1, n + 1)], zero: word == "if" && rest == "0" }),
+            "elif" | "elifdef" | "elifndef" | "else" => {
+                if let Some(g) = open.last_mut() {
+                    g.branches.last_mut().expect("a group has a branch").1 = first;
+                    g.lines.extend(these);
+                    g.branches.push((n + 1, n + 1));
+                }
+            }
+            "endif" => {
+                if let Some(mut g) = open.pop() {
+                    g.branches.last_mut().expect("a group has a branch").1 = first;
+                    g.lines.extend(these);
+                    closed.push(g);
+                }
+            }
+            _ => {}
+        }
+        n += 1;
+    }
+    let mut blank = vec![false; count];
+    for g in &closed {
+        let whole = g.branches.iter().all(|&(from, to)| {
+            let code: String = (from..to).filter(|k| !preprocessor[*k] && !blank[*k]).map(line).collect();
+            whole_code(&code)
+        });
+        if whole {
+            continue;
+        }
+        let keep = usize::from(g.zero);
+        for &k in &g.lines {
+            blank[k] = true;
+        }
+        for (i, &(from, to)) in g.branches.iter().enumerate() {
+            if i != keep {
+                blank[from..to].iter_mut().for_each(|b| *b = true);
+            }
+        }
+    }
+    if !blank.contains(&true) {
+        return source.to_string();
+    }
+    (0..count).map(|k| if blank[k] { line(k).chars().map(|c| if c == '\n' { c } else { ' ' }).collect() } else { line(k).to_string() }).collect()
+}
+
+/// Whether code is whole by itself: its brackets close in order, and it is empty or ends as a
+/// statement or a definition does, with `;`, `}` or `@end`
+fn whole_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut depth = [0i32; 3];
+    let mut last = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            b'"' | b'\'' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != c && bytes[i] != b'\n' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'{' | b'(' | b'[' => depth[usize::from(c != b'{') + usize::from(c == b'[')] += 1,
+            b'}' | b')' | b']' => {
+                let d = &mut depth[usize::from(c != b'}') + usize::from(c == b']')];
+                *d -= 1;
+                if *d < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        if !c.is_ascii_whitespace() {
+            last = Some(i);
+        }
+        i += 1;
+    }
+    depth == [0; 3] && last.is_none_or(|l| matches!(bytes[l], b';' | b'}') || code[..=l].ends_with("@end"))
 }
 
 /// The macros that make an enum of a type and a name, as `NS_ENUM(NSInteger, Speed)`
@@ -1315,10 +1451,26 @@ mod tests {
         assert!(matches!(&c.body[1], Stmt::Assign { hint: Some(Expr { kind: ExprKind::Name(n), .. }), .. } if n == "Lowering"));
     }
 
+    #[test]
+    fn an_if_that_is_not_whole_is_its_first_branch() {
+        // Two first lines of one method: the first stays, and the lines of #if are spaces.
+        let split = "#if A\n- (void)a:(int)x\n#else\n- (void)a:(long)x\n#endif\n{\n}\n";
+        assert_eq!(first_branches(split), "     \n- (void)a:(int)x\n     \n                 \n      \n{\n}\n");
+        // Brackets that open in one #if and close in another, and a #if that goes on to the next line
+        let braces = "#if A && \\\n    B\n  if (x) {\n#endif\n  go();\n#if A\n  }\n#endif\n";
+        assert_eq!(first_branches(braces), "          \n     \n  if (x) {\n      \n  go();\n     \n  }\n      \n");
+        // The members of an enum, and code in #if 0, which is no code
+        assert_eq!(first_branches("  B = 2,\n#if A\n  C = 3, // a\n#endif\n"), "  B = 2,\n     \n  C = 3, // a\n      \n");
+        assert_eq!(first_branches("#if 0\n  if (x) {\n#endif\n"), "     \n          \n      \n");
+        // Branches that are whole stay as they are, also around a definition.
+        let whole = "#if A\n- (void)a {\n}\n#else\n- (void)b { }\n#endif\n#if B\n@interface S : T\n@end\n#endif\n#ifndef S\n#define S T\n#endif\n";
+        assert_eq!(first_branches(whole), whole);
+    }
+
     #[ignore]
     #[test]
     fn print_tree() {
-        let source = mend(&std::fs::read_to_string(std::env::var("OBJC_FILE").unwrap()).unwrap());
+        let source = first_branches(&mend(&std::fs::read_to_string(std::env::var("OBJC_FILE").unwrap()).unwrap()));
         let mut parser = Parser::new();
         parser.set_language(&tree_sitter_objc::LANGUAGE.into()).unwrap();
         let tree = parser.parse(&source, None).unwrap();
