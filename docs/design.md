@@ -142,6 +142,7 @@ small file next to the map, and a person or another program can write it:
 [cargo]                                        # the repository that uses the setting
 papers_url = "document-store/document-desk"    # a repository, and the path the address already has
 weather_url = "outside"                        # somebody else's service
+"localhost:8000" = "cranes"                    # an address that the code gives as a host alone
 database = "berths"                            # the repository whose tables its SQL uses
 ```
 
