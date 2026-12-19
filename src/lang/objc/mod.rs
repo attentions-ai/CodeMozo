@@ -741,6 +741,13 @@ impl<'s> Reader<'s> {
             }
             "protocol_reference_list" => self.protocols(node).into_iter().next().unwrap_or_else(|| plain(line)),
             "macro_type_specifier" => node.child_by_field_name("type").map_or(plain(line), |t| self.type_of(t, out)),
+            // `typeof(Davit) *` is a davit, and `typeof(self)` the class of the method. The type of a
+            // variable, as in `typeof(weakSelf)`, is its value's.
+            "typeof_specifier" => match &children(node)[..] {
+                [inner] if self.text(*inner) == "self" => self.named_type("instancetype", line),
+                [inner] if inner.kind() == "identifier" => self.named_type(&self.text(*inner), line),
+                _ => plain(line),
+            },
             _ => plain(line),
         }
     }
