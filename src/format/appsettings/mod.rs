@@ -7,7 +7,7 @@ use super::{Config, Setting, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node, Parser};
 
-pub static SPEC: Spec = Spec { name: "appsettings.json", claims, read, home: super::folder };
+pub static SPEC: Spec = Spec { name: "appsettings.json", claims, read, home: super::folder, largest: super::LARGEST };
 
 /// `appsettings.json` and `appsettings.Development.json`
 fn claims(name: &str) -> bool {

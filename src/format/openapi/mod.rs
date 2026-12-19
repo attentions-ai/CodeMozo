@@ -8,7 +8,7 @@
 use super::yaml::{self, Node};
 use super::{Config, Operation, Spec};
 
-pub static SPEC: Spec = Spec { name: "OpenAPI", claims, read, home: super::folder };
+pub static SPEC: Spec = Spec { name: "OpenAPI", claims, read, home: super::folder, largest: super::LARGEST };
 
 fn claims(name: &str) -> bool {
     name.ends_with(".yaml") || name.ends_with(".yml") || name.ends_with(".json")

@@ -5,7 +5,7 @@ use super::yaml::{self, Node};
 use super::{Config, Place, Service, Setting, Spec};
 use crate::facts::Line;
 
-pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read, home: super::folder };
+pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read, home: super::folder, largest: super::LARGEST };
 
 /// `docker-compose.yml`, `docker-compose.prod.yaml`, `compose.yaml` and `compose.override.yml`
 fn claims(name: &str) -> bool {

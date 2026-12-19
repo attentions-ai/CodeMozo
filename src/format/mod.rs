@@ -34,7 +34,13 @@ pub struct Spec {
     /// The folder of the code that the file's settings count for, from its path in the repository.
     /// For most formats it is the file's own folder: [`folder`].
     pub home: fn(path: &str) -> &str,
+    /// The size in bytes of the largest file that it reads. A larger one holds data, not settings.
+    /// For most formats it is [`LARGEST`].
+    pub largest: u64,
 }
+
+/// A larger file holds data, not what people write to say how code runs.
+pub const LARGEST: u64 = 1 << 20;
 
 /// The folder of a file, as `app` for `app/.env`, and empty for a file at the top
 pub fn folder(path: &str) -> &str {

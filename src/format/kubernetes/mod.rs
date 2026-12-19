@@ -13,7 +13,7 @@ use super::yaml::{self, Node};
 use super::{Config, Group, Setting, Spec};
 use crate::facts::Line;
 
-pub static SPEC: Spec = Spec { name: "Kubernetes", claims, read, home: super::folder };
+pub static SPEC: Spec = Spec { name: "Kubernetes", claims, read, home: super::folder, largest: super::LARGEST };
 
 fn claims(name: &str) -> bool {
     name.ends_with(".yaml") || name.ends_with(".yml")

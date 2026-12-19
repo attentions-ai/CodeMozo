@@ -292,7 +292,9 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         }
         for path in &paths {
             let inside = relative(&root, path);
-            if Format::of(&inside).is_none() || is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
+            let size = path.metadata().map_or(0, |m| m.len());
+            let fits = |format: &Format| size <= format.spec().largest;
+            if is_test(&inside) || !Format::claiming(&inside).any(|f| fits(&f)) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(path) else { continue };
@@ -300,7 +302,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             // The first format that finds something in the file
             let read = |format: Format| Some((format, (format.spec().read)(text))).filter(|(_, c)| *c != Config::default());
-            let Some((format, mut config)) = Format::claiming(&inside).find_map(read) else { continue };
+            let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
             let folder = path.parent().unwrap_or(&root);
             for service in &mut config.services {
                 for place in service.build.iter_mut().chain(service.env_files.iter_mut()) {

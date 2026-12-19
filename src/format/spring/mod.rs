@@ -11,8 +11,8 @@ use super::{Config, Setting, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node as TreeNode, Parser};
 
-pub static YAML: Spec = Spec { name: "Spring YAML", claims: claims_yaml, read: read_yaml, home };
-pub static PROPERTIES: Spec = Spec { name: "Spring properties", claims: claims_properties, read: read_properties, home };
+pub static YAML: Spec = Spec { name: "Spring YAML", claims: claims_yaml, read: read_yaml, home, largest: super::LARGEST };
+pub static PROPERTIES: Spec = Spec { name: "Spring properties", claims: claims_properties, read: read_properties, home, largest: super::LARGEST };
 
 /// `application.yml`, `application-dev.yaml` and `bootstrap.yml`
 fn claims_yaml(name: &str) -> bool {
