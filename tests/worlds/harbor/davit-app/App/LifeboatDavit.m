@@ -15,6 +15,13 @@
     [[self lifeboat] isFull];  // => call davit-kit:DavitKit/Davit.m::Davit.lifeboat; call davit-kit:DavitKit/Boat.m::Boat.isFull
 }
 
+// A class with a protocol has the methods of both.
+- (void)lowerWith:(NSObject<Lowering> *)helper boat:(Boat<Lowering> *)boat {  // => ref davit-kit:DavitKit/Lowering.h::Lowering; ref davit-kit:DavitKit/Boat.h::Boat
+    [helper lower:1];  // => call davit-kit:DavitKit/Lowering.h::Lowering.lower:
+    [boat lower:2];  // => call davit-kit:DavitKit/Lowering.h::Lowering.lower:
+    [boat isFull];  // => call davit-kit:DavitKit/Boat.m::Boat.isFull
+}
+
 - (void)drop:(id)thing {
     [thing lower:2];  // ??
 }
