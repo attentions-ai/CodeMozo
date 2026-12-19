@@ -1231,6 +1231,79 @@ impl<'s> Scan<'s> {
         }
     }
 
+    /// Whether the `=` at `at` assigns, and is no part of `==`, `!=`, `<=`, `+=` or `=~`
+    fn assigns(&self, at: usize) -> bool {
+        self.code(at)
+            && self.b[at] == b'='
+            && at > 0
+            && !matches!(self.b[at - 1], b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'~' | b'?' | b':')
+            && !matches!(self.b.get(at + 1), Some(b'=' | b'~'))
+    }
+
+    /// Whether the `=` at `eq` gives its value to more code, as in `return hold.crate = load()`,
+    /// `a = b.c = d`, `put(k, v = new Crate())` and `full ? n = 1 : 2`. The grammar knows no such
+    /// assignment, and it is written `?:`, which keeps the names on both sides and the type.
+    fn assigned_value(&self, eq: usize) -> bool {
+        if !self.assigns(eq) {
+            return false;
+        }
+        let mut depth = 0i32;
+        let mut comma = false;
+        let mut i = eq;
+        while i > 0 && self.b[i - 1] != b'\n' {
+            i -= 1;
+            if !self.code(i) {
+                continue;
+            }
+            match self.b[i] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                b'(' => return self.called(i),
+                b'[' | b'{' | b';' => return false,
+                // `def a = 1, b = 2` declares two names, and `f(a = 1, b = 2)` gives two values.
+                b',' if depth == 0 => comma = true,
+                b'=' if depth == 0 && !comma && self.assigns(i) => return true,
+                // `full ? n = 1 : 2`, and not `Map<String, ?> m = [:]`
+                b'?' if depth == 0 && !comma && self.b[i - 1] == b' ' && self.b.get(i + 1) == Some(&b' ') => {
+                    return self.before(i).is_some_and(|p| !matches!(self.b[p], b'<' | b','));
+                }
+                _ => {}
+            }
+        }
+        let start = self.skip_spaces(i);
+        !comma && self.text[start..].starts_with("return") && !self.b.get(start + 6).is_some_and(|c| is_word(*c))
+    }
+
+    /// Whether the brackets that open at `open` are those of a call, of `if` or `while`, or
+    /// group, and not those of a declaration, an annotation, `for` or `catch`
+    fn called(&self, open: usize) -> bool {
+        let Some(p) = self.before(open) else { return true };
+        if !is_word(self.b[p]) {
+            return self.b[p] != b'>';
+        }
+        let start = (0..=p).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(p);
+        let word = &self.text[start..=p];
+        if matches!(word, "if" | "while" | "return") {
+            return true;
+        }
+        if KEYWORDS.contains(&word) || start > 0 && self.b[start - 1] == b'@' {
+            return false;
+        }
+        // A type or `def` before the name, or a body after the brackets
+        let typed = self.before(start).is_some_and(|q| {
+            if matches!(self.b[q], b'>' | b']') {
+                return true;
+            }
+            let from = (0..=q).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(q);
+            is_word(self.b[q]) && !matches!(&self.text[from..=q], "new" | "return" | "else" | "assert" | "throw" | "in" | "case" | "yield")
+        });
+        let body = self.matching(open).is_some_and(|close| {
+            let after = self.skip(close + 1);
+            self.b.get(after) == Some(&b'{') || self.text[after..].starts_with("throws")
+        });
+        !typed && !body
+    }
+
     /// `new String[] { 'tea', 'salt' }` is written as a list, `[ 'tea', 'salt' ]`.
     fn new_array(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
         let Some((names, type_end)) = self.type_end(self.skip(end)) else { return };
@@ -1453,6 +1526,7 @@ fn rewrite(source: &str) -> (String, Aside) {
                 continue;
             }
             b'-' if b.get(i + 1) == Some(&b'>') => scan.lambda(i, &mut edits, &mut late),
+            b'=' if scan.assigned_value(i) => edits.push((i, i + 1, "?:".into())),
             // A line that goes on after `\`
             b'\\' if matches!(b.get(i + 1), Some(b'\n' | b'\r')) => edits.push((i, i + 1, " ".into())),
             b'(' if let Some(_) = scan.cast(i, &mut edits, &mut aside) => nest += 1,
@@ -2838,6 +2912,8 @@ mod tests {
             "def f(List<Crate> crates) { crates.stream().map(Crate::weight).map(String::valueOf) }\n",
             "def f(Object x) {\n    if (x instanceof List<Crate>) { 1 }\n    if (x in List<Crate>) { 2 }\n}\n",
             "class Hold {\n    static Hold of(Object ... crates) { null }\n    static final Map<String, Class<? extends Crate>> KINDS = [:]\n    def f() { crates.each { URL url -> 1 }; crates.sort { Map.Entry<String, Integer> e -> e.value } }\n}\n",
+            "def f(Hold hold) {\n    def c = hold.crates[0] = new Crate()\n    hold.name = hold.port = 'north'\n    hold.put('tea', c = new Crate(), d = [], e = [])\n    def n = hold.full ? hold.name = 'x' : 'y'\n    return hold.last = c\n}\n",
+            "def f(int kilos = 2, String name = 'tea') {\n    for (int i = 0; i < kilos; i++) { load(i) }\n    Map<String, ?> m = [:]\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];
         for code in shapes {

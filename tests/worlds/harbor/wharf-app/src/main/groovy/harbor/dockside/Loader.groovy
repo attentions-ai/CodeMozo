@@ -81,4 +81,13 @@ class Loader {
     void loadPair(Crate first, Crate second) {  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
         loadAll(first, second)  // => call ::Loader.loadAll
     }
+
+    Crate last  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
+
+    Crate keep(String name) {  // => ref wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate
+        def crate = loaded[0] = Crate.of(name)  // => call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.of; field ::Loader.loaded
+        crate.lash()  // => call wharf-kit:src/main/groovy/harbor/wharf/Lashing.groovy::Lashing.lash
+        barge.stow(last = crate)  // => call src/main/groovy/harbor/dockside/Barge.groovy::Barge.stow; field ::Loader.barge; field ::Loader.last
+        return last = Crate.of(name)  // => call wharf-kit:src/main/groovy/harbor/wharf/Crate.groovy::Crate.of; field ::Loader.last
+    }
 }
