@@ -8,7 +8,10 @@
 use super::yaml::{self, Node};
 use super::{Config, Operation, Spec};
 
-pub static SPEC: Spec = Spec { name: "OpenAPI", claims, read, home: super::folder, largest: super::LARGEST };
+pub static SPEC: Spec = Spec { name: "OpenAPI", claims, read, home: super::folder, largest: LARGEST };
+
+/// A tool writes the contract of a large service, as a file of several megabytes.
+const LARGEST: u64 = 32 << 20;
 
 fn claims(name: &str) -> bool {
     name.ends_with(".yaml") || name.ends_with(".yml") || name.ends_with(".json")
