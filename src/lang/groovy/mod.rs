@@ -1690,9 +1690,10 @@ fn rewrite(source: &str) -> (String, Aside) {
         }
         i = next;
     }
-    // Each edit in the order of the source, an edit that overlaps one before it left out
+    // Each edit in the order of the source, an edit that overlaps one before it left out. What is
+    // put in at a place comes before what replaces the code there.
     edits.append(&mut late);
-    edits.sort_by_key(|e| e.0);
+    edits.sort_by_key(|e| (e.0, e.1 != e.0));
     let mut out = String::with_capacity(source.len() + 64);
     let mut at = 0;
     for (from, to, text) in edits {
@@ -2953,6 +2954,7 @@ mod tests {
             "abstract class Hold {\n    abstract load( String name );\n    abstract protected lash( Rope rope )\n    static @PackageScope String tag(name) { 1 }\n    @PackageScope port\n}\n",
             "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
             "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
+            "def f(List<Crate> crates) {\n    assert crates.any { it.heavy() },\n        'no heavy crate'\n}\n",
             "def f(Project project) {\n    project.plugins.apply harbor.kit.RopePlugin\n    project.plugins.apply KnotPlugin\n\n    project.plugins.apply BendPlugin\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];
