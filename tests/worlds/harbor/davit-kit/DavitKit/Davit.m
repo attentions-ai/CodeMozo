@@ -50,6 +50,8 @@ static NSInteger clamp(NSInteger feet) {
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         [weakSelf lower:1];  // => call ::Davit.lower:
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
+        [strongSelf lower:2];  // => call ::Davit.lower:
     });
 }
 

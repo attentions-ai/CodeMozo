@@ -15,6 +15,10 @@
     [spare swing:^(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
         [self.boats addObject:b];  // => field App/Deck.h::Deck.boats
     }];
+    __weak typeof(Davit) *weakDavit = davit;  // => ref davit-kit:DavitKit/Davit.h::Davit
+    [spare swing:^(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
+        [weakDavit lower:3];  // => call davit-kit:DavitKit/Davit.m::Davit.lower:
+    }];
     // A block that says what it gives back
     [spare swing:^void(Boat *b) {  // => call davit-kit:DavitKit/Davit.m::Davit.swing:; ref davit-kit:DavitKit/Boat.h::Boat
         [b rig];  // => call davit-kit:DavitKit/Boat+Rigging.m::Boat.rig
