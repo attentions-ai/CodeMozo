@@ -41,11 +41,12 @@ fn an_answer_about_an_address_makes_the_link() {
     assert_eq!(choices("customs_api_url").as_deref(), Some("document-store/document-desk/customs/check"));
     assert_eq!(choices("elevator_vendor_url").as_deref(), Some("cranes"));
     assert_eq!(choices("tides_url").as_deref(), Some(""));
+    assert_eq!(choices("localhost:8040").as_deref(), Some("document-store"));
 
     let (after, asked) = web(&Answers::load(&worlds.join("harbor.answers.toml")).unwrap());
     let new: Vec<_> = after.iter().filter(|l| !before.contains(l)).map(|(to, line, name)| (&**to, *line, &**name)).collect();
     let store = "document-store/app/main.py";
-    assert_eq!(new, [(store, 35, "stamp"), (store, 40, "check_customs")]);
+    assert_eq!(new, [(store, 35, "stamp"), (store, 40, "check_customs"), (store, 45, "measure")]);
     let left: Vec<&str> = asked.iter().map(|(name, _)| &**name).collect();
     assert_eq!(left, ["crate_scales_url", "tides_url", "VITE_SIGNAL_API_URL", "beacon_url"]);
 }

@@ -296,7 +296,8 @@ If you find a wrong or missing link, please [tell us](CONTRIBUTING.md#a-wrong-or
 ## Addresses that are not in the code
 
 A service often finds another one through a setting, such as `papers_url`, and the code does not say
-where it goes. CodeZen does not guess. `codezen ask` shows each one with the answers that fit, and
+where it goes. An address that is only a host, as `http://localhost:8000`, does not say it either.
+CodeZen does not guess. `codezen ask` shows each one with the answers that fit, and
 you can skip any of them. `codezen ask --json` gives the same list to other programs. Your answers go
 in `codezen.answers.toml`, and the next `codezen index` uses them.
 

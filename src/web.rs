@@ -614,7 +614,15 @@ impl<'a> Matcher<'a> {
             }
         }
         for whole in &wholes {
-            let (address, path) = read_address(whole);
+            let (mut address, path) = read_address(whole);
+            // An address that is only a host, as `http://localhost:8000`, is asked about by its host.
+            if let Address::Unknown(Some(u)) = &mut address
+                && u.name.is_empty()
+                && let Some(host) = &u.default
+            {
+                u.name = host.clone();
+                u.repo = self.n.world.files[ask.file].repo;
+            }
             for method in &methods {
                 let method = method.as_deref();
                 let known = if let Path::Parts(p) = &path { show(p) } else { String::new() };

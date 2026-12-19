@@ -133,7 +133,8 @@ So when `breaks` finds nothing, say "nothing that CodeZen reads uses it", and na
 ## What the code does not say
 
 `questions` lists settings such as `papers_url`, `page_address` for the web pages of a repository that
-call a path alone, as `fetch("/api/ships/1")`, and repositories whose SQL uses tables that the code does
+call a path alone, as `fetch("/api/ships/1")`, hosts that the code gives with no name of a service, as
+`localhost:8000`, and repositories whose SQL uses tables that the code does
 not say the database of, under the name `database`. Each comes with the lines that use it and the likely
 answers. For `database`, the answer is the repository that defines the tables. CodeZen does not guess, and
 neither should you. Show them to the user, and call `answer` only with an answer the user gave. Then call
