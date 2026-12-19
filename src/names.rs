@@ -2132,6 +2132,13 @@ impl Names<'_> {
     fn space_module(&self, file: FileId, dotted: &str) -> Where {
         let found = |target| Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]);
         if let Some((space, class)) = dotted.split_once('\u{0}') {
+            // Elixir: `\0Wharf.Ship`, a module named in full
+            if class.contains('.') {
+                let whole = self.space_member(file, space, class);
+                if !whole.is_empty() {
+                    return Where::Found(whole);
+                }
+            }
             // Java: `a.b\0Outer.Inner`, a class inside a class
             let mut path = class.split('.');
             let mut classes = self.space_member(file, space, path.next().unwrap_or(""));

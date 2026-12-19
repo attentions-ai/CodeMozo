@@ -314,7 +314,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         let go = (go_offers, go_needs, go_projects);
         let (pb_offers, pb_needs, pb_projects, pb_targets) = powerbuilder_targets(&root, &paths, &files);
         let pb = (pb_offers, pb_needs, pb_projects);
-        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), salesforce(&paths), go, pb] {
+        for (offers, needs, projects) in [java_builds(&root, &paths), composer(&root, &paths), mix(&root, &paths), salesforce(&paths), go, pb] {
             build_offers.extend(offers);
             build_needs.extend(needs);
             build_projects.extend(projects);
@@ -876,6 +876,43 @@ fn composer(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<Strin
 }
 
 /// The text without each `<tag>...</tag>`
+/// Elixir: the package of each `mix.exs`, and the packages that it asks for. The file is code, so it
+/// is read as text and never run.
+fn mix(root: &Path, paths: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>, Vec<Project>) {
+    let mut found: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    for path in paths.iter().filter(|p| p.file_name().is_some_and(|n| n == "mix.exs")) {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let inside = relative(root, path);
+        let dir = inside.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+        let (name, needs) = mix_project(&text);
+        found.push((dir, name, needs));
+    }
+    let mut offers = BTreeSet::new();
+    let mut needs = BTreeSet::new();
+    let mut projects = Vec::new();
+    for (dir, name, asks) in &found {
+        let refers_to = found.iter().filter(|(d, n, _)| d != dir && !n.is_empty() && asks.contains(n)).map(|(d, ..)| d.clone()).collect();
+        projects.push(Project { dir: dir.clone(), refers_to, ..Default::default() });
+        if !name.is_empty() {
+            offers.insert(name.clone());
+        }
+        needs.extend(asks.iter().cloned());
+    }
+    (offers, needs, projects)
+}
+
+/// The name that a `mix.exs` gives its package, as `app: :pier`, and the packages of its `deps`, as
+/// `{:wharf_kit, path: "../wharf-kit"}`
+fn mix_project(text: &str) -> (String, BTreeSet<String>) {
+    let atom = |s: &str| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+    let name = text.split("app:").nth(1).map(|rest| atom(rest.trim_start().trim_start_matches(':'))).unwrap_or_default();
+    // The packages are the tuples in the function `deps`, up to the next function.
+    let deps = text.find("defp deps").or_else(|| text.find("def deps")).map_or(text, |at| &text[at..]);
+    let deps = deps.get(1..).and_then(|rest| rest.find("\n  def")).map_or(deps, |end| &deps[..end + 1]);
+    let needs = deps.split("{:").skip(1).map(atom).filter(|n| !n.is_empty()).collect();
+    (name, needs)
+}
+
 fn without(text: &str, tag: &str) -> String {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let mut out = String::new();
@@ -1241,6 +1278,16 @@ mod tests {
         // A file with no name is no package, and one that is not YAML is none either.
         assert_eq!(pubspec("flutter:\n  uses-material-design: true\n", ""), None);
         assert_eq!(pubspec("name: [", ""), None);
+    }
+
+    /// A `mix.exs` names its package by `app:`, and the packages it asks for in `deps`.
+    #[test]
+    fn mix_project_names_its_package_and_what_it_asks_for() {
+        let text = "defmodule Pier.MixProject do\n  use Mix.Project\n\n  def project do\n    [app: :pier, deps: deps()]\n  end\n\n  defp deps do\n    [{:wharf_kit, path: \"../wharf-kit\"}, {:plug, \"~> 1.14\"}]\n  end\n\n  defp aliases, do: [{:setup, \"deps.get\"}]\nend\n";
+        let (name, needs) = mix_project(text);
+        assert_eq!(name, "pier");
+        assert_eq!(needs.into_iter().collect::<Vec<_>>(), ["plug", "wharf_kit"]);
+        assert_eq!(mix_project("defmodule Umbrella.MixProject do\nend\n"), (String::new(), BTreeSet::new()));
     }
 
     #[test]
