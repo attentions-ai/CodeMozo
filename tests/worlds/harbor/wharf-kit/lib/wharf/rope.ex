@@ -51,5 +51,14 @@ defmodule Wharf.Rope do
   end
 
   defp knotted?(name), do: name == :tight
+
+  # A function that `if` defines while the module compiles is the module's own.
+  if Code.ensure_loaded?(:crypto) do
+    def seal(name), do: tie(name, :sealed)  # => call ::Wharf.Rope.tie/2
+  else
+    def seal(name), do: name
+  end
+
+  def wrap(name), do: seal(name)  # => call ::Wharf.Rope.seal/1
   defp check(name), do: {:ok, name}
 end

@@ -97,6 +97,9 @@ fn without_arity(name: &str) -> &str {
 /// The words that define a function
 const DEFINES: &[&str] = &["def", "defp", "defmacro", "defmacrop", "defguard", "defguardp", "defn", "defnp"];
 
+/// The calls whose block is a module of its own, or code that writes code
+const OWN_BLOCK: &[&str] = &["defmodule", "defprotocol", "defimpl", "quote"];
+
 /// The words that import a module
 const IMPORTS: &[&str] = &["alias", "import", "require", "use"];
 
@@ -368,12 +371,41 @@ impl<'s> Reader<'s> {
                     w if DEFINES.contains(&w) => self.define(item, &args, block, of, body),
                     "defdelegate" => self.delegate(&args, body),
                     "defstruct" | "defexception" => self.fields(&args, body),
+                    // `describe "x" do`, `if ... do` or `for ... do` around functions: they are the
+                    // module's own.
+                    w if !OWN_BLOCK.contains(&w) && block.is_some_and(|b| self.defines(b)) => {
+                        for a in &args {
+                            body.push(Stmt::Expr(self.expr(*a)));
+                        }
+                        for part in block.map(children).unwrap_or_default() {
+                            let items = match part.kind().ends_with("_block") {
+                                true => children(part),
+                                false => vec![part],
+                            };
+                            for inner in items {
+                                self.member(inner, of, body, bases, doc);
+                            }
+                        }
+                    }
                     _ => self.statement(item, body),
                 }
             }
             "unary_operator" if self.operator(item) == "@" => self.attribute(item, body, bases, doc),
             _ => self.statement(item, body),
         }
+    }
+
+    /// Whether a block defines functions, also inside the blocks in it
+    fn defines(&self, block: Node) -> bool {
+        children(block).into_iter().any(|item| match item.kind() {
+            k if k.ends_with("_block") => self.defines(item),
+            "call" => {
+                let (target, _, inner) = call_parts(item);
+                let word = target.filter(|t| t.kind() == "identifier").map(|t| self.text(t)).unwrap_or_default();
+                DEFINES.contains(&word.as_str()) || word == "defdelegate" || (!OWN_BLOCK.contains(&word.as_str()) && inner.is_some_and(|b| self.defines(b)))
+            }
+            _ => false,
+        })
     }
 
     /// `@name value`: what the module says of itself
