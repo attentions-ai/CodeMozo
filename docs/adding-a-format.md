@@ -78,7 +78,7 @@ Never write a parser. Use one of these:
 Make `src/format/<format>/mod.rs`. Its first lines are the Spec, as in `src/format/env/mod.rs`:
 
 ```rust
-pub static SPEC: Spec = Spec { name: ".env", claims, read };
+pub static SPEC: Spec = Spec { name: ".env", claims, read, home: super::folder, largest: super::LARGEST };
 
 /// `.env`, `.env.local`, `.env.example`, `lantern.env` and Flask's `.flaskenv`
 fn claims(name: &str) -> bool {
@@ -92,6 +92,10 @@ OpenAPI and Kubernetes both claim every YAML file. The first one that finds some
 
 `read` gets the text of the file and gives a `Config`. Give each setting the line where its name is. A file
 that turns out to be something else gives an empty `Config`, and the next format that claims it reads it.
+
+`home` gives the folder of the code that the file's settings count for. For most formats it is the file's own
+folder. `largest` is the size of the largest file that the format reads, in bytes. For most formats it is
+`LARGEST`, 1 MiB: a larger file holds data. A tool can write a larger one, as OpenAPI's contracts.
 
 ### 4. Two lines in the list
 

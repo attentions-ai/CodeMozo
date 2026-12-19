@@ -5,7 +5,7 @@
 use super::yaml::{self, Node};
 use super::{Config, Place, Service, Spec};
 
-pub static SPEC: Spec = Spec { name: "Skaffold", claims, read, home: super::folder };
+pub static SPEC: Spec = Spec { name: "Skaffold", claims, read, home: super::folder, largest: super::LARGEST };
 
 /// `skaffold.yaml`, and `skaffold-local.yaml` or `skaffold.local.yaml`
 fn claims(name: &str) -> bool {

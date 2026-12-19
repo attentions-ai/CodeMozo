@@ -114,6 +114,24 @@ fn an_answer_about_a_database_makes_the_links() {
     assert_eq!(questions, asked(&[("night-jobs", "cranes dockyard-db")]));
 }
 
+/// A tool writes the contract of a large service, which can be larger than any file that people write.
+#[test]
+fn a_large_contract_is_read() {
+    let folder = std::env::temp_dir().join(format!("codezen-large-contract-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("lamp-store")).unwrap();
+    let words = "Each lamp of the harbor. ".repeat(60_000);
+    let contract = format!(
+        r#"{{"openapi": "3.0.0", "info": {{"title": "Lamps", "version": "1", "description": "{words}"}},
+        "paths": {{"/lamps/{{lampId}}": {{"get": {{"operationId": "readLamp"}}}}}}}}"#
+    );
+    assert!(contract.len() > 1 << 20);
+    std::fs::write(folder.join("lamp-store/openapi.json"), contract).unwrap();
+    let map = link::link(&world::load(std::slice::from_ref(&folder), "").unwrap(), &Answers::default()).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let operations: Vec<&str> = map.symbols.iter().map(|s| s.qual.as_str()).filter(|q| q.starts_with("GET ")).collect();
+    assert_eq!(operations, ["GET /lamps/{lampId}"]);
+}
+
 #[test]
 fn every_link_has_proof_and_the_map_can_be_saved() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
