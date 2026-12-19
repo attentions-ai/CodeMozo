@@ -301,7 +301,12 @@ impl<'s> Scan<'s> {
                 let start = (0..=last).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(last);
                 !KEYWORDS.contains(&&self.text[start..=last]) || matches!(&self.text[start..=last], "this" | "super" | "true" | "false" | "null")
             }
-            _ => matches!(self.b[last], b')' | b']'),
+            // `if (full)` goes on, on the next line.
+            _ if self.b[last] == b')' => !self.opening(last).and_then(|open| self.before(open)).is_some_and(|p| {
+                let start = (0..=p).rev().take_while(|&i| is_word(self.b[i])).last().unwrap_or(p);
+                matches!(&self.text[start..=p], "if" | "while" | "for")
+            }),
+            _ => self.b[last] == b']',
         };
         ends.then_some(last + 1)
     }
@@ -450,8 +455,10 @@ impl<'s> Scan<'s> {
     fn member(&self, at: usize, class: &str, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) {
         let mut i = at;
         let mut modifiers = false;
+        let mut abstract_ = false;
         loop {
             if self.b.get(i) == Some(&b'@') && self.starts_word(i + 1) {
+                let from = i;
                 let end = self.word_end(i + 1);
                 if &self.text[i + 1..end] == "interface" {
                     return;
@@ -461,6 +468,12 @@ impl<'s> Scan<'s> {
                     let Some(close) = self.matching(i) else { return };
                     i = self.skip_spaces(close + 1);
                 }
+                // `static @PackageScope String tag()`: the grammar reads annotations only first.
+                if modifiers && !self.text[from..i].contains('\n') {
+                    edits.push(self.blank(from, i));
+                    edits.push((at, at, format!("{} ", self.text[from..i].trim_end())));
+                }
+                modifiers = true;
                 continue;
             }
             if !self.starts_word(i) {
@@ -476,6 +489,7 @@ impl<'s> Scan<'s> {
                 edits.push(self.blank(i, end));
             }
             modifiers = true;
+            abstract_ |= word == "abstract";
             i = self.skip(end);
         }
         if modifiers && self.starts_word(i) && !self.b[i].is_ascii_uppercase() {
@@ -486,11 +500,11 @@ impl<'s> Scan<'s> {
                 Some(b'=') => self.b.get(after + 1) != Some(&b'='),
                 Some(c) => matches!(c, b';' | b'\n' | b'\r' | b'}') || self.kind[after] == Byte::Comment,
             };
-            // `private weigh(Crate c) { ... }`
+            // `private weigh(Crate c) { ... }`, and `abstract weigh(Crate c)` with no body
             let method = self.b.get(after) == Some(&b'(')
                 && self.matching(after).is_some_and(|close| {
                     let next = self.skip(close + 1);
-                    self.b.get(next) == Some(&b'{') || self.text[next..].starts_with("throws")
+                    self.b.get(next) == Some(&b'{') || self.text[next..].starts_with("throws") || abstract_
                 });
             if (field || method) && !KEYWORDS.contains(&&self.text[i..end]) && !is_plain_type(&self.text[i..end]) {
                 edits.push((i, i, "def ".into()));
@@ -1231,6 +1245,22 @@ impl<'s> Scan<'s> {
         }
     }
 
+    /// `def all = { load() }()` runs the closure at once. The grammar does not read the call, and
+    /// its brackets are taken out: the closure keeps its code. Gives whether the closure at `open`
+    /// is one.
+    fn called_at_once(&self, open: usize, edits: &mut Vec<(usize, usize, String)>) -> bool {
+        if self.before(open).is_none_or(|p| !self.assigns(p)) {
+            return false;
+        }
+        let Some(close) = self.matching(open) else { return false };
+        let call = self.skip_spaces(close + 1);
+        if self.b.get(call) != Some(&b'(') || self.b.get(self.skip_spaces(call + 1)) != Some(&b')') {
+            return false;
+        }
+        edits.push(self.blank(call, self.skip_spaces(call + 1) + 1));
+        true
+    }
+
     /// Whether the `=` at `at` assigns, and is no part of `==`, `!=`, `<=`, `+=` or `=~`
     fn assigns(&self, at: usize) -> bool {
         self.code(at)
@@ -1527,6 +1557,7 @@ fn rewrite(source: &str) -> (String, Aside) {
             }
             b'-' if b.get(i + 1) == Some(&b'>') => scan.lambda(i, &mut edits, &mut late),
             b'=' if scan.assigned_value(i) => edits.push((i, i + 1, "?:".into())),
+            b'{' if scan.called_at_once(i, &mut edits) => depth += 1,
             // A line that goes on after `\`
             b'\\' if matches!(b.get(i + 1), Some(b'\n' | b'\r')) => edits.push((i, i + 1, " ".into())),
             b'(' if let Some(_) = scan.cast(i, &mut edits, &mut aside) => nest += 1,
@@ -1581,6 +1612,8 @@ fn rewrite(source: &str) -> (String, Aside) {
                 }
             }
             "for" => scan.for_loop(i, end, &mut edits, &mut aside),
+            // `_ | name` in the table of a test of Spock, and `{ _ -> 1 }`: the grammar reads no `_`.
+            "_" => edits.push((i, end, "__".into())),
             "new" => {
                 scan.new_array(i, end, &mut edits);
                 next = scan.new_types(end, &mut edits, &mut aside);
@@ -2914,6 +2947,9 @@ mod tests {
             "class Hold {\n    static Hold of(Object ... crates) { null }\n    static final Map<String, Class<? extends Crate>> KINDS = [:]\n    def f() { crates.each { URL url -> 1 }; crates.sort { Map.Entry<String, Integer> e -> e.value } }\n}\n",
             "def f(Hold hold) {\n    def c = hold.crates[0] = new Crate()\n    hold.name = hold.port = 'north'\n    hold.put('tea', c = new Crate(), d = [], e = [])\n    def n = hold.full ? hold.name = 'x' : 'y'\n    return hold.last = c\n}\n",
             "def f(int kilos = 2, String name = 'tea') {\n    for (int i = 0; i < kilos; i++) { load(i) }\n    Map<String, ?> m = [:]\n}\n",
+            "abstract class Hold {\n    abstract load( String name );\n    abstract protected lash( Rope rope )\n    static @PackageScope String tag(name) { 1 }\n    @PackageScope port\n}\n",
+            "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
+            "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];
         for code in shapes {
