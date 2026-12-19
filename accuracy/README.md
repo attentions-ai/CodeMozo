@@ -85,12 +85,14 @@ with these arguments after the image name.
 | `go` | go | `/corpus /out` | |
 | `java` | java | `/corpus /out` | |
 | `kotlin` | kotlin | `/corpus /out` | Reads the Java files beside the Kotlin ones. Writes `twins.tsv` too. |
+| `objc` | objc | `/corpus /out` | Needs Apple's SDK; see below. Run `judges/objc/prepare.sh <corpus>` after fetching. |
 | `pb` | pb | `/corpus /out` | Reads `.pbl` libraries with its own reader, `pbl.py`. |
 | `php` | php | `/corpus /out` | The code must be at `/corpus`. |
 | `ruby` | ruby | `/corpus /out` | Keeps Sorbet's answers in `/out/answers.json`. Delete it to ask Sorbet again. |
 | `rust` | rust | see below | Two steps. |
 | `scala` | scala | `/corpus /out` | Scala 2.13. Run `judges/scala/prepare.sh <corpus>` after fetching. |
 | `swift` | swift | `/corpus /out /work` | Add `--tmpfs /work:size=4g,exec`. `JOBS=n` sets how many files are checked at once. |
+| `lua` | lua | `/corpus /out /work` | Add `--tmpfs /work:size=2g`. LuaLS finds a module from the top of a repository and its folders `lua`, `src` and `lib`. |
 | `ts` | ts, js | `/corpus /out` | The same judge for TypeScript and JavaScript. |
 | `python` | python | see below | Jedi. |
 
@@ -113,6 +115,23 @@ A header that a build would write is taken from its prebuilt copy (`.h.prebuilt`
 expanded. A repository often keeps code for other Scala versions and platforms in folders as `src-3` or
 `src-js`. `judges/scala/prepare.sh` deletes those folders, so that each class is defined once. The judge
 leaves out the files that the compiler cannot read or that define a class twice, and says which.
+
+**Objective-C.** The judge parses each `.m` file with libclang, for iOS, and again for macOS when it has
+many errors for iOS. It needs the headers of Apple's SDKs, which are not in the image. On a Mac with Xcode,
+copy them to a folder that Docker can read, as `$W/sdk`, and mount it read-only. XCTest is only needed for
+the tests.
+
+```sh
+mkdir -p $W/sdk/ios-tests $W/sdk/mac-tests
+ditto "$(xcrun --sdk iphoneos --show-sdk-path)" $W/sdk/ios
+ditto "$(xcrun --sdk macosx --show-sdk-path)" $W/sdk/mac
+ditto "$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer/Library/Frameworks/XCTest.framework" $W/sdk/ios-tests/XCTest.framework
+ditto "$(xcrun --sdk macosx --show-sdk-platform-path)/Developer/Library/Frameworks/XCTest.framework" $W/sdk/mac-tests/XCTest.framework
+docker run --rm --network none -v $W/corpus/objc:/corpus:ro -v $W/sdk:/sdk:ro -v $W/judged/objc:/out codezen-judge-objc /corpus /out
+```
+
+A framework puts its headers in one folder, so `#import <CocoaAsyncSocket/GCDAsyncSocket.h>` is read as the
+header `GCDAsyncSocket.h` of the repository CocoaAsyncSocket, and `@import Kit;` as `#import <Kit/Kit.h>`.
 
 **Rust.** rust-analyzer needs the crates that the code depends on. The first step downloads them, with
 network. It only downloads; nothing is built or run. The second step runs with no network.

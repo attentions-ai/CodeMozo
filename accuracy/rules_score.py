@@ -16,6 +16,10 @@ of the target). The code itself is the judge, by rules that know nothing of any 
            leaves the file. SHEET=<file> writes a sample of these for a hand check, and LABELS=<file>
            reads the checks back.
 
+Elixir writes three uses without the name that they mean, and the rules read them as the code does:
+`use Ship` calls `__using__` of the module Ship, `alias Harbor.Ship, as: S` makes `S` mean Ship, and
+`%__MODULE__{}` makes the struct of the module that the line is in.
+
 Recall is counted on the calls that are clearly right: those of all tools together, by these rules
 and by the hand checks.
 
@@ -201,8 +205,64 @@ def selector(name, f, line):
             return first
     return name
 
+def module_at(f, line):
+    """Elixir: the full name of the module that a line is in, from the `defmodule` lines above it.
+    A module whose `end`, as far in as its `defmodule`, comes before the line is not around it."""
+    names, indent = [], None
+    for n in range(line, 0, -1):
+        t = text(f, n)
+        m = re.match(r"(\s*)defmodule\s+([\w.]+)", t)
+        if indent is None:
+            indent = len(t) - len(t.lstrip()) + (1 if m else 0)
+        if m and len(m.group(1)) < indent:
+            closed = re.compile(re.escape(m.group(1)) + r"end\b")
+            if any(closed.match(text(f, k)) for k in range(n + 1, line)):
+                continue
+            names.insert(0, m.group(2))
+            indent = len(m.group(1))
+    return ".".join(names)
+
+as_names = {}
+def aliases(f):
+    """Elixir: what each `alias Harbor.Ship, as: S` of a file names, as {"S": "Harbor.Ship"}"""
+    if f not in as_names:
+        text(f, 1)
+        whole = "\n".join(cache[f])
+        as_names[f] = {a: x for x, a in re.findall(r"\balias\s+([\w.]+)\s*,\s*as:\s*([A-Z]\w*)", whole)}
+    return as_names[f]
+
+def same_module(written, full):
+    """Whether `Ship` or `Harbor.Ship`, as the code writes it, can name the module `Harbor.Ship`"""
+    return bool(full) and (full == written or full.endswith("." + written) or written.endswith("." + full))
+
+def elixir(c):
+    """Elixir: the verdict for a use written without the name that it means, or None"""
+    f, line, name, tf, tl = c
+    t = text(f, line)
+    m = re.match(r"\s*use\s+([A-Z][\w.]*)", t)
+    if name == "__using__" and m:
+        written = aliases(f).get(m.group(1), m.group(1))
+        if not re.match(r"\s*defmacro\s+__using__\b", text(tf, tl)):
+            return "wrong", "no such definition there"
+        if same_module(written, module_at(tf, tl)):
+            return "right", "use of the module of the target"
+        return "wrong", "use of another module"
+    target = re.match(r"\s*defmodule\s+([\w.]+)", text(tf, tl))
+    if not target or "%" not in t:
+        return None
+    if "%__MODULE__" in t and tf == f and module_at(f, line) == module_at(tf, tl):
+        return "right", "struct of the module that the line is in"
+    for w in re.findall(r"%([A-Z]\w*)\s*\{", t):
+        if w in aliases(f) and aliases(f)[w].split(".")[-1] == name and same_module(aliases(f)[w], module_at(tf, tl)):
+            return "right", "struct of the module that an alias names"
+    return None
+
 def judge(c):
     f, line, name, tf, tl = c
+    if LANG == "elixir" and name and not word(name, text(f, line)):
+        verdict = elixir(c)
+        if verdict:
+            return verdict
     if LANG == "objc" and name and not word(name, text(f, line)):
         name = selector(name, f, line)
         if name != c[2]:

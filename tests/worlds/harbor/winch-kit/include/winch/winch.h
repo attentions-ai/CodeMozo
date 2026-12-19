@@ -34,6 +34,14 @@ private:
     int power_;
 };
 
+// The old name of the drum, which code written for it still uses
+typedef Drum Spool;  // => ref ::Drum
+
+class HandSpool : public Spool {  // => ref ::Spool; inherits ::Drum
+public:
+    int wind() { return haul(1) + turns(); }  // => call src/winch.cpp::Drum.haul; call ::Drum.turns
+};
+
 Drum *strongest(const std::vector<Drum *> &drums);  // => ref ::Drum
 
 namespace detail {
