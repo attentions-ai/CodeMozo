@@ -2,7 +2,7 @@
 //!
 //! The linker finds Swift code by module, as it finds Java code by package:
 //! - a module is the folder of a SwiftPM target, as `JettyKit` in `Sources/JettyKit/Jetty.swift`, or
-//!   else the first folder of the file. Its files see each other's names without an import, and
+//!   the folder that its `path:` names in `Package.swift`, or else the first folder of the file. Its files see each other's names without an import, and
 //!   `import JettyKit` brings in its names elsewhere;
 //! - a method gets `this` as its first parameter, and `self` is `this`. A `static` or `class` member
 //!   is marked `classmethod`;
@@ -34,7 +34,7 @@ pub static SPEC: Spec = Spec {
     name: "Swift",
     claims: |name| name.ends_with(".swift"),
     skip: |path, file| is_manifest(path) || large(file),
-    read: |source, cx| one(read(source, &module_of(cx.path, cx.repo))),
+    read: |source, cx| one(read(source, &module_of(cx.path, cx.repo, cx.swift_targets))),
     builtin: |name| BUILTINS.contains(&name),
     // A file's imports count in that file only.
     hides: |_, outside| outside,
@@ -56,9 +56,14 @@ fn is_manifest(path: &str) -> bool {
     name == "Package.swift" || name.starts_with("Package@swift")
 }
 
-/// The module of a file: the folder of its SwiftPM target, as `JettyKit` in
+/// The module of a file: the SwiftPM target whose `path:` names a folder that holds it, as
+/// `JettyCleats` for `Sources/Cleats/Cleat.swift`; else the folder of its target, as `JettyKit` in
 /// `Sources/JettyKit/Jetty.swift`, or else its first folder, or else the repository
-pub fn module_of(path: &str, repo: &str) -> String {
+pub fn module_of(path: &str, repo: &str, targets: &[(String, String)]) -> String {
+    let holds = |folder: &str| folder.is_empty() || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+    if let Some((_, name)) = targets.iter().filter(|(folder, _)| holds(folder)).max_by_key(|(folder, _)| folder.len()) {
+        return name.clone();
+    }
     let parts: Vec<&str> = path.split('/').collect();
     let folders = &parts[..parts.len().saturating_sub(1)];
     let target = folders.iter().position(|f| matches!(*f, "Sources" | "Tests")).and_then(|at| folders.get(at + 1));
@@ -1703,10 +1708,15 @@ mod tests {
 
     #[test]
     fn a_module_is_the_folder_of_its_target() {
-        assert_eq!(module_of("Sources/JettyKit/Jetty.swift", "jetty-kit"), "JettyKit");
-        assert_eq!(module_of("Packages/Dock/Tests/DockTests/A.swift", "x"), "DockTests");
-        assert_eq!(module_of("App/Views/Main.swift", "x"), "App");
-        assert_eq!(module_of("main.swift", "x"), "x");
+        assert_eq!(module_of("Sources/JettyKit/Jetty.swift", "jetty-kit", &[]), "JettyKit");
+        assert_eq!(module_of("Packages/Dock/Tests/DockTests/A.swift", "x", &[]), "DockTests");
+        assert_eq!(module_of("App/Views/Main.swift", "x", &[]), "App");
+        assert_eq!(module_of("main.swift", "x", &[]), "x");
+        // A target whose `path:` names its folder
+        let targets = [("Sources/Cleats".to_string(), "JettyCleats".to_string()), ("Sources/Cleats/Horn".to_string(), "Horn".to_string())];
+        assert_eq!(module_of("Sources/Cleats/Cleat.swift", "x", &targets), "JettyCleats");
+        assert_eq!(module_of("Sources/Cleats/Horn/Horn.swift", "x", &targets), "Horn");
+        assert_eq!(module_of("Sources/CleatsMore/A.swift", "x", &targets), "CleatsMore");
         assert!(is_manifest("Package.swift") && is_manifest("sub/Package@swift-5.9.swift") && !is_manifest("Packages.swift"));
     }
 
