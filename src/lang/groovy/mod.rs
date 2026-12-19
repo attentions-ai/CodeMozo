@@ -603,6 +603,65 @@ impl<'s> Scan<'s> {
         edits.push((close + 1, close + 1, ")".into()));
     }
 
+    /// `println kilos/2` is written `println(kilos/2)`: in the arguments of a call without
+    /// brackets, the grammar reads a `/` as the start of a pattern, which takes the code after it.
+    /// `at` and `end` are the first name of the call, at the start of a statement.
+    fn command(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
+        let starts = self.before(at).is_none_or(|p| {
+            matches!(self.b[p], b'{' | b';') || self.line_of(p) < self.line_of(at) || self.b[p] == b'>' && p > 0 && self.b[p - 1] == b'-'
+        });
+        if !starts || &self.text[at..end] == "yield" {
+            return;
+        }
+        let mut name_end = end;
+        while self.b.get(name_end) == Some(&b'.') && self.starts_word(name_end + 1) {
+            name_end = self.word_end(name_end + 1);
+        }
+        let arg = self.skip_spaces(name_end);
+        if arg == name_end || arg >= self.b.len() {
+            return;
+        }
+        let c = self.b[arg];
+        let text = self.kind[arg] == Byte::Text && matches!(c, b'\'' | b'"');
+        if !text && !(self.code(arg) && (c.is_ascii_alphanumeric() || c == b'_')) {
+            return;
+        }
+        // `x in list`, `x as T` and `int n = ...` are no calls.
+        if self.starts_word(arg) {
+            let word_end = self.word_end(arg);
+            let next = self.skip_spaces(word_end);
+            if KEYWORDS.contains(&&self.text[arg..word_end]) || self.b.get(next) == Some(&b'=') && self.b.get(next + 1) != Some(&b'=') {
+                return;
+            }
+        }
+        let mut depth = 0i32;
+        let mut divides = false;
+        let mut i = arg;
+        while i < self.b.len() {
+            if self.code(i) {
+                match self.b[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' if depth == 0 => break,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b';' | b'\n' if depth == 0 => break,
+                    b'/' if depth == 0 => divides = true,
+                    _ => {}
+                }
+            } else if self.b[i] == b'\n' && depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+        let Some(last) = (arg..i).rev().find(|&j| self.kind[j] != Byte::Comment && !self.b[j].is_ascii_whitespace()) else { return };
+        // The arguments go on, on the next line.
+        let goes_on = self.code(last) && !is_word(self.b[last]) && !matches!(self.b[last], b')' | b']' | b'}');
+        if !divides || depth != 0 || goes_on {
+            return;
+        }
+        edits.push((name_end, name_end + 1, "(".into()));
+        edits.push((last + 1, last + 1, ")".into()));
+    }
+
     /// `for (Crate c : crates)` and `for (Crate c in crates)` are written `for (c in crates)`, and
     /// the type is kept aside.
     fn for_loop(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>, aside: &mut Aside) {
@@ -1514,6 +1573,7 @@ fn rewrite(source: &str) -> (String, Aside) {
                     next = end;
                 } else {
                     scan.closure_call(i, end, &mut edits);
+                    scan.command(i, end, &mut edits);
                 }
             }
             _ => {}
@@ -2778,6 +2838,7 @@ mod tests {
             "def f(List<Crate> crates) { crates.stream().map(Crate::weight).map(String::valueOf) }\n",
             "def f(Object x) {\n    if (x instanceof List<Crate>) { 1 }\n    if (x in List<Crate>) { 2 }\n}\n",
             "class Hold {\n    static Hold of(Object ... crates) { null }\n    static final Map<String, Class<? extends Crate>> KINDS = [:]\n    def f() { crates.each { URL url -> 1 }; crates.sort { Map.Entry<String, Integer> e -> e.value } }\n}\n",
+            "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];
         for code in shapes {
             let m = read(code).unwrap();
