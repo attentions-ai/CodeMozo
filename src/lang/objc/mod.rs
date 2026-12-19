@@ -1077,7 +1077,21 @@ impl<'s> Reader<'s> {
             "switch_statement" => {
                 let subject = node.child_by_field_name("condition").map_or(plain(line), |c| self.expr(c));
                 out.push(Stmt::Expr(subject));
-                out.extend(self.body_of(node.child_by_field_name("body")));
+                // Each case is a branch of its own: its `break` ends it, and not the code after the switch.
+                let mut cases = Vec::new();
+                for child in node.child_by_field_name("body").map(children).unwrap_or_default() {
+                    let mut case = Vec::new();
+                    self.statement(child, &mut case);
+                    match (child.kind(), cases.last_mut()) {
+                        ("case_statement", _) | (_, None) => cases.push(case),
+                        (_, Some(last)) => last.extend(case),
+                    }
+                }
+                let mut other = Vec::new();
+                for case in cases.into_iter().rev() {
+                    other = vec![Stmt::If { test: plain(line), body: case, other }];
+                }
+                out.extend(other);
             }
             "case_statement" => {
                 for child in children(node) {
