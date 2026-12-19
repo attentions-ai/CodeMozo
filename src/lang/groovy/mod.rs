@@ -619,6 +619,8 @@ impl<'s> Scan<'s> {
 
     /// `println kilos/2` is written `println(kilos/2)`: in the arguments of a call without
     /// brackets, the grammar reads a `/` as the start of a pattern, which takes the code after it.
+    /// `plugins.apply RopePlugin` is written `plugins.apply(RopePlugin)`: the grammar reads the
+    /// class and the first name of the next line as a declaration.
     /// `at` and `end` are the first name of the call, at the start of a statement.
     fn command(&self, at: usize, end: usize, edits: &mut Vec<(usize, usize, String)>) {
         let starts = self.before(at).is_none_or(|p| {
@@ -669,7 +671,8 @@ impl<'s> Scan<'s> {
         let Some(last) = (arg..i).rev().find(|&j| self.kind[j] != Byte::Comment && !self.b[j].is_ascii_whitespace()) else { return };
         // The arguments go on, on the next line.
         let goes_on = self.code(last) && !is_word(self.b[last]) && !matches!(self.b[last], b')' | b']' | b'}');
-        if !divides || depth != 0 || goes_on {
+        let class = self.b[arg].is_ascii_uppercase() && self.starts_word(arg) && self.word_end(arg) == last + 1;
+        if !(divides || class) || depth != 0 || goes_on {
             return;
         }
         edits.push((name_end, name_end + 1, "(".into()));
@@ -2950,6 +2953,7 @@ mod tests {
             "abstract class Hold {\n    abstract load( String name );\n    abstract protected lash( Rope rope )\n    static @PackageScope String tag(name) { 1 }\n    @PackageScope port\n}\n",
             "def f(Object x) {\n    if( x )\n        ((Map) x).clear()\n    else if( x instanceof List )\n        ((List) x).clear()\n}\n",
             "class Hold {\n    @Lazy\n    private List<Crate> all = { load() }()\n    static final Hold EMPTY = { new Hold() } ()\n    def f() {\n        expect:\n        hold.lash(name)\n        where:\n        _ | name\n        _ | 'tea'\n    }\n}\n",
+            "def f(Project project) {\n    project.plugins.apply harbor.kit.RopePlugin\n    project.plugins.apply KnotPlugin\n\n    project.plugins.apply BendPlugin\n}\n",
             "def f(int kilos) {\n    println kilos/2\n    crates.each { log.info it.kilos/2; lashed++ }\n    crates.findAll { it.name =~ ~/te.*/ }\n}\n",
         ];
         for code in shapes {
