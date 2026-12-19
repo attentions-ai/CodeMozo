@@ -986,6 +986,7 @@ impl<'s> Reader<'s> {
         let all: Vec<Node> = node.children(&mut cursor).collect();
         let of_class = all.first().is_some_and(|c| self.text(*c) == "+");
         let mut returns = None;
+        let mut says_id = false;
         let mut selector = String::new();
         let mut first: Option<String> = None;
         let mut at = None;
@@ -995,6 +996,7 @@ impl<'s> Reader<'s> {
         for c in &all {
             match c.kind() {
                 "method_type" if first.is_none() && returns.is_none() => {
+                    says_id = self.text(*c).trim_matches(|ch: char| ch == '(' || ch == ')' || ch.is_whitespace()) == "id";
                     returns = Some(self.type_of(*c, &mut Vec::new())).filter(|r| r.kind != ExprKind::Plain);
                 }
                 // A part of the selector, or a word after its last part, as a macro, which is none
@@ -1020,6 +1022,12 @@ impl<'s> Reader<'s> {
         }
         if selector.is_empty() {
             selector = first.unwrap_or_default();
+        }
+        // An init, or an alloc or new of the class, that gives back `id` gives back an object of its
+        // class, as the compiler says. `initWithName:` is an init, and `initialize` is not.
+        let family = |word: &str| selector.trim_start_matches('_').strip_prefix(word).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()));
+        if says_id && if of_class { family("alloc") || family("new") } else { family("init") } {
+            returns = Some(self.named_type("instancetype", line));
         }
         let mut decorators = Vec::new();
         if of_class {
