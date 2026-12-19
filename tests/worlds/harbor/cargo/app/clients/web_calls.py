@@ -40,6 +40,11 @@ def customs(body: dict) -> dict:
     return httpx.post(settings.customs_api_url, json=body).json()  # => ref app/config.py::settings  ??; field app/config.py::Settings.customs_api_url
 
 
+def weigh_here() -> dict:
+    # The address is only a host, which says nothing of whose it is. CodeZen asks about the host.
+    return httpx.post("http://localhost:8040/crate_weight/measure").json()  # ??
+
+
 def tides() -> dict:
     return httpx.get(f"{settings.tides_url}/tides/today").json()  # => ref app/config.py::settings  ??; field app/config.py::Settings.tides_url
 
