@@ -34,6 +34,14 @@ export async function getHold(id: number): Promise<Hold> {  // => ref ::Hold
   return res.json();
 }
 
+// A client made with a path alone sends to the address of the page too.
+const pageApi = axios.create({ baseURL: '/api' });
+
+export async function getHoldOfPage(id: number): Promise<Hold> {  // => ref ::Hold
+  const { data } = await pageApi.get(`/holds/${id}`);  // ?? ref ::pageApi
+  return data;
+}
+
 export interface Crew {
   captain: string;  // => field manifest-api:app/main.py::Crew.captain
 }

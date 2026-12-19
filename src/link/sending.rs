@@ -737,10 +737,11 @@ impl<'a> Linker<'a> {
                 let mut why = url.why.clone();
                 why.push(step.clone());
                 let mut base = client.map(|(_, base)| base.clone()).unwrap_or_default();
-                // In a browser, `/ships/1` goes to the address of the page.
-                let relative = matches!(text.0.first(), Some(Piece::Known(t)) if t.starts_with('/'));
-                if script && base.0.is_empty() && relative {
-                    base = Text::unknown(self.n.world.files[env.file].repo, PAGE_ADDRESS);
+                // In a browser, `/ships/1` goes to the address of the page, and so does a client made
+                // with `/api`.
+                let relative = |t: &Text| matches!(t.0.first(), Some(Piece::Known(t)) if t.starts_with('/') && !t.starts_with("//"));
+                if script && (base.0.is_empty() && relative(text) || relative(&base)) {
+                    base = Text::unknown(self.n.world.files[env.file].repo, PAGE_ADDRESS).then(&base);
                 }
                 let send = Send { method: method.clone(), base, url: text.clone(), likely: url.likely, why };
                 self.send(send, line, env);

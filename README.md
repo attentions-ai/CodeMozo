@@ -178,7 +178,8 @@ class of the code that inherits from FastAPI's, as `class LampRouter(APIRouter)`
 JavaScript and TypeScript with `fetch`, axios and Angular's `HttpClient`. The fields of what a route
 answers are linked to the fields of the type that the page reads the answer as, so removing a field
 from an answer reaches the page that reads it. A path alone, as `fetch("/api/ships/1")`, goes to the
-address of the page, which CodeZen asks about.
+address of the page, which CodeZen asks about, and so does a client made with one, as
+`axios.create({ baseURL: "/api" })`.
 
 API contracts in OpenAPI (also called Swagger), in YAML or JSON, are read too. Each operation, as
 `GET /ships/{id}`, is linked to the route of its repository that serves it, so `breaks` on an operation shows
