@@ -199,6 +199,10 @@ pub struct Names<'a> {
     c_seen: RefCell<HashMap<FileId, Rc<HashSet<FileId>>>>,
     /// C: the file that each `#include` of a folder means, found once
     c_found: RefCell<HashMap<(RepoId, String, String), Where>>,
+    /// Lua: the files of each module name, as `ship` for `ship.lua` and `ship/init.lua`
+    lua_files: HashMap<String, Vec<FileId>>,
+    /// Lua: the file that each `require` of a folder means, found once
+    lua_found: RefCell<HashMap<(RepoId, String, String), Where>>,
     /// Rust: how deep the search for a path goes, which a module that passes on its own names
     /// with `use` could make endless
     rust_depth: std::cell::Cell<usize>,
@@ -241,6 +245,12 @@ fn c_is_static(s: &Symbol) -> bool {
     s.defs.iter().any(|d| matches!(d, Def::Function(f) if f.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == crate::lang::c::STATIC))))
 }
 
+/// Whether a file of the language gives the code that imports it one value, its name `default`:
+/// JavaScript's `module.exports`, and what a Lua file returns
+pub fn gives_one_value(lang: Lang) -> bool {
+    matches!(lang.spec().modules, Modules::Script | Modules::Lua)
+}
+
 pub fn address<T>(item: &T) -> usize {
     std::ptr::from_ref(item) as usize
 }
@@ -278,6 +288,8 @@ impl<'a> Names<'a> {
             c_reach: RefCell::default(),
             c_seen: RefCell::default(),
             c_found: RefCell::default(),
+            lua_files: HashMap::new(),
+            lua_found: RefCell::default(),
             rust_depth: std::cell::Cell::new(0),
             rust_busy: RefCell::new(HashSet::new()),
         };
@@ -323,6 +335,7 @@ impl<'a> Names<'a> {
             names.tables(id, symbol);
         }
         names.c_file_names();
+        names.lua_file_names();
         names.namespaces();
         names.rust_modules();
         names.ruby_classes();
@@ -423,6 +436,22 @@ impl<'a> Names<'a> {
         for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| c_like(f)) {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
             self.c_files.entry(name).or_default().push(id);
+        }
+    }
+
+    /// Lua: the files by the name of the module they are: `ship` for `ship.lua` and for
+    /// `ship/init.lua`, which is also `init`
+    fn lua_file_names(&mut self) {
+        let lua = |f: &crate::world::File| f.lang.spec().modules == Modules::Lua && f.within.is_empty();
+        for (id, file) in self.world.files.iter().enumerate().filter(|(_, f)| lua(f)) {
+            let mut parts = file.path.trim_end_matches(".lua").rsplit('/');
+            let last = parts.next().unwrap_or_default().to_string();
+            if last == "init"
+                && let Some(folder) = parts.next()
+            {
+                self.lua_files.entry(folder.to_string()).or_default().push(id);
+            }
+            self.lua_files.entry(last).or_default().push(id);
         }
     }
 
@@ -569,6 +598,61 @@ impl<'a> Names<'a> {
             Some(f) => found(Target::File(*f)),
             None => found(Target::Outside(spec.to_string())),
         }
+    }
+
+    /// Lua: the file that `require("a.b")` names: `a/b.lua` or `a/b/init.lua`, at the top of a
+    /// repository or in a folder `lua`, `src` or `lib`, as Lua finds it on its search path. One of the
+    /// same repository comes first, the nearest to the file; then one of another repository that is
+    /// not a test. Any other module is outside the code, as Lua's own `string`.
+    pub fn lua_module(&self, file: FileId, spec: &str) -> Where {
+        let from = &self.world.files[file];
+        // The file itself, for a name that it gives to another of its own, as its `default`
+        if spec.is_empty() {
+            return Where::Found(vec![Found { target: Target::File(file), likely: false, steps: Vec::new() }]);
+        }
+        let key = (from.repo, from.dir().to_string(), spec.to_string());
+        if let Some(known) = self.lua_found.borrow().get(&key) {
+            return known.clone();
+        }
+        let found = self.lua_module_new(file, spec);
+        self.lua_found.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn lua_module_new(&self, file: FileId, spec: &str) -> Where {
+        let from = &self.world.files[file];
+        let path = spec.replace('.', "/");
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let ends = [format!("{path}.lua"), format!("{path}/init.lua")];
+        // Lua looks for a module from a root: the top of the repository, or a folder `lua` (as
+        // Neovim's), `src` or `lib`. So `require("notify")` never finds `lua/noice/source/notify.lua`.
+        let fits = |f: &FileId| {
+            let p = &self.world.files[*f].path;
+            ends.iter().any(|end| {
+                p == end
+                    || p.strip_suffix(end.as_str()).and_then(|root| root.strip_suffix('/')).is_some_and(|root| {
+                        matches!(root.rsplit('/').next(), Some("lua" | "src" | "lib"))
+                    })
+            })
+        };
+        // A file never requires itself, as `plugin/dock.lua` that requires `dock`.
+        let all: Vec<FileId> =
+            self.lua_files.get(name).into_iter().flatten().copied().filter(|f| *f != file && fits(f)).collect();
+        let mine: Vec<FileId> = all.iter().copied().filter(|f| self.world.files[*f].repo == from.repo).collect();
+        let pick: Vec<FileId> = match mine.is_empty() {
+            true => all.into_iter().filter(|f| !self.world.files[*f].is_test).collect(),
+            false => mine,
+        };
+        let near = |f: &FileId| {
+            let to = &self.world.files[*f];
+            let same = from.dir().split('/').zip(to.dir().split('/')).take_while(|(a, b)| a == b).count();
+            (same, std::cmp::Reverse(to.path.len()), std::cmp::Reverse(*f))
+        };
+        let target = match pick.iter().max_by_key(|f| near(f)) {
+            Some(f) => Target::File(*f),
+            None => Target::Outside(spec.to_string()),
+        };
+        Where::Found(vec![Found { target, likely: false, steps: Vec::new() }])
     }
 
     /// C: the repositories whose headers the file includes, itself or through other headers
@@ -1817,9 +1901,9 @@ impl<'a> Names<'a> {
                 Target::Symbol(_) => Vec::new(),
             };
             // `import ship from "./ship"` of a file with no default export gives the whole file, as
-            // `module.exports` does.
+            // `module.exports` does. So does a Lua file that returns no name of its own.
             let inner = match (&place.target, inner.is_empty() && name == "default") {
-                (Target::File(f), true) if self.world.files[*f].lang == Lang::TypeScript => {
+                (Target::File(f), true) if gives_one_value(self.world.files[*f].lang) => {
                     vec![Found { target: place.target.clone(), likely: false, steps: Vec::new() }]
                 }
                 _ => inner,
@@ -1880,6 +1964,7 @@ impl<'a> Names<'a> {
         match spec.modules {
             Modules::Script => return self.script_module(file, dotted),
             Modules::Dart => return self.dart_module(file, dotted),
+            Modules::Lua => return self.lua_module(file, dotted),
             Modules::Crate => return self.rust_module(file, dotted),
             // C++ names its namespaces as imports too.
             Modules::Include if !spec.spaces || up != crate::lang::c::SPACE && up != crate::lang::c::OWN => return self.c_include(file, dotted),

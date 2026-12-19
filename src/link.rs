@@ -666,6 +666,29 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// What a `require` written inside an expression imports: the file, or in Lua what the file
+    /// returns, its name `default`, as `local x = require("a")` imports it. A Lua file that returns no
+    /// name of its own is imported whole.
+    fn required(&self, file: FileId, place: &Where) -> Where {
+        let Where::Found(found) = place else { return place.clone() };
+        if self.n.world.files[file].lang.spec().modules != crate::lang::Modules::Lua {
+            return place.clone();
+        }
+        let mut out = Vec::new();
+        for f in found {
+            if let Target::File(target) = f.target {
+                let mut given = self.n.lookup_exported(target, "default");
+                given.retain(|g| g.target != Target::File(target));
+                if !given.is_empty() {
+                    out.extend(given);
+                    continue;
+                }
+            }
+            out.push(f.clone());
+        }
+        Where::Found(out)
+    }
+
     fn bind_import(&mut self, env: &mut Env<'a>, name: &str, place: Where, line: Line) {
         let Where::Found(mut found) = place else { return };
         for f in &mut found {
@@ -2127,7 +2150,7 @@ impl<'a> Linker<'a> {
             }
             Require(spec) => {
                 let place = self.n.module(env.file, 0, spec);
-                self.import(env, place.clone(), spec, e.line);
+                self.import(env, self.required(env.file, &place), spec, e.line);
                 let Where::Found(found) = place else { return Vec::new() };
                 self.found(found, Role::Base, e.line, env)
             }
@@ -2970,7 +2993,7 @@ impl<'a> Linker<'a> {
                     if found.is_empty() {
                         found = self.n.submodule(&Target::File(*file), name);
                     }
-                    if found.is_empty() && self.n.world.files[*file].lang == Lang::TypeScript {
+                    if found.is_empty() && gives_one_value(self.n.world.files[*file].lang) {
                         // `module.exports = ship`, then `require("./ship").sail`
                         let default = self.module_default(one(alt.ty.clone()), line, env);
                         let same = matches!(&default[..], [Alt { ty: Ty::Module(f), .. }] if f == file);
@@ -3107,7 +3130,7 @@ impl<'a> Linker<'a> {
         out
     }
 
-    /// A JavaScript module used as a value means what it exports as `default`, which can be
+    /// A JavaScript or Lua module used as a value means what it exports as `default`, which can be
     /// another module that exports its own.
     fn module_default(&mut self, val: Val, line: Line, env: &mut Env<'a>) -> Val {
         let mut out = Vec::new();
@@ -3115,7 +3138,7 @@ impl<'a> Linker<'a> {
             let mut alt = alt;
             let mut seen = Vec::new();
             while let Ty::Module(file) = alt.ty {
-                if self.n.world.files[file].lang != Lang::TypeScript || seen.contains(&file) {
+                if !gives_one_value(self.n.world.files[file].lang) || seen.contains(&file) {
                     break;
                 }
                 seen.push(file);
