@@ -263,6 +263,18 @@ elixir elixir-ecto/db_connection 547fafe0f093
 elixir elixir-ecto/ecto 46764280e844
 elixir elixir-ecto/ecto_sql d906cbf551a0
 
+# Lua: Neovim plugins. All use plenary.nvim, its code or its tests, but noice.nvim. neo-tree.nvim and
+# noice.nvim use nui.nvim, noice.nvim uses nvim-notify, and telescope-file-browser.nvim, harpoon,
+# noice.nvim and nvim-notify use telescope.nvim. harpoon is its harpoon2 branch.
+lua nvim-lua/plenary.nvim 74b06c6c75e4
+lua nvim-telescope/telescope.nvim 1e1bab730218
+lua nvim-telescope/telescope-file-browser.nvim 3610dc7dc91f
+lua MunifTanjim/nui.nvim 10fc361835c8
+lua nvim-neo-tree/neo-tree.nvim 0375b1b63cf8
+lua folke/noice.nvim 7bfd942445fb
+lua rcarriga/nvim-notify 8701bece920b
+lua ThePrimeagen/harpoon 87b1a3506211
+
 # Languages with no judge that knows types: rules_score.py decides each link by rules on the code.
 sh-bash nvm-sh/nvm
 sh-bash bats-core/bats-core
