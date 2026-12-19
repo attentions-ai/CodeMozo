@@ -225,6 +225,10 @@ pub enum Modules {
     /// As Dart: a path from the file, `package:name/x.dart` in the `lib` folder of the package
     /// that a `pubspec.yaml` names, or `dart:x` of the language itself
     Dart,
+    /// As Lua: `require("a.b")` names the file `a/b.lua` or `a/b/init.lua`, or one whose path ends
+    /// with it, as under `lua/` or `src/`. What the file returns is its name `default`, and the
+    /// code that requires the file gets it, as JavaScript's `module.exports`.
+    Lua,
 }
 
 impl Spec {
