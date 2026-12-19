@@ -50,6 +50,18 @@ static NSInteger clamp(NSInteger feet) {
     }
 }
 
+- (void)stand:(DVTState)state {  // => ref DavitKit/Davit.h::DVTState
+    switch (state) {
+        case DVTStateUp:  // => ref DavitKit/Davit.h::DVTStateUp
+            [self lower:1];  // => call ::Davit.lower:
+            break;
+        case DVTStateDown:  // => ref DavitKit/Davit.h::DVTStateDown
+            [self lower:2 by:1];  // => call ::Davit.lower:by:
+            break;
+    }
+    [self.boat isFull];  // => field DavitKit/Davit.h::Davit.boat; call DavitKit/Boat.m::Boat.isFull
+}
+
 // The first line of the method is written for each system, before one body.
 #if TARGET_OS_IPHONE
 - (void)hoist:(NSInteger)feet
