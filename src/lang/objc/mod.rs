@@ -14,7 +14,8 @@
 //!   C++ written outside their class.
 //! - `[ship dock:1 at:pier]` calls `dock:at:` on `ship`. `[Ship alloc]` and `[Ship new]` make a
 //!   ship, and `instancetype` is the class of the method. `ship.name` reads the property `name`. A
-//!   block is a function.
+//!   name alone, as `name`, or `self->name`, is an instance variable, and never a method of that
+//!   name. A block is a function.
 //! - The words of Apple's headers that tree-sitter cannot read, as `NS_ASSUME_NONNULL_BEGIN` and
 //!   `API_AVAILABLE(ios(13))`, are read as spaces, and `typedef NS_ENUM(NSInteger, Speed)` as
 //!   `enum Speed`, on the same lines.
@@ -38,6 +39,7 @@ pub static SPEC: Spec = Spec {
     includes: true,
     declares: true,
     members_bare: true,
+    fields_apart: true,
     classes_in_parts: true,
     methods: Some(method),
     passes_items: Some(passes_items),

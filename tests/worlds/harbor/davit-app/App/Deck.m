@@ -16,7 +16,7 @@
         [self.boats addObject:b];  // => field App/Deck.h::Deck.boats
     }];
     for (Davit *d in self.davits) {  // => ref davit-kit:DavitKit/Davit.h::Davit; field App/Deck.h::Deck.davits
-        NSLog(@"%ld", (long)d.feet);  // => ref davit-kit:DavitKit/Davit.m::Davit.feet
+        NSLog(@"%ld", (long)d.feet);  // => field davit-kit:DavitKit/Davit.h::Davit.feet
     }
     NSLog(@"%@", self.boats.firstObject.name);  // => field App/Deck.h::Deck.boats; field davit-kit:DavitKit/Boat.h::Boat.name
     if (davit.state == DVTStateDown) {  // => field davit-kit:DavitKit/Davit.h::Davit.state; ref davit-kit:DavitKit/Davit.h::DVTStateDown
