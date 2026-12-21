@@ -64,6 +64,45 @@ the method and path of a web call that stayed unclear, and the name of the setti
   serves that operation, or else to the operation. A name that fits no operation stays unresolved,
   and so does every call when the settings rename the functions or change the contract first. With
   orval's `axios` client, a function as `getShips()` makes the functions, and their calls are linked.
+- **Clients that hey-api and openapi-generator write.** The same holds for them. Their settings are
+  `openapi-ts.config.ts`, `openapitools.json`, or the script of `package.json` that runs the tool, as
+  `openapi-generator-cli generate -i ../api/openapi.yaml -g typescript-axios -o src/api`. hey-api names
+  each function after an operation, as `readShip`, `readShipOptions` and `readShipMutation`.
+  openapi-generator writes a class for each tag of the contract, as `ShipsApi`, with a function for each
+  operation. Only its TypeScript clients are read. A copy of its client that is kept in the repository
+  is linked too: each function of a class is linked to the route of its operation.
+- **An object of clients.** Code often keeps the clients in one object, as
+  `const api = { ships: new ShipsApi(config) }`. A call as `api.ships.readShip(1)` is followed through
+  the key of the object.
+- **A contract in several files.** A path of an OpenAPI contract can be written in another place and
+  named with `$ref`, as `$ref: './paths/ships.yaml#/ship'`. The operations of that place are read, in
+  the same file or in another file of the repository, and they are at the line that names the place.
+  The fields of what an operation answers are no symbols yet, in one file or in several.
+- **gRPC.** A `.proto` file is a contract: its services, rpcs, messages and fields are symbols. protoc
+  writes code from it that is kept in the repository, and that code says which contract it comes from,
+  as `// source: harbor/ship.proto`. Its names are fixed by the tool: `ShipServiceClient` and
+  `ShipServiceServer` in Go, `ShipServiceStub` and `ShipServiceServicer` in Python. The linker links the
+  code to those names as to any code, and `rpc.rs` carries each link on to the contract. A function
+  that answers an rpc is linked to the rpc with the kind `contract`. A call of an rpc is a `web` link to
+  the function that answers it, in any repository, when exactly one does, and else to the rpc. In Go, a
+  read of a field of a message is a `field` link to the field of the contract. The contract must fit
+  the written code in full: every rpc and field has its name there, and the code has no rpc or field
+  more. When a repository keeps its own copy of a contract, all copies that say the same count as one,
+  and the links go to the copy highest in its repository. Java and JavaScript are not linked yet:
+  their written code is not kept in the repository, or is made while the program runs.
+- **GraphQL.** A `.graphql`, `.graphqls` or `.gql` file is a schema, a document, or both. The types and
+  fields of a schema are symbols, and so is each query, mutation, subscription and fragment of a
+  document. A function answers a field when the framework's own mark says so: `@QueryMapping`,
+  `@MutationMapping`, `@SubscriptionMapping` and `@SchemaMapping` of Spring, `@DgsQuery`, `@DgsMutation`,
+  `@DgsSubscription` and `@DgsData` of DGS, and `@Query()`, `@Mutation()`, `@Subscription()` and
+  `@ResolveField()` of NestJS. It is linked to the field with the kind `contract`. A document's pick
+  of a field of `Query`, `Mutation` or `Subscription` is a `web` link to the function that answers the
+  field, when exactly one does, and else to the field. Each field it picks inside is a `field` link to
+  the field of the schema. A document that picks a field the schema does not have gets no link at
+  all: it was written for another schema. The schema is one of the same repository, the nearest by
+  folder; a document of a repository with no schema uses the only schema read that has the field.
+  Resolvers of gqlgen and of Apollo's objects, and documents in `gql` strings of the code, are not
+  linked yet.
 - **Commands that start a file.** A Dockerfile's `RUN`, `ENTRYPOINT` and `CMD` and a Compose
   service's `command` and `entrypoint` start programs. They are read as text; nothing is run. When
   the program is a file of the code, as `./tools/start.sh`, or runs one, as `python app/worker.py`,
@@ -218,8 +257,8 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Stored procedures, message queues and jobs, web calls through clients that openapi-generator and
-hey-api write when the code is built, the answer of a web
+Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
+operation of OpenAPI answers, the answer of a web
 call kept in a page's state, merge request checks, and reading only what changed.
 
 Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,

@@ -18,6 +18,11 @@ A format only says what its files hold. Its reader turns one file into a `Config
 - **operations**: each web call that a contract describes, as OpenAPI's `GET /ships/{id}`, with its whole
   path for each address of the service. `src/web.rs` links the route that serves it and the web calls that
   reach it.
+- **shapes**: each type that a contract describes, with its fields, as a message of Protobuf or a type of
+  GraphQL. A set of calls is a shape too, as a service of gRPC or GraphQL's `Query`: its fields are the
+  calls. `src/rpc.rs` links gRPC code to them, and `src/graphql.rs` the resolvers of GraphQL.
+- **asks**: each document that asks a service for fields, as a query of GraphQL, with the fields it picks.
+  `src/graphql.rs` links each pick to the field of the schema.
 - **commands**: each line that starts a program, as a Dockerfile's `CMD ["python", "app/worker.py"]`, with
   the words of each program. A Dockerfile also gives the **image**: the folder that a command runs in, and
   the files of the code that `COPY` put there. `src/runs.rs` links a command to the file of the code that
@@ -60,7 +65,8 @@ rule in the core first: ask a maintainer, and do not start them.
 | `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
 | `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
 | OpenAPI (Swagger) | Built | A route of the same repository serves an operation. An operation that no route serves stands in for one |
-| Protobuf, GraphQL | Not ready | `Config` cannot say what a message or a field is yet |
+| Protobuf (`.proto`) | Built | The code that protoc writes for Go and Python says its contract, and its names are fixed by the tool |
+| GraphQL (`.graphql`, `.graphqls`, `.gql`) | Built | Spring, DGS and NestJS mark the function that answers a field. A document picks fields of the schema |
 | Terraform | Not ready | `Config` cannot say what a resource is yet |
 
 ## The steps
