@@ -112,6 +112,8 @@ pub struct Followed {
     pub operations: Vec<OperationAt>,
     /// The types and the sets of calls of contracts, which `rpc.rs` links the code to
     pub shapes: Vec<ShapeAt>,
+    /// The documents that ask for fields of a contract, which `graphql.rs` links to it
+    pub asks: Vec<AskAt>,
     /// The symbol of each service, by the number of its config file and its name
     pub services: HashMap<(usize, String), SymId>,
 }
@@ -135,6 +137,16 @@ pub struct ShapeAt {
     pub shape: crate::format::Shape,
     /// The symbol of each field, in the order of the shape
     pub fields: Vec<SymId>,
+}
+
+/// A document that asks for fields of a contract, and where it is in the map
+pub struct AskAt {
+    pub symbol: SymId,
+    /// The document's file in the map
+    pub file: FileId,
+    /// The number of its file among the config files
+    pub config: usize,
+    pub ask: crate::format::Ask,
 }
 
 /// A setting given to some code, and how that is known
@@ -283,6 +295,11 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 out.symbols.push(MapSymbol { file, qual, kind, line: field.line, end: field.line, parent: Some(symbol), part_of: None });
             }
             out.shapes.push(ShapeAt { symbol, file, config: at, shape: shape.clone(), fields });
+        }
+        for ask in &config.config.asks {
+            let symbol = symbols + out.symbols.len();
+            out.symbols.push(MapSymbol { file, qual: ask.name.clone(), kind: Kind::Operation, line: ask.line, end: ask.line, parent: None, part_of: None });
+            out.asks.push(AskAt { symbol, file, config: at, ask: ask.clone() });
         }
     }
     // The files of each repository, by their path there, as Compose's `env_file` names them

@@ -19,6 +19,7 @@ pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod graphql;
 pub mod kubernetes;
 pub mod makefile;
 pub mod openapi;
@@ -89,6 +90,7 @@ formats! {
     Makefile => makefile::SPEC,
     TsConfig => tsconfig::SPEC,
     Proto => proto::SPEC,
+    GraphQl => graphql::SPEC,
     // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -131,6 +133,30 @@ pub struct Config {
     pub elsewhere: Vec<Elsewhere>,
     /// The types that a contract describes, and its sets of calls
     pub shapes: Vec<Shape>,
+    /// The documents that ask a service for fields of its contract, as a query of GraphQL
+    pub asks: Vec<Ask>,
+}
+
+/// A document that asks a service for fields, as `query ShipList { ships { name } }` of GraphQL
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// As `query ShipList`, or `fragment ShipParts`
+    pub name: String,
+    pub line: Line,
+    /// The type whose fields it picks first, as `Query`
+    pub on: String,
+    pub picks: Vec<Pick>,
+}
+
+/// A field that a document asks for, and the fields it asks for inside it
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    pub name: String,
+    pub line: Line,
+    /// The type that the document says the field is of, as `... on Ship { name }`. None when it is
+    /// the type that the field around it gives.
+    pub on: Option<String>,
+    pub picks: Vec<Pick>,
 }
 
 /// A type that a contract describes, with its fields, as a message of Protobuf. A set of calls is
@@ -156,6 +182,8 @@ pub struct Field {
     /// The name that a call has between the services, as `/harbor.v1.ShipService/GetShip`. Two
     /// files that give the same name describe the same call.
     pub wire: Option<String>,
+    /// The type of what the field holds, as `Ship` for `[Ship!]!`, when the format says it
+    pub gives: Option<String>,
 }
 
 /// A path of a contract that another file writes, as `$ref: './paths/ships.yaml#/ship'`

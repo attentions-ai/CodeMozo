@@ -33,7 +33,7 @@ fn read(source: &str) -> Config {
                 let space = package.as_ref().map_or(name.clone(), |p| format!("{p}.{name}"));
                 let rpc = |r: Node| {
                     let rpc = child(r, "rpc_name").map(text)?;
-                    Some(Field { wire: Some(format!("/{space}/{rpc}")), name: rpc, line: line(r) })
+                    Some(Field { wire: Some(format!("/{space}/{rpc}")), name: rpc, line: line(r), gives: None })
                 };
                 let fields = top.named_children(&mut top.walk()).filter(|n| n.kind() == "rpc").filter_map(rpc).collect();
                 shapes.push(Shape { name, line: line(top), fields, calls: true, sets: Vec::new() });
@@ -57,7 +57,7 @@ fn child<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 fn message(node: Node, outer: &str, text: &dyn Fn(Node) -> String, shapes: &mut Vec<Shape>) {
     let (Some(name), Some(body)) = (child(node, "message_name").map(text), child(node, "message_body")) else { return };
     let name = format!("{outer}{name}");
-    let field = |f: Node| child(f, "identifier").map(|n| Field { name: text(n), line: line(f), wire: None });
+    let field = |f: Node| child(f, "identifier").map(|n| Field { name: text(n), line: line(f), wire: None, gives: None });
     let at = shapes.len();
     shapes.push(Shape { name: name.clone(), line: line(node), fields: Vec::new(), calls: false, sets: Vec::new() });
     let mut fields = Vec::new();
