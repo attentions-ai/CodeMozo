@@ -32,6 +32,7 @@ jobs:
         env:
           WORDS: ${{ secrets.PRIVATE_WORDS }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           if [ -z "$WORDS" ]; then
             echo "::error::The secret PRIVATE_WORDS is not set, so the change cannot be checked."
@@ -44,7 +45,9 @@ jobs:
           {
             git diff --name-only --diff-filter=ACMR "$range"
             git diff --unified=0 --no-color --text "$range" | grep -E '^\+' || true
-            git log --format='%B' "$range"
+            # GitHub writes "Merge pull request #1 from <owner>/<branch>" when it merges. The owner of this
+            # repository is not private, so only that word is left out; the branch is still checked.
+            git log --format='%B' "$range" | sed -E "s|^(Merge pull request #[0-9]+ from )$OWNER/|\1|"
           } > "$text"
           if grep -qEi -f "$list" "$text"; then
             echo "::error::This change adds a private word, in a file, a file name or a commit message. Run .githooks/check-private-names on your machine to see where."
