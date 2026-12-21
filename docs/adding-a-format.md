@@ -54,6 +54,7 @@ rule in the core first: ask a maintainer, and do not start them.
 | Skaffold | Built | Says which code each image is built from |
 | Helm | Not ready | A chart's templates are not YAML until Helm fills them in |
 | `package.json` (`scripts`, `bin`) | Built | Commands that run in the folder of the file |
+| Makefile | Built | Each line of a task is a command that runs in the folder of the file |
 | `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
 | `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
 | OpenAPI (Swagger) | Built | A route of the same repository serves an operation. An operation that no route serves stands in for one |

@@ -122,6 +122,8 @@ fn the_top_of_a_file_reaches_the_commands_that_start_the_file() {
     // The top of the file calls it, and so does the value `SHORT`, which is set there.
     let far = [
         "lantern-app RUN 2",
+        "lantern-app tidy 2",
+        "lantern-app serve 2",
         "lantern-app CMD 2",
         "harbor-deploy lantern-trim.command 2",
         "harbor-deploy lamp-watch.command 2",
@@ -137,7 +139,7 @@ fn the_top_of_a_file_reaches_the_commands_that_start_the_file() {
     assert_eq!(watch.sureness, "likely");
     // Only the command that starts this file is reached, not the one that starts another file.
     let answer = harbor.breaks("lantern-app/app/flags.py::flag");
-    assert_eq!(indirect(&answer), set(&["harbor-deploy lantern-app.command 2"]));
+    assert_eq!(indirect(&answer), set(&["harbor-deploy lantern-app.command 2", "lantern-app serve 2"]));
 }
 
 #[test]

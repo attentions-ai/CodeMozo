@@ -128,6 +128,8 @@ fn runs(words: &[String]) -> Runs {
     let mut i = at + 1;
     while let Some(word) = words.get(i) {
         match word.as_str() {
+            // `bash -s` reads its lines from another program, not from a file.
+            "-s" if shell => return Runs::Nothing,
             // `-c`, alone or with other letters, as `bash -lc`
             _ if shell && word.starts_with('-') && !word.starts_with("--") && word.contains('c') => return words.get(i + 1).filter(|w| !w.is_empty()).map_or(Runs::Nothing, |line| Runs::Shell(line.clone())),
             // `python -m app.main` runs the module, and `python -m uvicorn app.main:app` a server.
@@ -513,7 +515,7 @@ mod tests {
 
     #[test]
     fn a_tool_or_code_in_the_words_runs_no_file() {
-        for line in ["uvicorn --port 80", "gunicorn -b 0.0.0.0:8000", "python -m", "python -c print(1)", "node -e 1", "pip install -r requirements.txt", "python", "python "] {
+        for line in ["bash -s -- v1.2", "uvicorn --port 80", "gunicorn -b 0.0.0.0:8000", "python -m", "python -c print(1)", "node -e 1", "pip install -r requirements.txt", "python", "python "] {
             assert_eq!(runs(&words(line)), Runs::Nothing, "{line}");
         }
         assert_eq!(runs(&["sh".into(), "-c".into(), "python a.py && node b.js".into()]), Runs::Shell("python a.py && node b.js".into()));

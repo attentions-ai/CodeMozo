@@ -20,6 +20,7 @@ pub mod compose;
 pub mod dockerfile;
 pub mod env;
 pub mod kubernetes;
+pub mod makefile;
 pub mod openapi;
 pub mod package;
 pub mod skaffold;
@@ -82,6 +83,7 @@ formats! {
     SpringProperties => spring::PROPERTIES,
     Skaffold => skaffold::SPEC,
     Package => package::SPEC,
+    Makefile => makefile::SPEC,
     // These two look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
