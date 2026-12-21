@@ -357,32 +357,24 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
     for call in &traffic.made {
         let (repo, at) = call.client;
         let Some(client) = n.world.repos.get(repo).and_then(|r| r.clients.get(at)) else { continue };
-        // `getShips().readShip`: what `getShips()` gives
-        let (maker, name) = match call.name.split_once("().") {
-            Some((maker, name)) => (Some(maker), name),
-            None => (None, call.name.as_str()),
-        };
-        let not = |why: &str| Unresolved { from: call.from, line: call.line, name: name.to_string(), why: format!("web call: {why}"), maybe: Vec::new() };
+        let name = call.name.as_str();
+        let shown = name.rsplit('.').next().unwrap_or(name);
+        let not = |why: &str| Unresolved { from: call.from, line: call.line, name: shown.to_string(), why: format!("web call: {why}"), maybe: Vec::new() };
         let contract = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path));
         // The files of the settings come after those of the code.
         let ours: Vec<&OperationAt> = contract.map_or(Vec::new(), |c| operations.iter().filter(|o| o.file == n.world.files.len() + c).collect());
-        let fits = |name: &str| -> (Vec<&OperationAt>, bool) {
-            let mut sends = Vec::new();
-            let mut names = false;
-            for at in &ours {
-                let op = &at.operation;
-                match crate::clients::orval_fits(name, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) {
-                    Some(true) => sends.push(*at),
-                    Some(false) => names = true,
-                    None => {}
-                }
+        let (mut sends, mut names) = (Vec::new(), false);
+        for at in &ours {
+            let op = &at.operation;
+            match crate::clients::fits(client, name, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) {
+                Some(true) => sends.push(*at),
+                Some(false) => names = true,
+                None => {}
             }
-            (sends, names)
-        };
-        // With orval's `axios` client, what the code calls is a function that makes the functions, as
-        // `getShips()`, even when an operation has the same name. Otherwise a method of what a call
-        // gives back, as `then`, is nothing to say.
-        if client.factory != maker.is_some() {
+        }
+        // A name of the client that no operation is named after, as a class or the code that sends the
+        // calls, is nothing to say. So is a method of what a call gives back, as `then`.
+        if sends.is_empty() && !crate::clients::names_operation(client, name) {
             continue;
         }
         if client.writes == crate::clients::Writes::Renamed {
@@ -393,7 +385,6 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
             out.unresolved.push(not("the contract of the client is not in the code that was read"));
             continue;
         }
-        let (sends, names) = fits(name);
         let at = match &sends[..] {
             [at] => *at,
             [] if names => continue,
@@ -414,6 +405,8 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
         let mut proof = vec![Step { file: call.file, line: call.line, what: "used here" }];
         let what = match client.tool {
             crate::clients::ORVAL => "orval writes the client from the contract",
+            crate::clients::HEY_API => "hey-api writes the client from the contract",
+            crate::clients::GENERATOR => "openapi-generator writes the client from the contract",
             _ => "a tool writes the client from the contract",
         };
         proof.extend(settings.map(|file| Step { file, line: client.line, what }));
@@ -428,6 +421,48 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
             None => at.symbol,
         };
         out.links.push(Link { from: call.from, to, kind: LinkKind::Web, line: call.line, likely: false, proof });
+    }
+}
+
+/// A copy of a client that openapi-generator writes can be kept in the repository. Each function of its
+/// classes is named after an operation of the contract that the settings name, so the function is
+/// linked to the route that serves the operation, or else to the operation. Code that calls the
+/// function reaches the route through it.
+fn kept_clients(n: &Names, operations: &[OperationAt], served: &[Link], out: &mut Followed) {
+    for (repo, at, client) in n.world.repos.iter().enumerate().flat_map(|(repo, r)| r.clients.iter().enumerate().map(move |(at, c)| (repo, at, c))) {
+        if client.tool != crate::clients::GENERATOR || client.writes != crate::clients::Writes::Calls {
+            continue;
+        }
+        let Some(contract) = client.found.as_ref().and_then(|(r, path)| n.world.configs.iter().position(|c| c.repo == *r && c.path == *path)) else { continue };
+        let ours: Vec<&OperationAt> = operations.iter().filter(|o| o.file == n.world.files.len() + contract).collect();
+        let settings = n.world.files.iter().position(|f| f.repo == repo && f.path == client.file);
+        let _ = at;
+        for (id, s) in n.symbols.iter().enumerate().filter(|(_, s)| s.kind == crate::names::Kind::Method) {
+            let file = &n.world.files[s.file];
+            let path = file.path.rsplit_once('.').map_or(file.path.as_str(), |(base, _)| base);
+            let class = s.parent.map(|p| n.symbols[p].name()).unwrap_or_default();
+            if file.repo != repo || !class.ends_with("Api") || client.writes_at(path).is_none() {
+                continue;
+            }
+            let call = format!("{class}().{}", s.name());
+            let fits = |o: &&&OperationAt| {
+                let op = &o.operation;
+                crate::clients::fits(client, &call, &crate::clients::orval_operation(op.id.as_deref(), &op.method, &op.path)) == Some(true)
+            };
+            let [at] = ours.iter().filter(fits).collect::<Vec<_>>()[..] else { continue };
+            let mut proof = vec![Step { file: s.file, line: s.line, what: "openapi-generator names this function after the operation" }];
+            proof.extend(settings.map(|file| Step { file, line: client.line, what: "openapi-generator writes the client from the contract" }));
+            let describes = Step { file: at.file, line: at.operation.line, what: "the contract describes it here" };
+            proof.push(describes.clone());
+            let to = match served.iter().find(|l| l.to == at.symbol) {
+                Some(route) => {
+                    proof.extend(route.proof.iter().filter(|s| **s != describes).cloned());
+                    route.from
+                }
+                None => at.symbol,
+            };
+            out.links.push(Link { from: id, to, kind: LinkKind::Web, line: s.line, likely: false, proof });
+        }
     }
 }
 
@@ -595,6 +630,7 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
         matcher.follow(ask, answers, &mut out, &mut questions);
     }
     made_calls(n, traffic, operations, &served, &mut out);
+    kept_clients(n, operations, &served, &mut out);
     let mut seen = HashSet::new();
     out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
     // One address of several can be unclear while another one is found.
