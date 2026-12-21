@@ -32,6 +32,12 @@ services:
     command: ["python", "trim.py", "--all"]  # => runs lantern-app:tools/trim.py
     environment:
       TOOL_ONLY: "2"
+  # It is built to the stage `tidy`, which has the folder tools in /work. The last stage has not.
+  lantern-tidy:
+    build:
+      context: ../lantern-app
+      target: tidy
+    command: python tools/trim.py --all  # => runs lantern-app:tools/trim.py
   lamp-cache:
     image: redis
     command: redis-server --save 60 1
