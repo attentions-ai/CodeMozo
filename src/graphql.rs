@@ -11,8 +11,9 @@
 //! that the schema does not have was written for another schema, and gets no link at all.
 //!
 //! The schema of a function is one of its own repository. The schema of a document is one of its own
-//! repository too, or else the only schema read that has the field. A field that two schemas
-//! have, equally near, is not clear, and gets no link.
+//! repository too. A document of a repository with no schema is linked to the only schema read that
+//! has its fields, and that link is only likely. A field that two schemas have, equally near, is not
+//! clear, and gets no link.
 
 use crate::facts::{Expr, ExprKind, Function};
 use crate::format::graphql::ROOTS;
@@ -66,18 +67,19 @@ impl Schemas<'_> {
 
     /// The field of a type, for a file of a repository: the one of the repository whose folder
     /// shares the most with the file. `far` allows the only one of all the repositories, when the
-    /// file's own repository has no schema.
-    fn find(&self, repo: RepoId, path: &str, class: &str, field: &str, far: bool) -> Option<Place> {
+    /// file's own repository has no schema. The answer says whether it is such a far one.
+    fn find(&self, repo: RepoId, path: &str, class: &str, field: &str, far: bool) -> Option<(Place, bool)> {
         let all = self.fields.get(&(class, field))?;
         let mut found: Vec<Place> = all.iter().copied().filter(|(shape, _)| self.repo(*shape) == repo).collect();
-        if found.is_empty() && far && !self.homes.contains(&repo) {
+        let far = found.is_empty() && far && !self.homes.contains(&repo);
+        if far {
             found = all.clone();
         } else {
             let most = found.iter().map(|(shape, _)| shared(self.path(*shape), path)).max()?;
             found.retain(|(shape, _)| shared(self.path(*shape), path) == most);
         }
         match found[..] {
-            [one] => Some(one),
+            [one] => Some((one, far)),
             _ => None,
         }
     }
@@ -173,7 +175,7 @@ fn answered(n: &Names, schemas: &Schemas, file: FileId, f: &Function, class: &[M
     if !jvm && at.lang != Lang::TypeScript {
         return None;
     }
-    let find = |class: &str, field: &str| schemas.find(at.repo, &at.path, class, field, false);
+    let find = |class: &str, field: &str| schemas.find(at.repo, &at.path, class, field, false).map(|(place, _)| place);
     for m in f.decorators.iter().filter_map(mark) {
         // `QueryMapping` and `DgsQuery` are for the type `Query`.
         let root = || ROOTS.iter().copied().find(|r| m.name.strip_suffix("Mapping") == Some(r) || m.name.strip_prefix("Dgs") == Some(r));
@@ -270,7 +272,9 @@ fn picked(schemas: &Schemas, repo: RepoId, path: &str, class: &str, picks: &[Pic
             continue;
         }
         let class = pick.on.as_deref().unwrap_or(class);
-        let Some(place) = schemas.find(repo, path, class, &pick.name, true) else { return false };
+        // A schema of another repository fits the document, but nothing says that the document was
+        // written for it: the link is only likely.
+        let Some((place, likely)) = schemas.find(repo, path, class, &pick.name, true) else { return false };
         let field = schemas.symbol(place);
         let mut proof = vec![Step { file: ask.file, line: pick.line, what: ASKS }, schemas.describes(place)];
         // A field of the type that the document starts from is a call, when that type is `Query`,
@@ -284,7 +288,7 @@ fn picked(schemas: &Schemas, repo: RepoId, path: &str, class: &str, picks: &[Pic
             _ => field,
         };
         let kind = if call { LinkKind::Web } else { LinkKind::Field };
-        links.push(Link { from: ask.symbol, to, kind, line: pick.line, likely: false, proof });
+        links.push(Link { from: ask.symbol, to, kind, line: pick.line, likely, proof });
         if !pick.picks.is_empty() {
             let (shape, at) = place;
             let Some(inside) = &schemas.shapes[shape].shape.fields[at].gives else { return false };
