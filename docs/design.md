@@ -57,6 +57,13 @@ the method and path of a web call that stayed unclear, and the name of the setti
   goes to the address that the page was loaded from, which the code does not say. So does a client
   made with a path alone, as `axios.create({ baseURL: "/api" })`. It becomes the
   question `page_address`, and its calls stay unresolved until it is answered.
+- **Clients that orval writes.** A client that orval writes when the code is built is often not kept
+  in the repository. `orval.config.ts` says which contract it is made from and where its code goes, so
+  an import from there uses that client. orval names each function after an operation of the
+  contract, as `readShip`, `useReadShip` or `getReadShipQueryOptions`, so a call goes to the route that
+  serves that operation, or else to the operation. A name that fits no operation stays unresolved,
+  and so does every call when the settings rename the functions or change the contract first. With
+  orval's `axios` client, a function as `getShips()` makes the functions, and their calls are linked.
 - **Fields of an answer.** A route answers with its `response_model`, or else with what its function
   gives back, as the model that a service makes. The page reads the answer as the type that its
   function gives back, as `Promise<Ship>` or `res.data as Ship`, or that the call names, as
@@ -190,7 +197,8 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Stored procedures, message queues and jobs, web calls through generated clients, the answer of a web
+Stored procedures, message queues and jobs, web calls through clients that openapi-generator and
+hey-api write when the code is built, the answer of a web
 call kept in a page's state, merge request checks, and reading only what changed.
 
 Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,

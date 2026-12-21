@@ -74,6 +74,8 @@ pub struct Repo {
     pub rust_crates: Vec<(String, String)>,
     /// Dart: the packages, each with a `pubspec.yaml`
     pub dart_packages: Vec<DartPackage>,
+    /// Clients that a tool writes from a contract when the code is built, as orval's
+    pub clients: Vec<crate::clients::Client>,
 }
 
 /// A Dart package that a repository holds
@@ -335,6 +337,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             pb_targets,
             rust_crates: cargo_crates(&root, &paths),
             dart_packages: pubspecs(&root, &paths),
+            clients: clients(&root, &paths, &homes),
         });
         world.files.extend(files);
     }
@@ -835,6 +838,32 @@ fn is_vendor(dir: &Path) -> bool {
 
 /// The repository that holds a folder or file that a config file in `folder` names, and its path
 /// there. Nothing when it is in none of the repositories read.
+/// The clients that orval's settings make, each with its contract when that is in the code that was read
+fn clients(root: &Path, paths: &[PathBuf], homes: &[PathBuf]) -> Vec<crate::clients::Client> {
+    let mut out = Vec::new();
+    for path in paths {
+        let inside = relative(root, path);
+        let (dir, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
+        if !crate::clients::is_orval(name) || is_built(&inside) {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(path) else { continue };
+        let folder = path.parent().unwrap_or(root);
+        for mut client in crate::clients::read_orval(&source) {
+            let output = clean(&join(dir, &client.output));
+            // `src/api/ships.ts` is `src/api/ships`, as an import names it.
+            client.output = match output.rsplit_once('.') {
+                Some((base, ending)) if !ending.contains('/') && Lang::of(&output).is_some() => base.to_string(),
+                _ => output,
+            };
+            client.found = if client.contract.contains("://") { None } else { found(homes, folder, &client.contract) };
+            client.file = inside.clone();
+            out.push(client);
+        }
+    }
+    out
+}
+
 fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String)> {
     let target = folder.join(path).canonicalize().ok()?;
     let (repo, home) = homes.iter().enumerate().filter(|(_, h)| target.starts_with(h)).max_by_key(|(_, h)| h.as_os_str().len())?;

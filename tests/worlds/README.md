@@ -219,6 +219,10 @@ parts in braces may differ. The mark `contract` is on the line of the route. A w
 when one is known, and to the operation only when no route of the code serves it, as for a service in
 Spring, whose routes are not read.
 
+A client that orval writes from a contract is not in the code. A call of one of its functions, as
+`useReadLamp(1)`, is a web call to the operation that orval names it after: it goes to the route that serves
+the operation, or else to the operation.
+
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.
 

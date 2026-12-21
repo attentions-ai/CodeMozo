@@ -2130,6 +2130,9 @@ impl Names<'_> {
             if let Some(target) = file_at(&path) {
                 return found(target);
             }
+            if let Some(made) = self.made(repo, &path) {
+                return Some(made);
+            }
             // A style sheet, a picture or data
             let is_asset = spec.rsplit('/').next().is_some_and(|n| n.contains('.') && Lang::of(n).is_none());
             return Some(match is_asset {
@@ -2149,15 +2152,37 @@ impl Names<'_> {
                 .filter_map(|a| Some((a, matches_pattern(&a.pattern, spec)?)))
                 .collect();
             matching.sort_by_key(|(a, _)| std::cmp::Reverse(a.pattern.find('*').unwrap_or(a.pattern.len())));
-            for (alias, rest) in matching {
+            for (alias, rest) in &matching {
                 for target in &alias.targets {
                     if let Some(hit) = file_at(&target.replacen('*', rest, 1)) {
                         return found(hit);
                     }
                 }
             }
+            for (alias, rest) in &matching {
+                if let Some(made) = alias.targets.iter().find_map(|t| self.made(repo, &t.replacen('*', rest, 1))) {
+                    return Some(made);
+                }
+            }
         }
         self.package(file, spec)
+    }
+
+    /// A file that a tool writes from a contract when the code is built, as orval's client. The names
+    /// that it gives are known by the client they come from.
+    fn made(&self, repo: RepoId, path: &str) -> Option<Where> {
+        let path = match path.rsplit_once('.') {
+            Some((base, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")) => base,
+            _ => path,
+        };
+        let clients = &self.world.repos[repo].clients;
+        // The client that writes the most of the path, when several write into the same folder
+        let (at, client) = clients.iter().enumerate().filter_map(|(at, c)| Some((c.writes_at(path)?, at, c))).max_by_key(|(len, ..)| *len).map(|(_, at, c)| (at, c))?;
+        let target = match client.writes {
+            crate::clients::Writes::Other => Target::Outside(path.to_string()),
+            _ => Target::Outside(format!("{}{repo}:{at}", crate::clients::MADE)),
+        };
+        Some(Where::Found(vec![Found { target, likely: false, steps: Vec::new() }]))
     }
 
     /// A module of an npm package that one of the repositories holds
