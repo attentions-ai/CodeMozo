@@ -123,6 +123,7 @@ fn the_top_of_a_file_reaches_the_commands_that_start_the_file() {
     let far = [
         "lantern-app RUN 2",
         "lantern-app CMD 2",
+        "harbor-deploy lantern-tidy.command 2",
         "harbor-deploy lantern-trim.command 2",
         "harbor-deploy lamp-watch.command 2",
         "harbor-deploy lamp-dusk.command 2",
