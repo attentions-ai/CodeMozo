@@ -840,18 +840,19 @@ fn is_vendor(dir: &Path) -> bool {
 
 /// The repository that holds a folder or file that a config file in `folder` names, and its path
 /// there. Nothing when it is in none of the repositories read.
-/// The clients that orval's settings make, each with its contract when that is in the code that was read
+/// The clients that the settings of a tool make, as orval's, each with its contract when that is in the
+/// code that was read
 fn clients(root: &Path, paths: &[PathBuf], homes: &[PathBuf]) -> Vec<crate::clients::Client> {
     let mut out = Vec::new();
     for path in paths {
         let inside = relative(root, path);
         let (dir, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
-        if !crate::clients::is_orval(name) || is_built(&inside) {
+        if !crate::clients::is_settings(name) || is_built(&inside) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(path) else { continue };
         let folder = path.parent().unwrap_or(root);
-        for mut client in crate::clients::read_orval(&source) {
+        for mut client in crate::clients::read(name, &source) {
             let output = clean(&join(dir, &client.output));
             // `src/api/ships.ts` is `src/api/ships`, as an import names it.
             client.output = match output.rsplit_once('.') {
