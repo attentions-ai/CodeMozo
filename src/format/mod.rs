@@ -21,6 +21,7 @@ pub mod dockerfile;
 pub mod env;
 pub mod kubernetes;
 pub mod openapi;
+pub mod package;
 pub mod skaffold;
 pub mod spring;
 
@@ -80,6 +81,7 @@ formats! {
     SpringYaml => spring::YAML,
     SpringProperties => spring::PROPERTIES,
     Skaffold => skaffold::SPEC,
+    Package => package::SPEC,
     // These two look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -131,7 +133,9 @@ pub struct Command {
     pub entry: Option<(Vec<String>, Line)>,
     /// Whether it takes the place of the image's own entry words, as Compose's `entrypoint:`
     pub replaces_entry: bool,
-    /// The image as it is when the command runs. None when another file builds the image.
+    /// The image as it is when the command runs. None when another file builds the image, and
+    /// for a command of no service that runs in the folder of its file, as a script of
+    /// `package.json`.
     pub image: Option<Image>,
 }
 

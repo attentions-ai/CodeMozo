@@ -225,7 +225,14 @@ The place is found in the code through `WORKDIR` and `COPY`, and through the fol
 built from: the `context` of a Compose service built with that Dockerfile, or else the Dockerfile's own
 folder, which is only likely. A program that is no file of the code, as `uvicorn` or `redis-server`, gives
 no link and no `??`. A file that `python` or `node` should run and that is not at that place in the image
-is `??`. The settings of config files have no marks.
+is `??`.
+
+JSON has no comments. In `package.json` a mark is a key that starts with `//`, on the line above the
+command, with a note as its value: `"//start => runs src/main.ts": "why",`. The word after `//` only
+keeps the keys apart. A script runs in the folder of its file, so its path is a path of the code. A
+file in a folder that is not in the code, as `dist`, gives no `??`.
+
+The settings of config files have no marks.
 
 An operation of an OpenAPI contract is its method and its path as the contract writes them:
 `openapi.yaml::GET /manifests/{manifestId}`. A route serves it when the route is in the same repository and

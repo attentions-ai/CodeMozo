@@ -71,8 +71,11 @@ the method and path of a web call that stayed unclear, and the name of the setti
   image, through `WORKDIR`, `COPY` and the folder that the image is built from. A Dockerfile that
   no Compose service builds is taken to be built from its own folder, which is only likely. A
   command after an entry script of the code, as `ENTRYPOINT ["./start.sh"]`, is likely too. A tool
-  from outside, as `uvicorn`, gives no link. Not read yet: `python -m`, `module:name`, the scripts
-  of `package.json`, Makefiles, the steps of CI, and files that are built first, as `dist/main.js`.
+  from outside, as `uvicorn`, gives no link. The scripts and the `bin` of `package.json` are
+  commands too. They run in the folder of the file, so a path there is a path of the code, and a
+  script that runs another, as `npm run build`, starts what that one starts. Not read yet:
+  `python -m`, `module:name`, Makefiles, the steps of CI, and files that are built first, as
+  `dist/main.js`.
   A change of a function that the top of a started file calls reaches the command as INDIRECT.
 - **Fields of an answer.** A route answers with its `response_model`, or else with what its function
   gives back, as the model that a service makes. The page reads the answer as the type that its
