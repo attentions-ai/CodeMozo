@@ -15,7 +15,7 @@
 //! has its fields, and that link is only likely. A field that two schemas have, equally near, is not
 //! clear, and gets no link.
 
-use crate::facts::{Expr, ExprKind, Function};
+use crate::facts::{Expr, ExprKind, Function, Stmt};
 use crate::format::graphql::ROOTS;
 use crate::format::{Format, Pick};
 use crate::lang::Lang;
@@ -157,15 +157,17 @@ impl Mark<'_> {
     }
 }
 
-/// Whether a mark is the framework's own: not something that the code read defines, and in
-/// TypeScript a name of the package `@nestjs/graphql`.
+/// Whether a mark is the framework's own. In TypeScript the file imports it from the package
+/// `@nestjs/graphql`, whose code may be read too. In Java and Kotlin it is not something that the
+/// code read defines.
 fn is_frameworks(n: &Names, file: FileId, mark: &Mark) -> bool {
     let ExprKind::Name(name) = &mark.at.kind else { return false };
-    let found = n.lookup(file, name);
-    match n.world.files[file].lang {
-        Lang::TypeScript => found.iter().any(|f| matches!(&f.target, Target::Outside(from) if from.starts_with("@nestjs/graphql"))),
-        _ => !found.iter().any(|f| matches!(f.target, Target::Symbol(_) | Target::File(_))),
+    let at = &n.world.files[file];
+    if at.lang == Lang::TypeScript {
+        let imports = |s: &Stmt| matches!(s, Stmt::From { dotted, names, .. } if dotted == "@nestjs/graphql" && names.iter().any(|i| i.name == *name && i.known_as == *name));
+        return at.module.body.iter().any(imports);
     }
+    !n.lookup(file, name).iter().any(|f| matches!(f.target, Target::Symbol(_) | Target::File(_)))
 }
 
 /// The type and the field that the marks of a function say it answers
