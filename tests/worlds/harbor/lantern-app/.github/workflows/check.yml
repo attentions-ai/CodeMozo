@@ -23,6 +23,10 @@ jobs:
         shell: python
         run: print("tools/trim.py")
       - run: pip install ruff && ruff check .
+      # A tool that runs a command in the project's own Python is not the program.
+      - run: uv run --no-sync tools/trim.py --check  # => runs tools/trim.py
+      - run: poetry run python -m app.main --once  # => runs app/main.py
+      - run: uv run pytest
       # A file with no ending can be there and not be read as code, so nothing is said of it.
       - run: python tools/run
   serve:
