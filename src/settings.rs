@@ -110,6 +110,8 @@ pub struct Followed {
     pub set: Set,
     /// The operations of contracts, which `web.rs` links routes and web calls to
     pub operations: Vec<OperationAt>,
+    /// The types and the sets of calls of contracts, which `rpc.rs` links the code to
+    pub shapes: Vec<ShapeAt>,
     /// The symbol of each service, by the number of its config file and its name
     pub services: HashMap<(usize, String), SymId>,
 }
@@ -121,6 +123,18 @@ pub struct OperationAt {
     pub file: FileId,
     pub repo: RepoId,
     pub operation: Operation,
+}
+
+/// A type or a set of calls of a contract, and where it is in the map
+pub struct ShapeAt {
+    pub symbol: SymId,
+    /// The contract's file in the map
+    pub file: FileId,
+    /// The number of the contract among the config files
+    pub config: usize,
+    pub shape: crate::format::Shape,
+    /// The symbol of each field, in the order of the shape
+    pub fields: Vec<SymId>,
 }
 
 /// A setting given to some code, and how that is known
@@ -256,6 +270,19 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             let (qual, line) = (format!("{} {}", operation.method, operation.path), operation.line);
             out.symbols.push(MapSymbol { file, qual, kind: Kind::Operation, line, end: line, parent: None, part_of: None });
             out.operations.push(OperationAt { symbol, file, repo: config.repo, operation: operation.clone() });
+        }
+        // Each type of a contract, with its fields inside it. The fields of a set of calls are operations.
+        for shape in &config.config.shapes {
+            let symbol = symbols + out.symbols.len();
+            out.symbols.push(MapSymbol { file, qual: shape.name.clone(), kind: Kind::Class, line: shape.line, end: shape.line, parent: None, part_of: None });
+            let kind = if shape.calls { Kind::Operation } else { Kind::Variable };
+            let mut fields = Vec::new();
+            for field in &shape.fields {
+                fields.push(symbols + out.symbols.len());
+                let qual = format!("{}.{}", shape.name, field.name);
+                out.symbols.push(MapSymbol { file, qual, kind, line: field.line, end: field.line, parent: Some(symbol), part_of: None });
+            }
+            out.shapes.push(ShapeAt { symbol, file, config: at, shape: shape.clone(), fields });
         }
     }
     // The files of each repository, by their path there, as Compose's `env_file` names them

@@ -23,6 +23,7 @@ pub mod kubernetes;
 pub mod makefile;
 pub mod openapi;
 pub mod package;
+pub mod proto;
 pub mod skaffold;
 pub mod spring;
 pub mod tsconfig;
@@ -87,6 +88,7 @@ formats! {
     Package => package::SPEC,
     Makefile => makefile::SPEC,
     TsConfig => tsconfig::SPEC,
+    Proto => proto::SPEC,
     // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -127,6 +129,33 @@ pub struct Config {
     /// The paths of a contract that another file writes. The world reads that file, because only it
     /// knows where the files are, and adds the operations.
     pub elsewhere: Vec<Elsewhere>,
+    /// The types that a contract describes, and its sets of calls
+    pub shapes: Vec<Shape>,
+}
+
+/// A type that a contract describes, with its fields, as a message of Protobuf. A set of calls is
+/// one too, as a service of gRPC: its fields are the calls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// As `Ship`, and `Ship.Hull` for a type written inside another
+    pub name: String,
+    pub line: Line,
+    pub fields: Vec<Field>,
+    /// Its fields are calls that a service answers.
+    pub calls: bool,
+    /// The names of its sets of fields of which one is filled, as a `oneof` of Protobuf. Code that a
+    /// tool writes from the contract has these names too.
+    pub sets: Vec<String>,
+}
+
+/// A field of a type, or a call of a set of calls
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub line: Line,
+    /// The name that a call has between the services, as `/harbor.v1.ShipService/GetShip`. Two
+    /// files that give the same name describe the same call.
+    pub wire: Option<String>,
 }
 
 /// A path of a contract that another file writes, as `$ref: './paths/ships.yaml#/ship'`
