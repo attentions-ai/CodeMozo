@@ -54,6 +54,9 @@ enum Runs {
 /// Words that only say how to start the program that follows them
 const BEFORE: [&str; 11] = ["exec", "env", "nohup", "time", "command", "sudo", "tini", "dumb-init", "--", "cross-env", "npx"];
 
+/// Tools of Python that run the words after `run` in the Python of the project, as `uv run`
+const WITH_RUN: [&str; 6] = ["uv", "poetry", "pipenv", "pdm", "hatch", "rye"];
+
 /// Programs that run a line of the shell after `-c`, or else a file of it
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ash"];
 
@@ -96,11 +99,20 @@ fn is_python(name: &str) -> bool {
 /// What the words of one program run. `words[at..]` is the part to look at.
 fn runs(words: &[String]) -> Runs {
     let mut at = 0;
+    // After `uv run`, a file of Python is run as it is: `uv run tools/trim.py`.
+    let mut python_next = false;
     // `env LOG=1 python x.py`, `tini -- python x.py`, `gosu app python x.py`
     loop {
         let Some(word) = words.get(at) else { return Runs::Nothing };
         let name = program(word);
+        let next = words.get(at + 1).map(String::as_str);
         if matches!(name, "gosu" | "su-exec") {
+            at += 2;
+        } else if WITH_RUN.contains(&name) && next == Some("run") {
+            // `uv run python x.py`, `poetry run python x.py`: the tool runs the words after it.
+            python_next = true;
+            at += 2;
+        } else if matches!(name, "bundle" | "pnpm") && next == Some("exec") {
             at += 2;
         } else if BEFORE.contains(&name) || at > 0 && (word.starts_with('-') || word.contains('=')) && !word.contains('/') {
             at += 1;
@@ -120,7 +132,7 @@ fn runs(words: &[String]) -> Runs {
     }
     if !shell && !python && !RUNNERS.contains(&name) {
         // The program itself is a file, when it is written as a path.
-        return match words[at].contains('/') {
+        return match words[at].contains('/') || python_next && words[at].ends_with(".py") {
             true => Runs::File(words[at].clone(), at),
             false => Runs::Nothing,
         };
@@ -558,6 +570,10 @@ mod tests {
         assert_eq!(runs(&words("tini -- /srv/tools/start.sh now")), file("/srv/tools/start.sh", 2));
         assert_eq!(runs(&words("gosu app bash tools/start.sh")), file("tools/start.sh", 3));
         assert_eq!(runs(&words("./tools/start.sh")), file("./tools/start.sh", 0));
+        assert_eq!(runs(&words("uv run --no-sync tools/trim.py --all")), file("tools/trim.py", 3));
+        assert_eq!(runs(&words("uv run trim.py")), file("trim.py", 2));
+        assert_eq!(runs(&words("bundle exec ruby tools/trim.rb")), file("tools/trim.rb", 3));
+        assert_eq!(runs(&words("poetry run pytest tests/test_trim.py")), Runs::Nothing);
         assert_eq!(runs(&words("fastapi run --workers 4 app/main.py")), file("app/main.py", 4));
     }
 
