@@ -114,6 +114,8 @@ pub struct Config {
     pub commands: Vec<Command>,
     /// The image that the file builds, as it is when a container starts
     pub image: Option<Image>,
+    /// The image of each stage that has a name, as `FROM python AS tidy`, which a build can ask for
+    pub stages: Vec<(String, Image)>,
 }
 
 /// A line that starts programs, as `CMD ["python", "app/worker.py"]` or a Compose `command:`
@@ -211,6 +213,8 @@ pub struct Service {
     /// that says how, as the file writes them, relative to the file
     pub context: Option<Place>,
     pub dockerfile: Option<Place>,
+    /// The stage of the Dockerfile that it is built to, as Compose's `target:`. None for the last one.
+    pub target: Option<String>,
     /// The folder of the image that its command runs in, when the file gives one
     pub dir: Option<String>,
     /// The folders and files of the code that it sees at a place of its own, as Compose's

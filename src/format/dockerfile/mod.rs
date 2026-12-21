@@ -146,6 +146,7 @@ fn read(source: &str) -> Config {
     // An `ENTRYPOINT` that a shell reads takes no more words, so `CMD` is not run. A stage that is
     // not the last one runs when it is the one asked for, as the stage for development.
     let mut image = None;
+    let mut named = Vec::new();
     for stage in &stages {
         let entry = stage.entry.as_ref().filter(|(.., list)| *list).and_then(|(p, line, _)| Some((p.first()?.clone(), *line)));
         let now = Image { entry: None, ..stage.image.clone() };
@@ -157,11 +158,14 @@ fn read(source: &str) -> Config {
         }
         // The image that the file builds is its last stage.
         image = (!now.copies.is_empty() || entry.is_some()).then(|| Image { entry, ..now });
+        if let (Some(name), Some(image)) = (&stage.alias, &image) {
+            named.push((name.clone(), image.clone()));
+        }
     }
     // A stage that starts from another one has the same `ENTRYPOINT` and `CMD` until it sets its own.
     commands.sort_by(|a, b| (a.line, &a.name, a.entry.is_some()).cmp(&(b.line, &b.name, b.entry.is_some())));
     commands.dedup_by(|a, b| (a.line, &a.name) == (b.line, &b.name));
-    Config { settings, commands, image, ..Config::default() }
+    Config { settings, commands, image, stages: named, ..Config::default() }
 }
 
 /// A path of the image, whole: `app` in the folder `/srv` is `/srv/app`

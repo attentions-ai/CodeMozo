@@ -65,7 +65,13 @@ fn keys(node: &Node, prefix: &str, out: &mut Vec<Setting>) {
     }
 }
 
+/// The grammar of `.properties` keeps one mark, whether the end of the file was reached, in one
+/// place for every thread. Two files read at the same moment change it under each other, and then
+/// one of them is never read to its end. So one file is read at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn read_properties(source: &str) -> Config {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut parser = Parser::new();
     let language = tree_sitter::Language::new(tree_sitter_properties::LANGUAGE);
     let Some(tree) = parser.set_language(&language).ok().and_then(|()| parser.parse(source, None)) else {
@@ -136,4 +142,46 @@ mod tests {
         assert_eq!(home("src/main/resources/application.yml"), "");
         assert_eq!(home("config/application.yml"), "config");
     }
+
+    #[test]
+    fn properties_files_can_be_read_at_the_same_time() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        // Some threads read a long file while others read short ones, over and over. Without care,
+        // a short file is soon never read to its end.
+        let long: String = (0..400).map(|i| format!("sail.rope-{i}=hemp\n")).collect();
+        let (stop, read) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let readers: Vec<_> = (0..8)
+            .map(|i| {
+                let (long, stop, read) = (long.clone(), stop.clone(), read.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let (text, settings) = if i < 4 { (&*long, 400) } else { ("# The sails\nsail.mast-height=12\nsail.cloth=canvas\n", 2) };
+                        assert_eq!(read_properties(text).settings.len(), settings);
+                        read.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        // Every thread must go on reading until the end.
+        let (mut last, mut since) = (0, std::time::Instant::now());
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < SECONDS {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let now = read.load(Ordering::Relaxed);
+            if now > last {
+                (last, since) = (now, std::time::Instant::now());
+            }
+            assert!(since.elapsed().as_secs() < 2, "a file was never read to its end");
+        }
+        stop.store(true, Ordering::Relaxed);
+        let wait = std::time::Instant::now();
+        while readers.iter().any(|r| !r.is_finished()) {
+            assert!(wait.elapsed().as_secs() < 5, "a file was never read to its end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        readers.into_iter().for_each(|r| r.join().unwrap());
+    }
+
+    const SECONDS: u64 = 3;
 }
