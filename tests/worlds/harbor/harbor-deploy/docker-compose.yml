@@ -1,3 +1,12 @@
+# What several services share is written once, with an anchor, and each service names it.
+x-lamp-tools: &lamp-tools
+  - ../lantern-app/tools:/tools:ro
+x-lamp-base: &lamp-base
+  image: python:3.12-slim
+  volumes: *lamp-tools
+  environment:
+    TOOL_ONLY: "3"
+
 services:
   lantern-app:
     build: ../lantern-app
@@ -45,3 +54,7 @@ services:
       - lamp-data:/data
       - ../lantern-app/tools:/tools:ro
     command: sh -c "python /tools/trim.py && python /data/trim.py"  # => runs lantern-app:tools/trim.py
+  # All that it sees of the code comes from the anchors above.
+  lamp-dusk:
+    <<: *lamp-base
+    command: python /tools/trim.py --dusk  # => runs lantern-app:tools/trim.py

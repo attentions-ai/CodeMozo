@@ -125,6 +125,7 @@ fn the_top_of_a_file_reaches_the_commands_that_start_the_file() {
         "lantern-app CMD 2",
         "harbor-deploy lantern-trim.command 2",
         "harbor-deploy lamp-watch.command 2",
+        "harbor-deploy lamp-dusk.command 2",
         "lantern-app SHORT 2",
     ];
     assert_eq!(indirect(&answer), set(&far));
