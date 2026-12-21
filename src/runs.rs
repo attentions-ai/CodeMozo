@@ -304,7 +304,13 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
                         let (context, dockerfile) = (service.context.as_ref()?, service.dockerfile.as_ref()?);
                         let (folder, (repo, path)) = (context.found.as_ref()?, dockerfile.found.as_ref()?);
                         let built_by = *config_at.get(&(*repo, path.as_str()))?;
-                        Some((configs[built_by].config.image.as_ref()?, built_by, folder, context.line))
+                        // The stage that the service asks for, or else the last one
+                        let file = &configs[built_by].config;
+                        let image = match &service.target {
+                            Some(stage) => file.stages.iter().find(|(name, _)| name == stage).map(|(_, image)| image),
+                            None => file.image.as_ref(),
+                        };
+                        Some((image?, built_by, folder, context.line))
                     };
                     match built() {
                         Some((image, built_by, folder, line)) => {

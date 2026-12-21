@@ -29,6 +29,7 @@ fn read(source: &str) -> Config {
                 takes: Vec::new(),
                 context: context(service).map(|(folder, _, line)| Place::new(&folder, line)),
                 dockerfile: context(service).map(|(folder, file, line)| Place::new(&format!("{folder}/{file}"), line)),
+                target: service.get("build").and_then(|b| b.get("target")).and_then(Node::text).map(|(t, _)| t.to_lowercase()),
                 dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
                 mounts: mounts(service),
             });
