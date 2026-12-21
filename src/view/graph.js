@@ -145,9 +145,14 @@ class CodeMap {
     }
     const out = [];
     while (now.length > 0 || lines.length > 0) {
-      const found = now
-        .filter((step) => symbols.kind[user(step)] !== "module")
-        .flatMap((step) => this.uses(user(step)).filter(runs).map((u) => ({ ...u, after: step })));
+      // The top of a file runs once: what imports the file does not use it, but a command that
+      // starts the file runs it, and with it each value set at the top.
+      const isFile = (s) => symbols.kind[s] === "module";
+      const top = (s) => (isFile(s) ? [s] : symbols.kind[s] === "variable" && isFile(symbols.parent[s]) ? [symbols.parent[s]] : []);
+      const found = now.flatMap((step) => [
+        ...(isFile(user(step)) ? [] : this.uses(user(step)).filter(runs)),
+        ...top(user(step)).flatMap((file) => this.uses(file).filter((u) => links.kind[u.link] === "runs")),
+      ].map((u) => ({ ...u, after: step })));
       for (const step of lines) {
         const web = this.webLines.get(at(step)) ?? [];
         found.push(...web.map((link) => ({ link, uses: user(step), parent: -1, after: step })));
