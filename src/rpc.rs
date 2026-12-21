@@ -8,7 +8,8 @@
 //!
 //! - a function that answers an rpc is linked to the rpc, as a route is to its operation;
 //! - a call of an rpc is linked to the function that answers it, in any repository, when exactly
-//!   one does, and else to the rpc;
+//!   one outside the tests does, and else to the rpc. That function is only likely the one: a
+//!   service in a language that is not linked yet may answer the rpc too;
 //! - a read of a field of a message, in Go, is linked to the field of the contract.
 //!
 //! A file whose contract is not found, or not clear, gives no link.
@@ -242,7 +243,8 @@ pub fn follow(n: &Names, links: &[Link], shapes: &[ShapeAt]) -> Vec<Link> {
         match role {
             Role::Answers if l.kind == LinkKind::Overrides && function => {
                 let proof = steps(l, place, what);
-                if let Some(wire) = &field.wire {
+                // A function of a test stands in for the service: it is not where a call goes.
+                if let Some(wire) = field.wire.as_ref().filter(|_| !n.world.files[n.symbols[l.from].file].is_test) {
                     answers.entry(wire).or_default().push((l.from, proof.clone()));
                 }
                 out.push(Link { from: l.from, to: symbol, kind: LinkKind::Contract, line: l.line, likely: l.likely, proof });
@@ -260,15 +262,18 @@ pub fn follow(n: &Names, links: &[Link], shapes: &[ShapeAt]) -> Vec<Link> {
         }
         let (_, symbol, field) = field_of(place);
         let mut proof = steps(l, place, what);
+        let mut likely = l.likely;
         let to = match field.wire.as_deref().and_then(|wire| answers.get(wire)).map(Vec::as_slice) {
             Some([(function, how)]) => {
-                // The proof of the function, from its own line on, without the line of the contract again
                 proof.extend(how.first().map(|s| Step { what: ANSWERS, ..s.clone() }));
+                // A service in a language that is not linked yet may answer the rpc too, so the
+                // one function that is known is only likely the one that the call reaches.
+                likely = true;
                 *function
             }
             _ => symbol,
         };
-        out.push(Link { from: l.from, to, kind: LinkKind::Web, line: l.line, likely: l.likely, proof });
+        out.push(Link { from: l.from, to, kind: LinkKind::Web, line: l.line, likely, proof });
     }
     out
 }

@@ -84,7 +84,9 @@ the method and path of a web call that stayed unclear, and the name of the setti
   `ShipServiceServer` in Go, `ShipServiceStub` and `ShipServiceServicer` in Python. The linker links the
   code to those names as to any code, and `rpc.rs` carries each link on to the contract. A function
   that answers an rpc is linked to the rpc with the kind `contract`. A call of an rpc is a `web` link to
-  the function that answers it, in any repository, when exactly one does, and else to the rpc. In Go, a
+  the function that answers it, in any repository, when exactly one outside the tests does, and else to
+  the rpc. Such a link is only likely, as a service in a language that is not linked yet may answer the
+  rpc too. In Go, a
   read of a field of a message is a `field` link to the field of the contract. The contract must fit
   the written code in full: every rpc and field has its name there, and the code has no rpc or field
   more. When a repository keeps its own copy of a contract, all copies that say the same count as one,
