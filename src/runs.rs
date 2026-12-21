@@ -17,7 +17,7 @@ use crate::format::Image;
 use crate::map::{Link, LinkKind, MapSymbol, Unresolved};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{FileId, RepoId, clean, join};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Followed {
@@ -32,6 +32,7 @@ static NOTHING: Image = Image { dir: String::new(), copies: Vec::new(), entry: N
 
 /// Why a file that a program runs was not found
 const NOT_THERE: &str = "runs: no file of the code is at this place in the image";
+const NOT_HERE: &str = "runs: no file of the code is at this path";
 
 /// A folder: its repository and its path there, empty for the whole repository
 type Folder = (RepoId, String);
@@ -48,7 +49,7 @@ enum Runs {
 }
 
 /// Words that only say how to start the program that follows them
-const BEFORE: [&str; 9] = ["exec", "env", "nohup", "time", "command", "sudo", "tini", "dumb-init", "--"];
+const BEFORE: [&str; 11] = ["exec", "env", "nohup", "time", "command", "sudo", "tini", "dumb-init", "--", "cross-env", "npx"];
 
 /// Programs that run a line of the shell after `-c`, or else a file of it
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ash"];
@@ -117,6 +118,8 @@ struct Follower<'a> {
     n: &'a Names<'a>,
     /// The files of the code, by their repository and their path there
     code: HashMap<(RepoId, &'a str), FileId>,
+    /// The folders that hold files of the code
+    folders: HashSet<(RepoId, &'a str)>,
 }
 
 /// An image, the folder it is built from, and how that is known
@@ -130,6 +133,8 @@ struct Built<'a> {
     mounts: &'a [(Folder, String, Step)],
     /// The image is known, so a file that is nowhere in it is not there.
     whole: bool,
+    /// The command runs in the folder of its file, with no image: a path is a path of the code.
+    here: bool,
     context: &'a Folder,
     /// The file that builds the image, in the map
     file: FileId,
@@ -141,7 +146,13 @@ struct Built<'a> {
 
 impl Follower<'_> {
     /// The file of the code that is at a path of the image, and the line that put it there
-    fn at(&self, built: &Built, path: &str) -> Option<(FileId, Step)> {
+    fn at(&self, built: &Built, path: &str) -> Option<(FileId, Option<Step>)> {
+        if built.here {
+            let (repo, folder) = built.context;
+            let known = built.dir.is_some() && !path.starts_with('/');
+            let path = clean(&join(folder, path));
+            return self.code.get(&(*repo, path.as_str())).filter(|_| known && !path.starts_with("..")).map(|file| (*file, None));
+        }
         let place = match built.dir {
             Some(dir) => inside(dir, path),
             None if path.starts_with('/') => inside("/", path),
@@ -154,7 +165,7 @@ impl Follower<'_> {
                 _ => continue,
             };
             // What the service sees at this place is the folder of the code, whatever the image has.
-            return self.code.get(&(*repo, clean(&join(from, rest)).as_str())).map(|file| (*file, step.clone()));
+            return self.code.get(&(*repo, clean(&join(from, rest)).as_str())).map(|file| (*file, Some(step.clone())));
         }
         let got = |line| Step { file: built.file, line, what: "the image gets the file here" };
         let (repo, folder) = built.context;
@@ -170,7 +181,7 @@ impl Follower<'_> {
                 if let Some(rest) = place.strip_prefix(to).and_then(|r| r.strip_prefix('/'))
                     && let Some(file) = code(&join(&from, rest))
                 {
-                    return Some((file, got(copy.line)));
+                    return Some((file, Some(got(copy.line))));
                 }
                 // A file: it is put into the folder, or gets the name of the place.
                 let name = from.rsplit('/').next().unwrap_or(&from);
@@ -178,7 +189,7 @@ impl Follower<'_> {
                 if lands == place
                     && let Some(file) = code(&from)
                 {
-                    return Some((file, got(copy.line)));
+                    return Some((file, Some(got(copy.line))));
                 }
             }
         }
@@ -193,6 +204,7 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
     let mut out = Followed::default();
     let follower = Follower {
         n,
+        folders: n.world.files.iter().filter(|f| f.within.is_empty()).map(|f| (f.repo, f.path.rsplit_once('/').map_or("", |(folder, _)| folder))).collect(),
         code: n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()).map(|(id, f)| ((f.repo, f.path.as_str()), id)).collect(),
     };
     let config_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
@@ -251,12 +263,14 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
                         None => continue,
                     }
                 }
-                (None, None) => continue,
+                // No image and no service: the command runs in the folder of its file.
+                (None, None) => places.push((&NOTHING, Some(""), at, own.clone(), Vec::new(), false, true)),
             }
             // Each file that the command starts, or its path when no file of the code is there
             let mut found: Vec<Result<Start, String>> = Vec::new();
             for (image, dir, built_by, context, why, likely, whole) in &places {
-                let built = Built { image, dir: *dir, mounts: &mounts, whole: *whole, context, file: files + built_by, why, likely: *likely };
+                let here = command.image.is_none() && command.service.is_none();
+                let built = Built { image, dir: *dir, mounts: &mounts, whole: *whole, here, context, file: files + built_by, why, likely: *likely };
                 found.extend(follower.each(built, &command.programs, entry.as_ref()));
             }
             // A file that is found in one folder that the image is built from is not unknown.
@@ -276,7 +290,10 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
                         proof.extend(start.why);
                         out.links.push(Link { from, to: start.module, kind: LinkKind::Runs, line: command.line, likely: start.likely, proof });
                     }
-                    Err(name) => out.unresolved.push(Unresolved { from, line: command.line, name, why: NOT_THERE.into(), maybe: Vec::new() }),
+                    Err(name) => {
+                        let why = if command.image.is_none() && command.service.is_none() { NOT_HERE } else { NOT_THERE };
+                        out.unresolved.push(Unresolved { from, line: command.line, name, why: why.into(), maybe: Vec::new() });
+                    }
                 }
             }
         }
@@ -313,6 +330,16 @@ impl Follower<'_> {
     /// not found there is missing, and not a tool that the image brings
     fn holds(&self, built: &Built, path: &str) -> bool {
         let Some(dir) = built.dir else { return false };
+        if built.here {
+            // A word alone can be a word for the program, and a folder that is not in the code
+            // is made later, as `dist`.
+            let (repo, folder) = built.context;
+            let whole = clean(&join(folder, path));
+            let folder = whole.rsplit_once('/').map_or("", |(folder, _)| folder);
+            // What a build makes is left out of the map, so nothing is known of it.
+            let made = crate::world::is_built(&whole);
+            return path.contains(['/', '.']) && !path.starts_with('/') && !made && self.folders.contains(&(*repo, folder));
+        }
         if !path.starts_with('/') {
             return true;
         }
@@ -341,16 +368,31 @@ impl Follower<'_> {
         }
     }
 
+    /// The file at a path, as the program that runs it finds it: Node takes `src/server` for
+    /// `src/server.js` or `src/server/index.js`, and the tools that run TypeScript for the same
+    /// with `.ts`.
+    fn file(&self, built: &Built, words: &[String], path: &str) -> Option<(FileId, Option<Step>)> {
+        let exact = self.at(built, path);
+        let runner = words.iter().map(|w| program(w)).find(|w| matches!(*w, "node" | "nodejs" | "nodemon" | "ts-node" | "tsx"));
+        let ends: &[&str] = match runner {
+            _ if exact.is_some() || path.ends_with('/') => &[],
+            Some("ts-node" | "tsx") => &[".ts", ".tsx", ".js", "/index.ts", "/index.js"],
+            Some(_) => &[".js", "/index.js"],
+            None => &[],
+        };
+        exact.or_else(|| ends.iter().find_map(|end| self.at(built, &format!("{path}{end}"))))
+    }
+
     /// The same, for words with nothing before them. `through` is the step of an entry script that
     /// runs them, which makes the link only likely.
     fn alone(&self, built: &Built, words: &[String], through: Option<Step>) -> Vec<Result<Start, String>> {
         match runs(words) {
-            Runs::File(path, at) => match self.at(built, &path) {
+            Runs::File(path, at) => match self.file(built, words, &path) {
                 Some((file, got)) => {
                     // A file that the service sees in a folder of the code needs no image.
-                    let mounted = got.file != built.file || got.what != "the image gets the file here";
+                    let mounted = got.as_ref().is_none_or(|got| got.file != built.file || got.what != "the image gets the file here");
                     let mut why = if mounted { Vec::new() } else { built.why.to_vec() };
-                    why.push(got);
+                    why.extend(got);
                     let likely = !mounted && built.likely || !built.whole || through.is_some();
                     why.extend(through);
                     vec![Ok(Start { path, module: self.n.modules[file], likely, why })]

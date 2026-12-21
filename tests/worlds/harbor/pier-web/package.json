@@ -1,5 +1,24 @@
 {
   "name": "pier-web",
+  "scripts": {
+    "//start => runs src/main.ts": "A script starts a file of the code. The words before the program are not the program.",
+    "start": "cross-env PORT=8080 ts-node src/main.ts",
+    "//dev => runs src/main.ts": "A script that runs another script starts what that one starts.",
+    "dev": "npm run start",
+    "//seed => runs tools/seed.js": "The folder dist is made by the build, so it is no file of the code and nothing is said of it.",
+    "seed": "node tools/seed.js && node dist/main.js",
+    "check": "tsc --noEmit",
+    "//lost ??": "The folder tools is in the code, and this file is not in it.",
+    "lost": "node tools/lost.js",
+    "//short => runs tools/seed.js": "Node finds the file without the end of its name.",
+    "short": "node ./tools/seed",
+    "//moved": "After cd, the folder is not known.",
+    "moved": "cd tools && node seed.js"
+  },
+  "bin": {
+    "//pier => runs tools/seed.js": "A command that the package installs runs a file.",
+    "pier": "./tools/seed.js"
+  },
   "dependencies": {
     "@harbor/pier-kit": "1.0.0"
   }
