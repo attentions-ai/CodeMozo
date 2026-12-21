@@ -152,3 +152,22 @@ fn every_link_has_proof_and_the_map_can_be_saved() {
     assert_eq!(count("proof"), map.links.iter().map(|l| l.proof.len()).sum::<usize>());
     std::fs::remove_file(&path).unwrap();
 }
+
+/// A map says the same each time the same code is read: the links, how sure each is, and its proof.
+#[test]
+fn the_same_code_gives_the_same_map() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor/davit-kit");
+    let read = || {
+        let map = link::link(&world::load(&[folder.clone()], "").unwrap(), &Answers::default()).unwrap();
+        let links: Vec<String> = map.links.iter().map(|l| format!("{l:?}")).collect();
+        let unresolved: Vec<String> = map.unresolved.iter().map(|u| format!("{u:?}")).collect();
+        (links, unresolved)
+    };
+    let first = read();
+    assert!(first.0.len() > 20, "the code was not read");
+    for _ in 0..12 {
+        let again = read();
+        let changed: Vec<_> = first.0.iter().zip(&again.0).filter(|(a, b)| a != b).collect();
+        assert!(changed.is_empty() && again == first, "a link changed: {changed:?}");
+    }
+}
