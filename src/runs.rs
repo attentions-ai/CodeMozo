@@ -165,6 +165,9 @@ struct Follower<'a> {
     code: HashMap<(RepoId, &'a str), FileId>,
     /// The folders that hold files of the code
     folders: HashSet<(RepoId, &'a str)>,
+    /// What each build writes: the folder that it writes, the folder of its source, and the step
+    /// that says so. The nearest folder is first.
+    made: Vec<(RepoId, String, String, Step)>,
 }
 
 /// An image, the folder it is built from, and how that is known
@@ -189,14 +192,32 @@ struct Built<'a> {
     likely: bool,
 }
 
+/// A file of the code, the line that put it at its place in the image, and the line that says
+/// which source the file is built from
+type Found = (FileId, Option<Step>, Option<Step>);
+
 impl Follower<'_> {
+    /// The file of the code at a path of a repository. A file that a build writes, as
+    /// `dist/main.js`, is its source, as `src/main.ts`, with the line that says so.
+    fn code_at(&self, repo: RepoId, path: &str) -> Option<(FileId, Option<Step>)> {
+        if let Some(file) = self.code.get(&(repo, path)) {
+            return Some((*file, None));
+        }
+        let stem = [".js", ".mjs", ".cjs"].iter().find_map(|end| path.strip_suffix(end))?;
+        self.made.iter().filter(|(r, ..)| *r == repo).find_map(|(_, out, root, step)| {
+            let rest = stem.strip_prefix(out.as_str())?.strip_prefix('/')?;
+            let source = if root.is_empty() { rest.to_string() } else { format!("{root}/{rest}") };
+            [".ts", ".tsx", ".mts", ".cts"].iter().find_map(|end| self.code.get(&(repo, format!("{source}{end}").as_str())).copied()).map(|file| (file, Some(step.clone())))
+        })
+    }
+
     /// The file of the code that is at a path of the image, and the line that put it there
-    fn at(&self, built: &Built, path: &str) -> Option<(FileId, Option<Step>)> {
+    fn at(&self, built: &Built, path: &str) -> Option<Found> {
         if built.here {
             let (repo, folder) = built.context;
             let known = built.dir.is_some() && !path.starts_with('/');
             let path = clean(&join(folder, path));
-            return self.code.get(&(*repo, path.as_str())).filter(|_| known && !path.starts_with("..")).map(|file| (*file, None));
+            return self.code_at(*repo, &path).filter(|_| known && !path.starts_with("..")).map(|(file, made)| (file, None, made));
         }
         let place = match built.dir {
             Some(dir) => inside(dir, path),
@@ -210,13 +231,13 @@ impl Follower<'_> {
                 _ => continue,
             };
             // What the service sees at this place is the folder of the code, whatever the image has.
-            return self.code.get(&(*repo, clean(&join(from, rest)).as_str())).map(|file| (*file, Some(step.clone())));
+            return self.code_at(*repo, &clean(&join(from, rest))).map(|(file, made)| (file, Some(step.clone()), made));
         }
         let got = |line| Step { file: built.file, line, what: "the image gets the file here" };
         let (repo, folder) = built.context;
         let code = |inside: &str| {
             let path = clean(&join(folder, inside));
-            (!inside.starts_with("..")).then(|| self.code.get(&(*repo, path.as_str())).copied()).flatten()
+            (!inside.starts_with("..")).then(|| self.code_at(*repo, &path)).flatten()
         };
         for copy in built.image.copies.iter().rev() {
             let to = copy.to.trim_end_matches('/');
@@ -224,17 +245,17 @@ impl Follower<'_> {
                 let from = clean(from);
                 // A folder: what it holds is put into the place.
                 if let Some(rest) = place.strip_prefix(to).and_then(|r| r.strip_prefix('/'))
-                    && let Some(file) = code(&join(&from, rest))
+                    && let Some((file, made)) = code(&join(&from, rest))
                 {
-                    return Some((file, Some(got(copy.line))));
+                    return Some((file, Some(got(copy.line)), made));
                 }
                 // A file: it is put into the folder, or gets the name of the place.
                 let name = from.rsplit('/').next().unwrap_or(&from);
                 let lands = if copy.to.ends_with('/') { format!("{to}/{name}") } else { to.to_string() };
                 if lands == place
-                    && let Some(file) = code(&from)
+                    && let Some((file, made)) = code(&from)
                 {
-                    return Some((file, Some(got(copy.line))));
+                    return Some((file, Some(got(copy.line)), made));
                 }
             }
         }
@@ -251,6 +272,19 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
         n,
         folders: n.world.files.iter().filter(|f| f.within.is_empty()).map(|f| (f.repo, f.path.rsplit_once('/').map_or("", |(folder, _)| folder))).collect(),
         code: n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()).map(|(id, f)| ((f.repo, f.path.as_str()), id)).collect(),
+        made: {
+            let made = configs.iter().enumerate().filter_map(|(at, c)| c.config.made.as_ref().map(|made| (at, c, made)));
+            let mut made: Vec<_> = made
+                .map(|(at, c, made)| {
+                    let folder = crate::format::folder(&c.path);
+                    let step = Step { file: files + at, line: made.line, what: "the build makes this folder from the code here" };
+                    (c.repo, clean(&join(folder, &made.out)), clean(&join(folder, &made.root)), step)
+                })
+                .filter(|(_, out, root, _)| !out.is_empty() && !out.starts_with("..") && !root.starts_with(".."))
+                .collect();
+            made.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| (a.3.file, a.3.line).cmp(&(b.3.file, b.3.line))));
+            made
+        },
     };
     let config_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // The folders that each Dockerfile's image is built from, as the services built with it say
@@ -437,7 +471,7 @@ impl Follower<'_> {
     /// The file at a path, as the program that runs it finds it: Node takes `src/server` for
     /// `src/server.js` or `src/server/index.js`, and the tools that run TypeScript for the same
     /// with `.ts`.
-    fn file(&self, built: &Built, words: &[String], path: &str) -> Option<(FileId, Option<Step>)> {
+    fn file(&self, built: &Built, words: &[String], path: &str) -> Option<Found> {
         let exact = self.at(built, path);
         let runner = words.iter().map(|w| program(w)).find(|w| matches!(*w, "node" | "nodejs" | "nodemon" | "ts-node" | "tsx"));
         let ends: &[&str] = match runner {
@@ -454,12 +488,14 @@ impl Follower<'_> {
     fn alone(&self, built: &Built, words: &[String], through: Option<Step>) -> Vec<Result<Start, String>> {
         match runs(words) {
             Runs::File(path, at) => match self.file(built, words, &path) {
-                Some((file, got)) => {
+                Some((file, got, made)) => {
                     // A file that the service sees in a folder of the code needs no image.
                     let mounted = got.as_ref().is_none_or(|got| got.file != built.file || got.what != "the image gets the file here");
                     let mut why = if mounted { Vec::new() } else { built.why.to_vec() };
                     why.extend(got);
-                    let likely = !mounted && built.likely || !built.whole || through.is_some();
+                    // Another tool can write the same folder, so a file that is built is only likely.
+                    let likely = !mounted && built.likely || !built.whole || through.is_some() || made.is_some();
+                    why.extend(made);
                     why.extend(through);
                     vec![Ok(Start { path, module: self.n.modules[file], likely, why })]
                 }
@@ -472,7 +508,7 @@ impl Follower<'_> {
             Runs::Module(module, main, dir) => {
                 let path = format!("{}{}", dir.map(|d| format!("{}/", d.trim_end_matches('/'))).unwrap_or_default(), module.replace('.', "/"));
                 let ends: [&str; 2] = if main { [".py", "/__main__.py"] } else { [".py", "/__init__.py"] };
-                let Some((file, got)) = ends.iter().find_map(|end| self.at(built, &format!("{path}{end}"))) else { return Vec::new() };
+                let Some((file, got, _)) = ends.iter().find_map(|end| self.at(built, &format!("{path}{end}"))) else { return Vec::new() };
                 let mounted = got.as_ref().is_none_or(|got| got.file != built.file || got.what != "the image gets the file here");
                 let mut why = if mounted { Vec::new() } else { built.why.to_vec() };
                 why.extend(got);
