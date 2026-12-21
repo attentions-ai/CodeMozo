@@ -25,6 +25,7 @@ pub mod openapi;
 pub mod package;
 pub mod skaffold;
 pub mod spring;
+pub mod workflow;
 
 /// What a format is and does
 pub struct Spec {
@@ -84,9 +85,10 @@ formats! {
     Skaffold => skaffold::SPEC,
     Package => package::SPEC,
     Makefile => makefile::SPEC,
-    // These two look at every YAML file that no other format reads.
+    // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
+    Workflow => workflow::SPEC,
 }
 
 impl Format {
@@ -133,6 +135,9 @@ pub struct Command {
     pub entry: Option<(Vec<String>, Line)>,
     /// Whether it takes the place of the image's own entry words, as Compose's `entrypoint:`
     pub replaces_entry: bool,
+    /// The folder of the repository that it runs in, when that is not the folder of its file, as
+    /// `tools` for a step of a workflow, and empty for the top of the repository
+    pub dir: Option<String>,
     /// The image as it is when the command runs. None when another file builds the image, and
     /// for a command of no service that runs in the folder of its file, as a script of
     /// `package.json`.
@@ -253,9 +258,9 @@ mod tests {
         for path in ["app/main.py", "src/ship.ts", "Cargo.toml", "envoy.py", "environment.ts"] {
             assert_eq!(Format::of(path), None, "{path}");
         }
-        // Any YAML file may be a contract or a Kubernetes manifest, which its text tells.
+        // Any YAML file may be a contract, a Kubernetes manifest or a workflow, which its text tells.
         let formats: Vec<Format> = Format::claiming("app/services.yaml").collect();
-        assert_eq!(formats, [Format::OpenApi, Format::Kubernetes]);
+        assert_eq!(formats, [Format::OpenApi, Format::Kubernetes, Format::Workflow]);
         for path in ["src/ship.py", "lib/rope.rb", "app/main.go"] {
             assert!(crate::lang::Lang::of(path).is_some(), "{path}");
         }

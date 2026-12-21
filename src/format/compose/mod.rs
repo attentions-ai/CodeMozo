@@ -42,7 +42,7 @@ fn read(source: &str) -> Config {
                 && let Some(program) = words(command)
             {
                 let (service, programs, replaces_entry) = (Some(name.clone()), vec![program], entry.is_some());
-                config.commands.push(Command { name: "command".into(), line: *line, service, programs, entry, replaces_entry, image: None });
+                config.commands.push(Command { name: "command".into(), line: *line, service, programs, entry, replaces_entry, image: None, dir: None });
             }
             let environment = service.entries().iter().find(|(k, ..)| k == "environment");
             for (setting, line, value) in environment.map(|(_, _, e)| settings(e)).unwrap_or_default() {
