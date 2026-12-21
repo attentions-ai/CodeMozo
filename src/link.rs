@@ -337,7 +337,15 @@ impl<'a> Linker<'a> {
         }
         // `use super::*` in a module written inside a file is the file's use of itself.
         links.retain(|l| l.from != l.to);
-        links.sort_by_key(|l| (l.from, l.line, l.kind, l.to));
+        // Two uses on one line can reach one symbol in two ways, as a class by its name and by
+        // `[self class]`. The link keeps the surer proof, then the shorter one, so that the same
+        // code gives the same map each time it is read.
+        let steps = |l: &Link| l.proof.iter().map(|s| (s.file, s.line, s.what)).collect::<Vec<_>>();
+        links.sort_by(|a, b| {
+            (a.from, a.line, a.kind, a.to, a.likely, a.proof.len())
+                .cmp(&(b.from, b.line, b.kind, b.to, b.likely, b.proof.len()))
+                .then_with(|| steps(a).cmp(&steps(b)))
+        });
         links.dedup_by_key(|l| (l.from, l.line, l.kind, l.to));
         let mut unresolved: Vec<Unresolved> = self
             .unresolved

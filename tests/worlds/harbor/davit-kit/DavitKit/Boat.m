@@ -22,4 +22,11 @@
     return _aboard >= self.seats;  // => field ::Boat._aboard; field DavitKit/Boat.h::Boat.seats
 }
 
++ (instancetype)spare {
+    // Both the type and `[self class]` name the class, on one line: that is one link, and its proof
+    // is the same each time the code is read.
+    Boat *boat = [[[self class] alloc] initWithName:@"spare" seats:1];  // => ref DavitKit/Boat.h::Boat
+    return boat;
+}
+
 @end
