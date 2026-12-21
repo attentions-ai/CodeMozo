@@ -7,3 +7,4 @@ src/sdk/
 src/named/
 src/piers/api.ts
 src/piers/configuration.ts
+src/tally/

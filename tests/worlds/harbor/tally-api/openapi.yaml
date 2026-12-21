@@ -1,0 +1,23 @@
+openapi: 3.0.3
+info:
+  title: Tally
+  version: "1.0"
+# Each path is written in a file of its own folder.
+paths:
+  /tallies/{tallyId}:
+    $ref: './paths/tallies.yaml#/tally'
+  /tallies:
+    $ref: "paths/tallies.yaml#/tallies"
+  # The whole file is the path.
+  /scales:
+    $ref: ./paths/scales.yaml
+  # A path that this file writes at another place
+  /weights:
+    $ref: '#/x-paths/weights'
+  # A file that is not there holds nothing.
+  /lost:
+    $ref: ./paths/lost.yaml#/lost
+x-paths:
+  weights:
+    get:
+      operationId: listWeights

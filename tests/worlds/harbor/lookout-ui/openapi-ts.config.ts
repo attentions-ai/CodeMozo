@@ -19,4 +19,6 @@ export default defineConfig([
     output: 'src/named',
     plugins: [{ name: '@hey-api/sdk', methodNameBuilder: (operation) => `fetch${operation.summary}` }],
   },
+  // The contract of the tally is written in several files.
+  { input: '../tally-api/openapi.yaml', output: 'src/tally' },
 ]);
