@@ -172,6 +172,13 @@ fn made_by(source: &str) -> Option<&'static str> {
     MADE_BY.iter().find(|(mark, _)| start.contains(mark)).map(|(_, tool)| *tool)
 }
 
+/// The contract that a tool wrote a file from. The tools of Protobuf say it in the first lines of the
+/// code they write, as `// source: harbor/ship.proto`.
+fn made_from(source: &str) -> Option<String> {
+    let named = |line: &str| line.trim_start_matches(['/', '#', ' ']).strip_prefix("source: ").map(|path| path.trim().to_string());
+    source.lines().take(40).find_map(named).filter(|path| path.ends_with(".proto"))
+}
+
 fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
@@ -258,12 +265,14 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let spec = lang.spec();
                 let modules = (spec.read)(source, &cx)?;
                 let made_by = made_by(source);
+                let made_from = made_from(source);
                 let file = |(within, mut module): (String, Module)| {
                     // SQL in the strings of the code
                     if spec.finds_sql {
                         crate::lang::sql::find(&mut module);
                     }
                     module.made_by = made_by;
+                    module.made_from = made_from.clone();
                     File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within }
                 };
                 Ok(modules.into_iter().map(file).collect())

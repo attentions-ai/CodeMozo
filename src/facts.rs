@@ -362,6 +362,8 @@ pub struct Module {
     pub columns: Vec<ColumnUse>,
     /// The tool that wrote the file, as its first lines say, when CodeZen reads that tool's code its own way
     pub made_by: Option<&'static str>,
+    /// The contract that a tool wrote the file from, as its first lines say: `// source: harbor/ship.proto`
+    pub made_from: Option<String>,
 }
 
 /// A database table or view that a file defines

@@ -325,6 +325,8 @@ impl<'a> Linker<'a> {
         links.extend(tables.links);
         links.extend(settings.links);
         links.extend(web.contracts);
+        let rpcs = crate::rpc::follow(n, &links, &settings.shapes);
+        links.extend(rpcs);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
