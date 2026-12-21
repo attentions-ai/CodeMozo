@@ -5,6 +5,7 @@ pub mod breaks;
 pub mod clients;
 pub mod facts;
 pub mod format;
+pub mod graphql;
 pub mod hook;
 pub mod install;
 pub mod lang;
