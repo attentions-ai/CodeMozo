@@ -1,0 +1,9 @@
+# Tools write these clients from the contracts when the page is built.
+src/signals/
+src/docs/
+src/tides/
+src/client/
+src/sdk/
+src/named/
+src/piers/api.ts
+src/piers/configuration.ts

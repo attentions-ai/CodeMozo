@@ -1,0 +1,16 @@
+{
+  "name": "lookout-ui",
+  "scripts": {
+    "api:signals": "openapi-generator-cli generate -i ../signal-api/openapi.yaml -g typescript-axios -o src/signals",
+    "api:docs": "openapi-generator-cli generate -g typescript-fetch -i ../signal-docs/openapi.yaml -o ./src/docs --additional-properties=supportsES6=true",
+    "api:tides": "openapi-generator-cli generate -i https://tides.example.org/openapi.json -g typescript-axios -o src/tides",
+    "api:berths": "openapi-generator-cli generate -i ../berths/openapi.yaml -g typescript-axios -o src/berths",
+    "api:piers": "npx @openapitools/openapi-generator-cli generate -i ../berths/openapi.yaml -g typescript-axios -o src/piers",
+    "api:models": "openapi-generator-cli generate -i ../signal-api/openapi.yaml -g python -o src/models",
+    "api": "openapi-ts"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.60.0",
+    "@openapitools/openapi-generator-cli": "2.13.0"
+  }
+}
