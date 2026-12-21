@@ -25,6 +25,7 @@ pub mod openapi;
 pub mod package;
 pub mod skaffold;
 pub mod spring;
+pub mod tsconfig;
 pub mod workflow;
 
 /// What a format is and does
@@ -85,6 +86,7 @@ formats! {
     Skaffold => skaffold::SPEC,
     Package => package::SPEC,
     Makefile => makefile::SPEC,
+    TsConfig => tsconfig::SPEC,
     // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -120,6 +122,17 @@ pub struct Config {
     pub image: Option<Image>,
     /// The image of each stage that has a name, as `FROM python AS tidy`, which a build can ask for
     pub stages: Vec<(String, Image)>,
+    /// The folder that a build writes, and the folder of the source that it is made from
+    pub made: Option<Made>,
+}
+
+/// A folder that a build writes, as `dist`, the folder of its source, as `src`, and the line that
+/// says so
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Made {
+    pub out: String,
+    pub root: String,
+    pub line: Line,
 }
 
 /// A line that starts programs, as `CMD ["python", "app/worker.py"]` or a Compose `command:`
