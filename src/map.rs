@@ -24,10 +24,12 @@ pub enum LinkKind {
     Setting,
     /// A route, to the operation of a contract that it serves, as OpenAPI's `GET /ships/{id}`
     Contract,
+    /// A line of a config file that starts a program, to the file of the code that it starts
+    Runs,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 12] = [
+    pub const ALL: [LinkKind; 13] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -40,6 +42,7 @@ impl LinkKind {
         LinkKind::Column,
         LinkKind::Setting,
         LinkKind::Contract,
+        LinkKind::Runs,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +59,7 @@ impl LinkKind {
             LinkKind::Column => "column",
             LinkKind::Setting => "setting",
             LinkKind::Contract => "contract",
+            LinkKind::Runs => "runs",
         }
     }
 

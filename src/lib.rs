@@ -14,6 +14,7 @@ pub mod map;
 pub mod mcp;
 pub mod names;
 pub mod responses;
+pub mod runs;
 pub mod score;
 pub mod settings;
 pub mod store;

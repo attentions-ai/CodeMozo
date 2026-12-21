@@ -110,6 +110,8 @@ pub struct Followed {
     pub set: Set,
     /// The operations of contracts, which `web.rs` links routes and web calls to
     pub operations: Vec<OperationAt>,
+    /// The symbol of each service, by the number of its config file and its name
+    pub services: HashMap<(usize, String), SymId>,
 }
 
 /// An operation of a contract, and where it is in the map
@@ -234,6 +236,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let mut services = HashMap::new();
         for service in &config.config.services {
             services.insert(service.name.as_str(), symbols + out.symbols.len());
+            out.services.insert((at, service.name.clone()), symbols + out.symbols.len());
             let (line, qual) = (service.line, service.name.clone());
             out.symbols.push(MapSymbol { file, qual, kind: Kind::Service, line, end: line, parent: None, part_of: None });
         }

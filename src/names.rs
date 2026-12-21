@@ -27,6 +27,8 @@ pub enum Kind {
     Service,
     /// A web call that a contract describes, as OpenAPI's `GET /ships/{id}`
     Operation,
+    /// A line of a config file that starts a program, as a Dockerfile's `CMD`
+    Command,
 }
 
 impl Kind {
@@ -42,6 +44,7 @@ impl Kind {
             Kind::Setting => "setting",
             Kind::Service => "service",
             Kind::Operation => "operation",
+            Kind::Command => "command",
         }
     }
 }

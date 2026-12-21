@@ -1,0 +1,7 @@
+# The same image with Python's checks on. ENTRYPOINT gives the program and CMD the file it runs.
+FROM python:3.12-slim
+WORKDIR /srv
+COPY . .
+ENTRYPOINT ["python", "-X", "dev"]
+# => runs app/main.py
+CMD ["app/main.py"]

@@ -1,6 +1,8 @@
 services:
   lantern-app:
     build: ../lantern-app
+    # The image has its code in /srv, where this command runs.
+    command: sh -c "python app/flags.py && exec python app/main.py"  # => runs lantern-app:app/flags.py; runs lantern-app:app/main.py
     env_file:
       - lantern.env
     environment:
@@ -11,16 +13,35 @@ services:
     image: ghcr.io/harbor/signal-api
     build:
       context: ../signal-api
+    # The image has `app` at /app.
+    command: python /app/lamps.py  # => runs signal-api:app/lamps.py
     environment:
       - PORT=8000
+  signal-night:
+    build:
+      context: ../signal-api
+    # The entrypoint gives the program and the command the file. No file of the code is at
+    # /lamps.py in the image, and a name alone is no proof.
+    entrypoint: ["python"]
+    command: ["lamps.py"]  # ??
   lantern-trim:
     build:
       context: ../lantern-app
       dockerfile: tools/Dockerfile
+    # It takes the place of the image's CMD, and the entry script of the image still gets it.
+    command: ["python", "trim.py", "--all"]  # => runs lantern-app:tools/trim.py
     environment:
       TOOL_ONLY: "2"
   lamp-cache:
     image: redis
+    command: redis-server --save 60 1
     environment:
       LOG_LEVEL: debug
       PORT: "6379"
+  # Its image is not built here. It sees a folder of the code at /tools, and runs a file of it.
+  lamp-watch:
+    image: python:3.12-slim
+    volumes:
+      - lamp-data:/data
+      - ../lantern-app/tools:/tools:ro
+    command: sh -c "python /tools/trim.py && python /data/trim.py"  # => runs lantern-app:tools/trim.py
