@@ -24,6 +24,18 @@ services:
     # /lamps.py in the image, and a name alone is no proof.
     entrypoint: ["python"]
     command: ["lamps.py"]  # ??
+  # A module is named with dots, from the folder that the command runs in.
+  lantern-module:
+    build: ../lantern-app
+    command: python -m app.main  # => runs lantern-app:app/main.py
+  # The words with a colon after options are an address, not a module. --chdir moves the folder.
+  signal-gun:
+    build: ../signal-api
+    command: gunicorn -b 0.0.0.0:8000 -k uvicorn.workers.UvicornWorker --chdir /app main:app  # => runs signal-api:app/main.py
+  # A module that Python brings is no file of the code.
+  lantern-files:
+    build: ../lantern-app
+    command: python -m http.server 8000
   lantern-trim:
     build:
       context: ../lantern-app
