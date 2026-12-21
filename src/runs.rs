@@ -42,6 +42,9 @@ type Folder = (RepoId, String);
 enum Runs {
     /// The file at this path, which is word number `at` of the program
     File(String, usize),
+    /// A module of Python, named with dots as `app.main`: whether it is run itself, as after
+    /// `python -m`, and the folder that it is looked for in, when the words move it
+    Module(String, bool, Option<String>),
     /// A line of the shell, as after `sh -c`
     Shell(String),
     /// Nothing of the code, or nothing that the words say
@@ -56,6 +59,30 @@ const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ash"];
 
 /// Programs that run the file of code that they are given
 const RUNNERS: [&str; 13] = ["node", "nodejs", "nodemon", "ruby", "php", "perl", "lua", "pwsh", "Rscript", "julia", "ts-node", "tsx", "pypy3"];
+
+/// Programs that serve the object of a module of Python, as `uvicorn app.main:app`
+const SERVERS: [&str; 5] = ["uvicorn", "gunicorn", "hypercorn", "daphne", "granian"];
+
+/// Whether a word is a name with dots, as `app.main`
+fn is_dotted(word: &str) -> bool {
+    !word.is_empty() && word.split('.').all(|part| !part.is_empty() && !part.starts_with(|c: char| c.is_ascii_digit()) && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
+/// What a server of Python serves: the module before the colon of `app.main:app`. An address, as
+/// `0.0.0.0:8000`, is no module. `--chdir` and `--app-dir` give the folder of the module.
+fn served(words: &[String]) -> Runs {
+    let module = words.iter().skip(1).find_map(|word| {
+        let (module, object) = word.split_once(':')?;
+        (is_dotted(module) && is_dotted(object.trim_end_matches("()")) && !object.contains('.')).then(|| module.to_string())
+    });
+    let moved = |flag: &str| words.iter().position(|w| w == flag).and_then(|at| words.get(at + 1)).cloned();
+    let moved_to = |flag: &str| words.iter().find_map(|w| w.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).map(str::to_string));
+    let dir = ["--chdir", "--app-dir"].iter().find_map(|flag| moved(flag).or_else(|| moved_to(flag)));
+    match module {
+        Some(module) if dir.as_ref().is_none_or(|d| !d.is_empty()) => Runs::Module(module, false, dir),
+        _ => Runs::Nothing,
+    }
+}
 
 /// The name of a program without its folder, as `python` for `/usr/local/bin/python`
 fn program(word: &str) -> &str {
@@ -83,6 +110,14 @@ fn runs(words: &[String]) -> Runs {
     }
     let name = program(&words[at]);
     let (shell, python) = (SHELLS.contains(&name), is_python(name));
+    if SERVERS.contains(&name) {
+        return served(&words[at..]);
+    }
+    // `fastapi run app/main.py` serves the file that it names.
+    if name == "fastapi" && matches!(words.get(at + 1).map(String::as_str), Some("run" | "dev")) {
+        let file = words.iter().enumerate().skip(at + 2).find(|(_, w)| w.ends_with(".py") && !w.starts_with('-'));
+        return file.map_or(Runs::Nothing, |(i, path)| Runs::File(path.clone(), i));
+    }
     if !shell && !python && !RUNNERS.contains(&name) {
         // The program itself is a file, when it is written as a path.
         return match words[at].contains('/') {
@@ -95,6 +130,14 @@ fn runs(words: &[String]) -> Runs {
         match word.as_str() {
             // `-c`, alone or with other letters, as `bash -lc`
             _ if shell && word.starts_with('-') && !word.starts_with("--") && word.contains('c') => return words.get(i + 1).filter(|w| !w.is_empty()).map_or(Runs::Nothing, |line| Runs::Shell(line.clone())),
+            // `python -m app.main` runs the module, and `python -m uvicorn app.main:app` a server.
+            "-m" if python => {
+                return match words.get(i + 1) {
+                    Some(module) if SERVERS.contains(&module.as_str()) => served(&words[i + 1..]),
+                    Some(module) if is_dotted(module) => Runs::Module(module.clone(), true, None),
+                    _ => Runs::Nothing,
+                };
+            }
             // Code or a module given in the words themselves
             "-c" | "-m" | "-e" | "-p" | "--eval" | "--print" | "-Command" | "-command" => return Runs::Nothing,
             // An option that takes the next word
@@ -365,7 +408,7 @@ impl Follower<'_> {
                 self.alone(built, words, Some(step))
             }
             // The entry words run something themselves: the command is only more words for it.
-            Runs::File(..) | Runs::Shell(_) => Vec::new(),
+            Runs::File(..) | Runs::Shell(_) | Runs::Module(..) => Vec::new(),
             // The entry words give the program and the command the file, as `python` and `app/main.py`.
             Runs::Nothing => {
                 let whole: Vec<String> = first.iter().chain(words).cloned().collect();
@@ -407,6 +450,19 @@ impl Follower<'_> {
                 None if !is_run(words, at) || !built.whole || !self.holds(built, &path) => Vec::new(),
                 None => vec![Err(path)],
             },
+            // The module is a file of the folder that the command runs in, or of the one that
+            // the words give. A module that is not there comes with Python or is installed.
+            Runs::Module(module, main, dir) => {
+                let path = format!("{}{}", dir.map(|d| format!("{}/", d.trim_end_matches('/'))).unwrap_or_default(), module.replace('.', "/"));
+                let ends: [&str; 2] = if main { [".py", "/__main__.py"] } else { [".py", "/__init__.py"] };
+                let Some((file, got)) = ends.iter().find_map(|end| self.at(built, &format!("{path}{end}"))) else { return Vec::new() };
+                let mounted = got.as_ref().is_none_or(|got| got.file != built.file || got.what != "the image gets the file here");
+                let mut why = if mounted { Vec::new() } else { built.why.to_vec() };
+                why.extend(got);
+                let likely = !mounted && built.likely || !built.whole || through.is_some();
+                why.extend(through);
+                vec![Ok(Start { path: module, module: self.n.modules[file], likely, why })]
+            }
             Runs::Shell(line) => {
                 let mut built = *built;
                 let mut out = Vec::new();
@@ -428,7 +484,7 @@ impl Follower<'_> {
 fn is_run(words: &[String], at: usize) -> bool {
     words[..at].iter().any(|w| {
         let name = program(w);
-        SHELLS.contains(&name) || is_python(name) || RUNNERS.contains(&name)
+        SHELLS.contains(&name) || is_python(name) || RUNNERS.contains(&name) || name == "fastapi"
     })
 }
 
@@ -449,11 +505,21 @@ mod tests {
         assert_eq!(runs(&words("tini -- /srv/tools/start.sh now")), file("/srv/tools/start.sh", 2));
         assert_eq!(runs(&words("gosu app bash tools/start.sh")), file("tools/start.sh", 3));
         assert_eq!(runs(&words("./tools/start.sh")), file("./tools/start.sh", 0));
+        assert_eq!(runs(&words("fastapi run --workers 4 app/main.py")), file("app/main.py", 4));
+    }
+
+    #[test]
+    fn the_module_that_a_program_runs_or_serves() {
+        let module = |name: &str, main, dir: Option<&str>| Runs::Module(name.to_string(), main, dir.map(str::to_string));
+        assert_eq!(runs(&words("python -m app.main --once")), module("app.main", true, None));
+        assert_eq!(runs(&words("uvicorn app.main:app --host 0.0.0.0 --port 8000")), module("app.main", false, None));
+        assert_eq!(runs(&words("gunicorn -b 0.0.0.0:8000 --chdir /srv harbor.wsgi:application")), module("harbor.wsgi", false, Some("/srv")));
+        assert_eq!(runs(&words("python -m uvicorn --app-dir=src app.main:create()")), module("app.main", false, Some("src")));
     }
 
     #[test]
     fn a_tool_or_code_in_the_words_runs_no_file() {
-        for line in ["uvicorn app.main:app", "python -m app.main", "python -c print(1)", "node -e 1", "pip install -r requirements.txt", "python", "python "] {
+        for line in ["uvicorn --port 80", "gunicorn -b 0.0.0.0:8000", "python -m", "python -c print(1)", "node -e 1", "pip install -r requirements.txt", "python", "python "] {
             assert_eq!(runs(&words(line)), Runs::Nothing, "{line}");
         }
         assert_eq!(runs(&["sh".into(), "-c".into(), "python a.py && node b.js".into()]), Runs::Shell("python a.py && node b.js".into()));
