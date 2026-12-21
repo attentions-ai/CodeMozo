@@ -335,6 +335,9 @@ impl<'a> Linker<'a> {
             (l.from, l.to) = (from_of(l.from), real(l.to));
             l.proof.iter_mut().for_each(|step| step.file = out_file(step.file));
         }
+        // The commands of config files, and the files of the code that they start
+        let runs = crate::runs::follow(n, n.world.files.len(), n.symbols.len() + settings.symbols.len(), &settings.services);
+        links.extend(runs.links);
         // `use super::*` in a module written inside a file is the file's use of itself.
         links.retain(|l| l.from != l.to);
         // Two uses on one line can reach one symbol in two ways, as a class by its name and by
@@ -356,6 +359,7 @@ impl<'a> Linker<'a> {
             .chain(tables.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
+        unresolved.extend(runs.unresolved);
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         Map {
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
@@ -381,6 +385,7 @@ impl<'a> Linker<'a> {
                     part_of: part_of.get(&id).copied(),
                 })
                 .chain(settings.symbols)
+                .chain(runs.symbols)
                 .collect(),
             links,
             unresolved,
@@ -2985,7 +2990,7 @@ impl<'a> Linker<'a> {
                         merge(&mut out, val);
                     }
                     // Settings and services are no names of the code.
-                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service | Kind::Operation => {}
+                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service | Kind::Operation | Kind::Command => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),

@@ -479,10 +479,18 @@ impl Graph {
             let mut found: Vec<(Use, usize, Option<usize>)> = Vec::new();
             for step in now.drain(..) {
                 let user = self.links[way[step].0.link].from;
-                // The top of a file runs once. Whatever imports the file does not use this.
+                // The top of a file runs once. Whatever imports the file does not use this, but a
+                // command that starts the file runs it, and with it each value set at the top.
+                let top = match (&*self.symbols[user].kind, self.symbols[user].parent) {
+                    ("module", _) => Some(user),
+                    ("variable", Some(p)) if self.symbols[p].kind == "module" => Some(p),
+                    _ => None,
+                };
                 if self.symbols[user].kind != "module" {
                     found.extend(self.uses(user).into_iter().filter(runs).map(|u| (u, user, Some(step))));
                 }
+                let starts = top.into_iter().flat_map(|file| self.uses(file).into_iter().map(move |u| (u, file)));
+                found.extend(starts.filter(|(u, _)| self.links[u.link].kind == "runs").map(|(u, file)| (u, file, Some(step))));
             }
             // A line that adds a router is part of the address of every web call below it.
             for step in lines.drain(..) {
@@ -598,6 +606,8 @@ fn said(how: &Hop) -> String {
         "table" => format!("uses the table {name}"),
         "column" => format!("uses the column {name}"),
         "contract" => format!("serves {name}"),
+        "runs" if name.is_empty() => "starts the file".into(),
+        "runs" => format!("starts {name}"),
         _ => format!("uses {name}"),
     }
 }

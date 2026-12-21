@@ -1,0 +1,414 @@
+//! Links each line of a config file that starts a program to the file of the code that it starts,
+//! as a Dockerfile's `CMD ["python", "app/worker.py"]` to `app/worker.py`. Nothing is run: the
+//! lines are read as text.
+//!
+//! A command names a file by its place in the image, never by its name alone. The place is found
+//! in the code through the lines that put it there: the folder that `WORKDIR` set, and the files
+//! that `COPY` took from the folder that the image is built from. That folder is the one a
+//! Compose file gives as the `context` of a service built with the Dockerfile, or else the
+//! Dockerfile's own folder, which is only likely.
+//!
+//! A command starts a file when the file is its program, as `./tools/start.sh`, or when its
+//! program is one that runs a file of code, as `python` or `node`, and the file is the word it
+//! runs. Any other program is a tool from outside, and gives no link.
+
+use crate::facts::Line;
+use crate::format::Image;
+use crate::map::{Link, LinkKind, MapSymbol, Unresolved};
+use crate::names::{Kind, Names, Step, SymId};
+use crate::world::{FileId, RepoId, clean, join};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub struct Followed {
+    /// The commands that start something, which come after the symbols of the settings
+    pub symbols: Vec<MapSymbol>,
+    pub links: Vec<Link>,
+    pub unresolved: Vec<Unresolved>,
+}
+
+/// An image that nothing is known of
+static NOTHING: Image = Image { dir: String::new(), copies: Vec::new(), entry: None };
+
+/// Why a file that a program runs was not found
+const NOT_THERE: &str = "runs: no file of the code is at this place in the image";
+
+/// A folder: its repository and its path there, empty for the whole repository
+type Folder = (RepoId, String);
+
+/// What a program runs
+#[derive(Debug, PartialEq)]
+enum Runs {
+    /// The file at this path, which is word number `at` of the program
+    File(String, usize),
+    /// A line of the shell, as after `sh -c`
+    Shell(String),
+    /// Nothing of the code, or nothing that the words say
+    Nothing,
+}
+
+/// Words that only say how to start the program that follows them
+const BEFORE: [&str; 9] = ["exec", "env", "nohup", "time", "command", "sudo", "tini", "dumb-init", "--"];
+
+/// Programs that run a line of the shell after `-c`, or else a file of it
+const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ash"];
+
+/// Programs that run the file of code that they are given
+const RUNNERS: [&str; 13] = ["node", "nodejs", "nodemon", "ruby", "php", "perl", "lua", "pwsh", "Rscript", "julia", "ts-node", "tsx", "pypy3"];
+
+/// The name of a program without its folder, as `python` for `/usr/local/bin/python`
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn is_python(name: &str) -> bool {
+    name.strip_prefix("python").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// What the words of one program run. `words[at..]` is the part to look at.
+fn runs(words: &[String]) -> Runs {
+    let mut at = 0;
+    // `env LOG=1 python x.py`, `tini -- python x.py`, `gosu app python x.py`
+    loop {
+        let Some(word) = words.get(at) else { return Runs::Nothing };
+        let name = program(word);
+        if matches!(name, "gosu" | "su-exec") {
+            at += 2;
+        } else if BEFORE.contains(&name) || at > 0 && (word.starts_with('-') || word.contains('=')) && !word.contains('/') {
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    let name = program(&words[at]);
+    let (shell, python) = (SHELLS.contains(&name), is_python(name));
+    if !shell && !python && !RUNNERS.contains(&name) {
+        // The program itself is a file, when it is written as a path.
+        return match words[at].contains('/') {
+            true => Runs::File(words[at].clone(), at),
+            false => Runs::Nothing,
+        };
+    }
+    let mut i = at + 1;
+    while let Some(word) = words.get(i) {
+        match word.as_str() {
+            // `-c`, alone or with other letters, as `bash -lc`
+            _ if shell && word.starts_with('-') && !word.starts_with("--") && word.contains('c') => return words.get(i + 1).filter(|w| !w.is_empty()).map_or(Runs::Nothing, |line| Runs::Shell(line.clone())),
+            // Code or a module given in the words themselves
+            "-c" | "-m" | "-e" | "-p" | "--eval" | "--print" | "-Command" | "-command" => return Runs::Nothing,
+            // An option that takes the next word
+            "-X" | "-W" if python => i += 2,
+            "-r" | "--require" | "--import" | "--loader" if !python && !shell => i += 2,
+            _ if word.starts_with('-') => i += 1,
+            "" => return Runs::Nothing,
+            _ => return Runs::File(word.clone(), i),
+        }
+    }
+    Runs::Nothing
+}
+
+/// A path of the image, whole: `app` in the folder `/srv` is `/srv/app`
+fn inside(dir: &str, path: &str) -> String {
+    let whole = if path.starts_with('/') { path.to_string() } else { format!("{dir}/{path}") };
+    format!("/{}", clean(&whole))
+}
+
+struct Follower<'a> {
+    n: &'a Names<'a>,
+    /// The files of the code, by their repository and their path there
+    code: HashMap<(RepoId, &'a str), FileId>,
+}
+
+/// An image, the folder it is built from, and how that is known
+#[derive(Clone, Copy)]
+struct Built<'a> {
+    image: &'a Image,
+    /// The folder that a command runs in, when it is known
+    dir: Option<&'a str>,
+    /// The folders and files of the code that the service sees at a place of its own, and the
+    /// line of each. They hide what the image has at that place.
+    mounts: &'a [(Folder, String, Step)],
+    /// The image is known, so a file that is nowhere in it is not there.
+    whole: bool,
+    context: &'a Folder,
+    /// The file that builds the image, in the map
+    file: FileId,
+    /// The steps that show which folder it is built from
+    why: &'a [Step],
+    /// Nothing says which folder it is built from, so it is taken to be the file's own.
+    likely: bool,
+}
+
+impl Follower<'_> {
+    /// The file of the code that is at a path of the image, and the line that put it there
+    fn at(&self, built: &Built, path: &str) -> Option<(FileId, Step)> {
+        let place = match built.dir {
+            Some(dir) => inside(dir, path),
+            None if path.starts_with('/') => inside("/", path),
+            None => return None,
+        };
+        for ((repo, from), to, step) in built.mounts {
+            let rest = match place.strip_prefix(to.as_str()) {
+                Some("") => "",
+                Some(rest) if rest.starts_with('/') => &rest[1..],
+                _ => continue,
+            };
+            // What the service sees at this place is the folder of the code, whatever the image has.
+            return self.code.get(&(*repo, clean(&join(from, rest)).as_str())).map(|file| (*file, step.clone()));
+        }
+        let got = |line| Step { file: built.file, line, what: "the image gets the file here" };
+        let (repo, folder) = built.context;
+        let code = |inside: &str| {
+            let path = clean(&join(folder, inside));
+            (!inside.starts_with("..")).then(|| self.code.get(&(*repo, path.as_str())).copied()).flatten()
+        };
+        for copy in built.image.copies.iter().rev() {
+            let to = copy.to.trim_end_matches('/');
+            for from in copy.from.iter().filter(|f| !f.contains(['*', '?', '$'])) {
+                let from = clean(from);
+                // A folder: what it holds is put into the place.
+                if let Some(rest) = place.strip_prefix(to).and_then(|r| r.strip_prefix('/'))
+                    && let Some(file) = code(&join(&from, rest))
+                {
+                    return Some((file, got(copy.line)));
+                }
+                // A file: it is put into the folder, or gets the name of the place.
+                let name = from.rsplit('/').next().unwrap_or(&from);
+                let lands = if copy.to.ends_with('/') { format!("{to}/{name}") } else { to.to_string() };
+                if lands == place
+                    && let Some(file) = code(&from)
+                {
+                    return Some((file, got(copy.line)));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// `files` and `symbols` say where the config files and the free symbols start in the map, and
+/// `services` where the symbol of each service of each config file is.
+pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize, String), SymId>) -> Followed {
+    let configs = &n.world.configs;
+    let mut out = Followed::default();
+    let follower = Follower {
+        n,
+        code: n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()).map(|(id, f)| ((f.repo, f.path.as_str()), id)).collect(),
+    };
+    let config_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
+    // The folders that each Dockerfile's image is built from, as the services built with it say
+    let mut contexts: HashMap<usize, Vec<(Folder, Vec<Step>)>> = HashMap::new();
+    for (at, config) in configs.iter().enumerate() {
+        for service in &config.config.services {
+            let (Some(context), Some(dockerfile)) = (&service.context, &service.dockerfile) else { continue };
+            let (Some(folder), Some((repo, path))) = (&context.found, &dockerfile.found) else { continue };
+            let Some(&built_by) = config_at.get(&(*repo, path.as_str())) else { continue };
+            let step = Step { file: files + at, line: context.line, what: "the image is built from this folder" };
+            let all = contexts.entry(built_by).or_default();
+            if !all.iter().any(|(f, _)| f == folder) {
+                all.push((folder.clone(), vec![step]));
+            }
+        }
+    }
+    for (at, config) in configs.iter().enumerate() {
+        let file = files + at;
+        let own: Folder = (config.repo, crate::format::folder(&config.path).to_string());
+        for command in &config.config.commands {
+            // The image that the command runs in, and each folder that it may be built from
+            let mut places: Vec<(&Image, Option<&str>, usize, Folder, Vec<Step>, bool, bool)> = Vec::new();
+            let mut entry = command.entry.clone().map(|(words, line)| (words, file, line));
+            let mut mounts = Vec::new();
+            match (&command.image, &command.service) {
+                (Some(image), _) => match contexts.get(&at) {
+                    Some(stated) => places.extend(stated.iter().map(|(folder, why)| (image, Some(image.dir.as_str()), at, folder.clone(), why.clone(), false, true))),
+                    None => places.push((image, Some(image.dir.as_str()), at, own.clone(), Vec::new(), true, true)),
+                },
+                (None, Some(name)) => {
+                    let Some(service) = config.config.services.iter().find(|s| &s.name == name) else { continue };
+                    for (place, to) in &service.mounts {
+                        let Some(folder) = &place.found else { continue };
+                        let step = Step { file, line: place.line, what: "the service sees this folder of the code here" };
+                        mounts.push((folder.clone(), to.clone(), step));
+                    }
+                    let built = || {
+                        let (context, dockerfile) = (service.context.as_ref()?, service.dockerfile.as_ref()?);
+                        let (folder, (repo, path)) = (context.found.as_ref()?, dockerfile.found.as_ref()?);
+                        let built_by = *config_at.get(&(*repo, path.as_str()))?;
+                        Some((configs[built_by].config.image.as_ref()?, built_by, folder, context.line))
+                    };
+                    match built() {
+                        Some((image, built_by, folder, line)) => {
+                            let why = vec![Step { file, line, what: "the service is built from this code" }];
+                            let dir = service.dir.as_deref().unwrap_or(&image.dir);
+                            places.push((image, Some(dir), built_by, folder.clone(), why, false, true));
+                            // The entry words of the image stay, unless the service gives its own.
+                            if entry.is_none() && !command.replaces_entry {
+                                entry = image.entry.clone().map(|(words, line)| (words, files + built_by, line));
+                            }
+                        }
+                        // Nothing says what the image holds: only what the service sees of the code counts.
+                        None if !mounts.is_empty() => places.push((&NOTHING, service.dir.as_deref(), at, own.clone(), Vec::new(), false, false)),
+                        None => continue,
+                    }
+                }
+                (None, None) => continue,
+            }
+            // Each file that the command starts, or its path when no file of the code is there
+            let mut found: Vec<Result<Start, String>> = Vec::new();
+            for (image, dir, built_by, context, why, likely, whole) in &places {
+                let built = Built { image, dir: *dir, mounts: &mounts, whole: *whole, context, file: files + built_by, why, likely: *likely };
+                found.extend(follower.each(built, &command.programs, entry.as_ref()));
+            }
+            // A file that is found in one folder that the image is built from is not unknown.
+            let known: Vec<String> = found.iter().flatten().map(|s| s.path.clone()).collect();
+            found.retain(|f| f.as_ref().err().is_none_or(|path| !known.contains(path)));
+            if found.is_empty() {
+                continue;
+            }
+            let parent = command.service.as_ref().and_then(|s| services.get(&(at, s.clone())).copied());
+            let qual = command.service.as_ref().map_or(command.name.clone(), |s| format!("{s}.{}", command.name));
+            let from = symbols + out.symbols.len();
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Command, line: command.line, end: command.line, parent, part_of: None });
+            for one in found {
+                match one {
+                    Ok(start) => {
+                        let mut proof = vec![Step { file, line: command.line, what: "used here" }];
+                        proof.extend(start.why);
+                        out.links.push(Link { from, to: start.module, kind: LinkKind::Runs, line: command.line, likely: start.likely, proof });
+                    }
+                    Err(name) => out.unresolved.push(Unresolved { from, line: command.line, name, why: NOT_THERE.into(), maybe: Vec::new() }),
+                }
+            }
+        }
+    }
+    out.unresolved.dedup();
+    out
+}
+
+/// A file of the code that a command starts
+struct Start {
+    /// The path as the command writes it
+    path: String,
+    module: SymId,
+    likely: bool,
+    /// The steps of the proof after the use
+    why: Vec<Step>,
+}
+
+impl Follower<'_> {
+    /// Each file that the programs of one line start. After `cd`, the folder that the next
+    /// programs run in is not known.
+    fn each(&self, mut built: Built, programs: &[Vec<String>], entry: Option<&(Vec<String>, FileId, Line)>) -> Vec<Result<Start, String>> {
+        let mut out = Vec::new();
+        for words in programs {
+            if matches!(words.first().map(String::as_str), Some("cd" | "pushd" | "popd")) {
+                built.dir = None;
+            }
+            out.extend(self.started(&built, words, entry));
+        }
+        out
+    }
+
+    /// Whether the code is put at this place of the image or below it, so that a file that is
+    /// not found there is missing, and not a tool that the image brings
+    fn holds(&self, built: &Built, path: &str) -> bool {
+        let Some(dir) = built.dir else { return false };
+        if !path.starts_with('/') {
+            return true;
+        }
+        let place = inside(dir, path);
+        built.image.copies.iter().any(|c| c.to != "/" && place.starts_with(&format!("{}/", c.to.trim_end_matches('/'))))
+    }
+
+    /// Each file that the words of one program start. A file that a program should run and that
+    /// is no file of the code is given by its path. `entry` is the words that the image puts
+    /// before the program, with the file and the line that give them.
+    fn started(&self, built: &Built, words: &[String], entry: Option<&(Vec<String>, FileId, Line)>) -> Vec<Result<Start, String>> {
+        let Some((first, entry_file, entry_line)) = entry else { return self.alone(built, words, None) };
+        match runs(first) {
+            // The entry words are a script of the code, which gets the command and runs it.
+            Runs::File(path, at) if !is_run(first, at) && self.at(built, &path).is_some() => {
+                let step = Step { file: *entry_file, line: *entry_line, what: "the entry script of the image gets this command" };
+                self.alone(built, words, Some(step))
+            }
+            // The entry words run something themselves: the command is only more words for it.
+            Runs::File(..) | Runs::Shell(_) => Vec::new(),
+            // The entry words give the program and the command the file, as `python` and `app/main.py`.
+            Runs::Nothing => {
+                let whole: Vec<String> = first.iter().chain(words).cloned().collect();
+                self.alone(built, &whole, None)
+            }
+        }
+    }
+
+    /// The same, for words with nothing before them. `through` is the step of an entry script that
+    /// runs them, which makes the link only likely.
+    fn alone(&self, built: &Built, words: &[String], through: Option<Step>) -> Vec<Result<Start, String>> {
+        match runs(words) {
+            Runs::File(path, at) => match self.at(built, &path) {
+                Some((file, got)) => {
+                    // A file that the service sees in a folder of the code needs no image.
+                    let mounted = got.file != built.file || got.what != "the image gets the file here";
+                    let mut why = if mounted { Vec::new() } else { built.why.to_vec() };
+                    why.push(got);
+                    let likely = !mounted && built.likely || !built.whole || through.is_some();
+                    why.extend(through);
+                    vec![Ok(Start { path, module: self.n.modules[file], likely, why })]
+                }
+                // A program that is no file of the code is a tool of the image.
+                None if !is_run(words, at) || !built.whole || !self.holds(built, &path) => Vec::new(),
+                None => vec![Err(path)],
+            },
+            Runs::Shell(line) => {
+                let mut built = *built;
+                let mut out = Vec::new();
+                for words in crate::format::shell::programs(&line) {
+                    if matches!(words.first().map(String::as_str), Some("cd" | "pushd" | "popd")) {
+                        built.dir = None;
+                    }
+                    out.extend(self.alone(&built, &words, through.clone()));
+                }
+                out
+            }
+            Runs::Nothing => Vec::new(),
+        }
+    }
+}
+
+/// Whether the file at word `at` is run by a program before it, as `python` runs `app/main.py`,
+/// and is not the program itself
+fn is_run(words: &[String], at: usize) -> bool {
+    words[..at].iter().any(|w| {
+        let name = program(w);
+        SHELLS.contains(&name) || is_python(name) || RUNNERS.contains(&name)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_file_that_a_program_runs() {
+        let file = |path: &str, at| Runs::File(path.to_string(), at);
+        assert_eq!(runs(&words("python app/main.py --port 8000")), file("app/main.py", 1));
+        assert_eq!(runs(&words("exec python3.12 -u -X dev app/main.py")), file("app/main.py", 5));
+        assert_eq!(runs(&words("env LOG=1 node --require dotenv/config server.js")), file("server.js", 5));
+        assert_eq!(runs(&words("tini -- /srv/tools/start.sh now")), file("/srv/tools/start.sh", 2));
+        assert_eq!(runs(&words("gosu app bash tools/start.sh")), file("tools/start.sh", 3));
+        assert_eq!(runs(&words("./tools/start.sh")), file("./tools/start.sh", 0));
+    }
+
+    #[test]
+    fn a_tool_or_code_in_the_words_runs_no_file() {
+        for line in ["uvicorn app.main:app", "python -m app.main", "python -c print(1)", "node -e 1", "pip install -r requirements.txt", "python", "python "] {
+            assert_eq!(runs(&words(line)), Runs::Nothing, "{line}");
+        }
+        assert_eq!(runs(&["sh".into(), "-c".into(), "python a.py && node b.js".into()]), Runs::Shell("python a.py && node b.js".into()));
+        assert_eq!(runs(&["bash".into(), "-lc".into(), ". /opt/x.sh && go".into()]), Runs::Shell(". /opt/x.sh && go".into()));
+    }
+}

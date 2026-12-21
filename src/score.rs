@@ -158,14 +158,24 @@ pub fn read_marks(folder: &Path) -> Result<Answers> {
             let inside = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             // Marks are comments, written as the language writes them.
             let view = crate::lang::csharp::is_view(&inside);
+            // A config file with `#` comments, as a Dockerfile or Docker Compose, has marks too.
+            let config = crate::format::Format::of(&inside).is_some() && !inside.ends_with(".json");
             let marker = match crate::lang::Lang::of(&inside) {
                 // Razor: `<!-- => call ::Ship -->`, and C# comments in its code
                 Some(_) if view => "  <!-- ",
                 Some(lang) => lang.spec().mark,
+                None if config => "  # ",
                 None => continue,
             };
             let from = format!("{repo}/{inside}");
-            for (i, text) in std::fs::read_to_string(entry.path())?.lines().enumerate() {
+            let source = std::fs::read_to_string(entry.path())?;
+            // In a config file a mark can be a line of its own, for the next line that is no comment:
+            // a Dockerfile takes a `#` after a command as part of the command.
+            let above = |text: &str| config && (text.starts_with("# =>") || text.starts_with("# ??"));
+            let next = |i: usize| source.lines().enumerate().skip(i + 1).find(|(_, t)| !t.trim_start().starts_with('#')).map_or(i, |(n, _)| n);
+            for (i, text) in source.lines().enumerate() {
+                let (i, text) = if above(text) { (next(i), format!("  {text}")) } else { (i, text.to_string()) };
+                let text = text.as_str();
                 let line = i as u32 + 1;
                 let found = text.rsplit_once(marker).or_else(|| text.rsplit_once("  // ").filter(|_| view));
                 let Some((_, comment)) = found else { continue };

@@ -6,8 +6,8 @@
 |---|---|
 | Reader | Turns each source file into plain facts: definitions, imports, calls, text. The only part that knows a language's syntax. Uses tree-sitter. |
 | Spec | Says, for each language, which files are its own and which of the linker's rules hold for it. Each language keeps its reader and its Spec in its own folder, `src/lang/<language>/`. |
-| Format | Reads a file that is not code, as `.env` or Docker Compose, into the settings and services it holds. Each format keeps its reader and its Spec in its own folder, `src/format/<format>/`. |
-| Linker | Turns facts into links: inside a repository, across repositories, then web calls, tables and settings. |
+| Format | Reads a file that is not code, as `.env` or Docker Compose, into the settings, services and commands it holds. Each format keeps its reader and its Spec in its own folder, `src/format/<format>/`. |
+| Linker | Turns facts into links: inside a repository, across repositories, then web calls, tables, settings and the commands that start a file. |
 | Questions | Lists addresses that are not in the code, with likely answers, and keeps what the user says. |
 | Store | Keeps the map in one SQLite file. |
 | Answer | Walks links backwards and prints text or JSON. |
@@ -64,6 +64,16 @@ the method and path of a web call that stayed unclear, and the name of the setti
   serves that operation, or else to the operation. A name that fits no operation stays unresolved,
   and so does every call when the settings rename the functions or change the contract first. With
   orval's `axios` client, a function as `getShips()` makes the functions, and their calls are linked.
+- **Commands that start a file.** A Dockerfile's `RUN`, `ENTRYPOINT` and `CMD` and a Compose
+  service's `command` and `entrypoint` start programs. They are read as text; nothing is run. When
+  the program is a file of the code, as `./tools/start.sh`, or runs one, as `python app/worker.py`,
+  the command is linked to the file with the kind `runs`. The file is found by its place in the
+  image, through `WORKDIR`, `COPY` and the folder that the image is built from. A Dockerfile that
+  no Compose service builds is taken to be built from its own folder, which is only likely. A
+  command after an entry script of the code, as `ENTRYPOINT ["./start.sh"]`, is likely too. A tool
+  from outside, as `uvicorn`, gives no link. Not read yet: `python -m`, `module:name`, the scripts
+  of `package.json`, Makefiles, the steps of CI, and files that are built first, as `dist/main.js`.
+  A change of a function that the top of a started file calls reaches the command as INDIRECT.
 - **Fields of an answer.** A route answers with its `response_model`, or else with what its function
   gives back, as the model that a service makes. The page reads the answer as the type that its
   function gives back, as `Promise<Ship>` or `res.data as Ship`, or that the call names, as

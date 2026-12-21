@@ -194,7 +194,8 @@ or a foreign key that says how two database tables belong together), `table` (SQ
 the model class that is the table), `column` (SQL that uses a column: the column of `CREATE TABLE` or of
 a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
 of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
-it for that code), `contract` (a route, to the operation of a contract that it serves).
+it for that code), `contract` (a route, to the operation of a contract that it serves), `runs` (a line of a
+config file that starts a program, to the file of the code that it starts).
 
 A setting of a `.env` file is `.env::LOG_LEVEL`, one of a Dockerfile `Dockerfile::LOG_LEVEL`, one of Spring
 `src/main/resources/application.yml::buoy.max-depth`, one of .NET
@@ -210,7 +211,21 @@ in its folder. Spring and .NET find a setting by their own names: `SHIPS_MAXLOAD
 Spring, and `Berths__Depth` is `Berths:Depth` for .NET. A program's settings count for the projects that its
 project refers to too, as `Quay.Clock` for `Quay.Api`. A Kubernetes container counts for the code that its
 image is built from, by a Compose service with `image:` and `build:` or by Skaffold, and gets the settings of
-each ConfigMap that its `envFrom` names. Config files have no marks.
+each ConfigMap that its `envFrom` names.
+
+A config file whose comments start with `#`, as a Dockerfile or a Docker Compose file, has marks for the
+commands that it starts: `command: python app/main.py  # => runs lantern-app:app/main.py`. In a Dockerfile
+a `#` after a command is part of the command, so the mark is a line of its own above it:
+
+    # => runs app/main.py
+    CMD ["python", "app/main.py"]
+
+The target is the file, with no name after its path. A command names a file by its place in the image.
+The place is found in the code through `WORKDIR` and `COPY`, and through the folder that the image is
+built from: the `context` of a Compose service built with that Dockerfile, or else the Dockerfile's own
+folder, which is only likely. A program that is no file of the code, as `uvicorn` or `redis-server`, gives
+no link and no `??`. A file that `python` or `node` should run and that is not at that place in the image
+is `??`. The settings of config files have no marks.
 
 An operation of an OpenAPI contract is its method and its path as the contract writes them:
 `openapi.yaml::GET /manifests/{manifestId}`. A route serves it when the route is in the same repository and

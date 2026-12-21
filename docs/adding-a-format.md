@@ -18,6 +18,11 @@ A format only says what its files hold. Its reader turns one file into a `Config
 - **operations**: each web call that a contract describes, as OpenAPI's `GET /ships/{id}`, with its whole
   path for each address of the service. `src/web.rs` links the route that serves it and the web calls that
   reach it.
+- **commands**: each line that starts a program, as a Dockerfile's `CMD ["python", "app/worker.py"]`, with
+  the words of each program. A Dockerfile also gives the **image**: the folder that a command runs in, and
+  the files of the code that `COPY` put there. `src/runs.rs` links a command to the file of the code that
+  it starts. Rename or move the file, and the command no longer starts. `src/format/shell.rs` reads a line
+  of the shell into its programs.
 
 The shared core then links the code to them (`src/settings.rs`). A setting is found by its name, but never by
 its name alone, because two programs can each read a `PORT`. The place must set it for the code that reads it:

@@ -115,6 +115,32 @@ fn every_line_that_uses_it_counts() {
 }
 
 #[test]
+fn the_top_of_a_file_reaches_the_commands_that_start_the_file() {
+    let harbor = harbor("starts");
+    let answer = harbor.breaks("lantern-app/tools/trim.py::trim");
+    assert_eq!(direct(&answer), set(&["lantern-app  call 18", "lantern-app shorten call 12"]));
+    // The top of the file calls it, and so does the value `SHORT`, which is set there.
+    let far = [
+        "lantern-app RUN 2",
+        "lantern-app CMD 2",
+        "harbor-deploy lantern-trim.command 2",
+        "harbor-deploy lamp-watch.command 2",
+        "lantern-app SHORT 2",
+    ];
+    assert_eq!(indirect(&answer), set(&far));
+    let run = answer.indirect.iter().find(|i| i.at.name == "RUN").unwrap();
+    assert_eq!((&*run.at.file, run.at.line, &*run.sureness), ("Dockerfile", 7, "certain"));
+    let command = answer.indirect.iter().find(|i| i.at.name == "lantern-trim.command").unwrap();
+    assert_eq!(command.sureness, "likely");
+    // Nothing says what the image of this service starts with, so the command is only likely.
+    let watch = answer.indirect.iter().find(|i| i.at.name == "lamp-watch.command").unwrap();
+    assert_eq!(watch.sureness, "likely");
+    // Only the command that starts this file is reached, not the one that starts another file.
+    let answer = harbor.breaks("lantern-app/app/flags.py::flag");
+    assert_eq!(indirect(&answer), set(&["harbor-deploy lantern-app.command 2"]));
+}
+
+#[test]
 fn tables_that_belong_together_do_not_run_each_other() {
     let harbor = harbor("tables");
     let answer = harbor.breaks("Ship");

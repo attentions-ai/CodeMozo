@@ -12,6 +12,7 @@
 use crate::facts::Line;
 use crate::world::RepoId;
 
+pub mod shell;
 pub mod yaml;
 
 pub mod appsettings;
@@ -107,6 +108,50 @@ pub struct Config {
     pub groups: Vec<Group>,
     /// The web calls that a contract says a service answers, as OpenAPI's
     pub operations: Vec<Operation>,
+    /// The lines that start a program, as a Dockerfile's `CMD`
+    pub commands: Vec<Command>,
+    /// The image that the file builds, as it is when a container starts
+    pub image: Option<Image>,
+}
+
+/// A line that starts programs, as `CMD ["python", "app/worker.py"]` or a Compose `command:`
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Command {
+    /// What the file calls it, as `CMD` or `command`
+    pub name: String,
+    pub line: Line,
+    /// The service that it starts. None when it is of the file's own image.
+    pub service: Option<String>,
+    /// Each program that it starts, as the words written: `["python", "app/worker.py"]`. A word that
+    /// the file does not give whole, as one with a variable, is empty.
+    pub programs: Vec<Vec<String>>,
+    /// The words that the image puts before the program, as its `ENTRYPOINT`, and their line
+    pub entry: Option<(Vec<String>, Line)>,
+    /// Whether it takes the place of the image's own entry words, as Compose's `entrypoint:`
+    pub replaces_entry: bool,
+    /// The image as it is when the command runs. None when another file builds the image.
+    pub image: Option<Image>,
+}
+
+/// What an image holds at one moment: the folder that a command runs in, and the files of the code
+/// that were copied in
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Image {
+    /// The folder that a command runs in, as `/srv`
+    pub dir: String,
+    pub copies: Vec<Copied>,
+    /// The words that it puts before a command, as its `ENTRYPOINT`, and their line
+    pub entry: Option<(Vec<String>, Line)>,
+}
+
+/// Files of the code copied into an image, as `COPY app tools/start.sh /srv/`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copied {
+    /// The paths in the folder that the image is built from, as `app`
+    pub from: Vec<String>,
+    /// The whole path in the image, as `/srv`. It ends with `/` when it is a folder for sure.
+    pub to: String,
+    pub line: Line,
 }
 
 /// A web call that a contract describes, as `GET /ships/{id}`
@@ -158,6 +203,15 @@ pub struct Service {
     pub image: Option<(String, Line)>,
     /// The groups of settings that it takes all of, as Kubernetes' `envFrom`, and the line of each
     pub takes: Vec<(String, Line)>,
+    /// The folder that its image is built from, which the paths of `COPY` start in, and the file
+    /// that says how, as the file writes them, relative to the file
+    pub context: Option<Place>,
+    pub dockerfile: Option<Place>,
+    /// The folder of the image that its command runs in, when the file gives one
+    pub dir: Option<String>,
+    /// The folders and files of the code that it sees at a place of its own, as Compose's
+    /// `volumes: ["./docker:/app/docker"]`: the path as the file writes it, and the place
+    pub mounts: Vec<(Place, String)>,
 }
 
 /// A folder or file that a config file names, and the line that names it

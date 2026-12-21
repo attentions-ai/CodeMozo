@@ -305,7 +305,9 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
             let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
             let folder = path.parent().unwrap_or(&root);
             for service in &mut config.services {
-                for place in service.build.iter_mut().chain(service.env_files.iter_mut()) {
+                let build = service.build.iter_mut().chain(service.context.iter_mut()).chain(service.dockerfile.iter_mut());
+                let mounts = service.mounts.iter_mut().map(|(place, _)| place);
+                for place in build.chain(service.env_files.iter_mut()).chain(mounts) {
                     place.found = found(&homes, folder, &place.path);
                 }
             }

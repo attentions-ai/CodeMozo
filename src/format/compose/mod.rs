@@ -1,8 +1,9 @@
-//! Docker Compose: the services it runs, the folder that each is built from, and the settings that
-//! it gives each one, in `environment` or in the files of `env_file`.
+//! Docker Compose: the services it runs, the folder that each is built from, the settings that
+//! it gives each one, in `environment` or in the files of `env_file`, and the command that starts
+//! each one, in `command` and `entrypoint`.
 
 use super::yaml::{self, Node};
-use super::{Config, Place, Service, Setting, Spec};
+use super::{Command, Config, Place, Service, Setting, Spec};
 use crate::facts::Line;
 
 pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read, home: super::folder, largest: super::LARGEST };
@@ -26,7 +27,23 @@ fn read(source: &str) -> Config {
                 env_files: env_files(service.get("env_file")),
                 image: service.get("image").and_then(Node::text).map(|(image, line)| (image.to_string(), line)),
                 takes: Vec::new(),
+                context: context(service).map(|(folder, _, line)| Place::new(&folder, line)),
+                dockerfile: context(service).map(|(folder, file, line)| Place::new(&format!("{folder}/{file}"), line)),
+                dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
+                mounts: mounts(service),
             });
+            // `entrypoint` gives the first words of what the service runs, and `command` the rest.
+            let entry = service.entries().iter().find(|(k, ..)| k == "entrypoint").and_then(|(_, line, e)| Some((words(e)?, *line)));
+            if let Some((program, line)) = entry.clone() {
+                let (service, programs) = (Some(name.clone()), vec![program]);
+                config.commands.push(Command { name: "entrypoint".into(), line, service, programs, replaces_entry: true, ..Command::default() });
+            }
+            if let Some((_, line, command)) = service.entries().iter().find(|(k, ..)| k == "command")
+                && let Some(program) = words(command)
+            {
+                let (service, programs, replaces_entry) = (Some(name.clone()), vec![program], entry.is_some());
+                config.commands.push(Command { name: "command".into(), line: *line, service, programs, entry, replaces_entry, image: None });
+            }
             let environment = service.entries().iter().find(|(k, ..)| k == "environment");
             for (setting, line, value) in environment.map(|(_, _, e)| settings(e)).unwrap_or_default() {
                 config.settings.push(Setting { name: setting, line, value, service: Some(name.clone()), group: None });
@@ -52,6 +69,54 @@ fn build(service: &Node) -> Option<Place> {
                 _ => Some(Place::new(context, line)),
             }
         }
+        _ => None,
+    }
+}
+
+/// The folder that the image of a service is built from, the Dockerfile in it, and the line:
+/// `build: ../lantern-app`, or `build:` with a `context:` and a `dockerfile:`
+fn context(service: &Node) -> Option<(String, String, Line)> {
+    let (_, line, build) = service.entries().iter().find(|(k, ..)| k == "build")?;
+    match build {
+        Node::Text(path, line) => Some((path.clone(), "Dockerfile".into(), *line)),
+        Node::Map(_) => {
+            let (context, line) = build.get("context").and_then(Node::text).unwrap_or((".", *line));
+            let dockerfile = build.get("dockerfile").and_then(Node::text).map_or("Dockerfile", |(d, _)| d);
+            Some((context.to_string(), dockerfile.to_string(), line))
+        }
+        _ => None,
+    }
+}
+
+/// The folders and files next to the Compose file that a service sees at a place of its own:
+/// `volumes: ["./docker:/app/docker:ro"]`, or an item with `type: bind`, `source:` and `target:`.
+/// A volume with a name, as `ship-data:/data`, holds nothing of the code.
+fn mounts(service: &Node) -> Vec<(Place, String)> {
+    let Some(volumes) = service.get("volumes") else { return Vec::new() };
+    let one = |item: &Node| -> Option<(Place, String)> {
+        let (from, to, line) = match item {
+            Node::Text(text, line) => {
+                let mut parts = text.splitn(3, ':');
+                (parts.next()?, parts.next()?, *line)
+            }
+            Node::Map(_) => {
+                let (from, line) = item.get("source").and_then(Node::text)?;
+                (from, item.get("target").and_then(Node::text)?.0, line)
+            }
+            _ => return None,
+        };
+        let written = from.starts_with("./") || from.starts_with("../") || from == ".";
+        (written && to.starts_with('/') && !to.contains('$')).then(|| (Place::new(from, line), to.trim_end_matches('/').to_string()))
+    };
+    volumes.items().iter().filter_map(one).collect()
+}
+
+/// The words of `command` or `entrypoint`: a list of them, or one text that Compose splits as the
+/// shell does
+fn words(command: &Node) -> Option<Vec<String>> {
+    match command {
+        Node::List(items) => Some(items.iter().map(|i| i.text().map_or(String::new(), |(t, _)| t.to_string())).collect()),
+        Node::Text(text, _) => super::shell::programs(text).into_iter().next(),
         _ => None,
     }
 }
