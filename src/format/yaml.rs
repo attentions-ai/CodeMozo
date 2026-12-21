@@ -147,15 +147,52 @@ impl MarkedEventReceiver for Builder {
 /// Every document of the file. Nothing when it is not YAML.
 pub fn read(source: &str) -> Vec<Node> {
     let mut builder = Builder::default();
-    match Parser::new_from_str(source).load(&mut builder, true) {
+    if Parser::new_from_str(source).load(&mut builder, true).is_ok() {
+        return builder.documents;
+    }
+    // The parser wants the bracket that closes a list or a map to stand further in than the key
+    // that it belongs to. People, and the tools that these files are for, do not.
+    let Some(moved) = closers_moved_in(source) else { return Vec::new() };
+    let mut builder = Builder::default();
+    match Parser::new_from_str(&moved).load(&mut builder, true) {
         Ok(()) => builder.documents,
         Err(_) => Vec::new(),
     }
 }
 
+/// The text with each line that only closes a list or a map in brackets, as `]`, moved in as far
+/// as the line above it. The lines keep their numbers. Nothing when there is no such line.
+fn closers_moved_in(source: &str) -> Option<String> {
+    let mut out = String::with_capacity(source.len() + 64);
+    let (mut above, mut any) = (0, false);
+    for line in source.split_inclusive('\n') {
+        let text = line.trim_start_matches(' ');
+        let indent = line.len() - text.len();
+        if matches!(text.trim_end(), "]" | "}" | "]," | "},") && indent < above {
+            out.extend(std::iter::repeat_n(' ', above - indent));
+            any = true;
+        } else if !text.trim().is_empty() {
+            above = indent;
+        }
+        out.push_str(line);
+    }
+    any.then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_in_brackets_can_close_under_its_key() {
+        let text = "services:\n  rope:\n    healthcheck:\n      test: [\n          \"CMD\",\n          \"true\",\n      ]\n    image: rope\n";
+        let documents = read(text);
+        let rope = documents[0].get("services").and_then(|s| s.get("rope")).unwrap();
+        assert_eq!(rope.get("healthcheck").and_then(|h| h.get("test")).map(|t| t.items().len()), Some(2));
+        assert_eq!(rope.get("image").and_then(Node::text), Some(("rope", 8)));
+        // A file that is broken in another way still holds nothing.
+        assert!(read("a: [1, 2\nb: }\n").is_empty());
+    }
 
     #[test]
     fn keeps_the_lines() {
