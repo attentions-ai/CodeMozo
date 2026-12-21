@@ -10,10 +10,11 @@
 //! Each field it picks inside is linked to the field of the schema. A document that picks a field
 //! that the schema does not have was written for another schema, and gets no link at all.
 //!
-//! The schema of a function is one of its own repository. The schema of a document is one of its own
-//! repository too. A document of a repository with no schema is linked to the only schema read that
-//! has its fields, and that link is only likely. A field that two schemas have, equally near, is not
-//! clear, and gets no link.
+//! The schema of a function is one of its own project: the folder with its build file, as
+//! `package.json` or `pom.xml`. The schema of a document is one of its own project too. A document
+//! of a project with no such field is linked to a schema of another project of the repository, or
+//! else to the only schema read that has its fields, and that link is only likely. A field that two
+//! schemas have, equally near, is not clear, and gets no link.
 
 use crate::facts::{Expr, ExprKind, Function, Stmt};
 use crate::format::graphql::ROOTS;
@@ -65,21 +66,37 @@ impl Schemas<'_> {
         &self.n.world.configs[self.shapes[shape].config].path
     }
 
-    /// The field of a type, for a file of a repository: the one of the repository whose folder
-    /// shares the most with the file. `far` allows the only one of all the repositories, when the
-    /// file's own repository has no schema. The answer says whether it is such a far one.
+    /// The folder of the project that holds a file: the nearest folder above it with a build file,
+    /// as `package.json` or `pom.xml`. The top of the repository when there is none.
+    fn project(&self, repo: RepoId, path: &str) -> &str {
+        let r = &self.n.world.repos[repo];
+        let dirs = r.npm_needs.iter().map(|(dir, _)| dir.as_str()).chain(r.build_projects.iter().map(|p| p.dir.as_str()));
+        let holds = |dir: &&str| path.strip_prefix(*dir).is_some_and(|rest| rest.starts_with('/'));
+        dirs.map(|dir| dir.trim_matches('/')).filter(|dir| *dir != ".").filter(holds).max_by_key(|dir| dir.len()).unwrap_or("")
+    }
+
+    /// The field of a type, for a file of a repository: the one of the file's own project, in the
+    /// folder that shares the most with the file. `far` allows one of another project too: of the
+    /// same repository, or the only one of all the repositories when the file's own has no schema.
+    /// The answer says whether it is such a far one.
     fn find(&self, repo: RepoId, path: &str, class: &str, field: &str, far: bool) -> Option<(Place, bool)> {
         let all = self.fields.get(&(class, field))?;
-        let mut found: Vec<Place> = all.iter().copied().filter(|(shape, _)| self.repo(*shape) == repo).collect();
-        let far = found.is_empty() && far && !self.homes.contains(&repo);
-        if far {
-            found = all.clone();
-        } else {
-            let most = found.iter().map(|(shape, _)| shared(self.path(*shape), path)).max()?;
+        let ours: Vec<Place> = all.iter().copied().filter(|(shape, _)| self.repo(*shape) == repo).collect();
+        let project = self.project(repo, path);
+        let mut found: Vec<Place> = ours.iter().copied().filter(|(shape, _)| self.project(repo, self.path(*shape)) == project).collect();
+        let near = !found.is_empty();
+        if !near && !far {
+            return None;
+        }
+        if !near {
+            found = if self.homes.contains(&repo) { ours } else { all.clone() };
+        }
+        let most = found.iter().map(|(shape, _)| shared(self.path(*shape), path)).max()?;
+        if near || self.homes.contains(&repo) {
             found.retain(|(shape, _)| shared(self.path(*shape), path) == most);
         }
         match found[..] {
-            [one] => Some((one, far)),
+            [one] => Some((one, !near)),
             _ => None,
         }
     }
@@ -274,7 +291,7 @@ fn picked(schemas: &Schemas, repo: RepoId, path: &str, class: &str, picks: &[Pic
             continue;
         }
         let class = pick.on.as_deref().unwrap_or(class);
-        // A schema of another repository fits the document, but nothing says that the document was
+        // A schema of another project fits the document, but nothing says that the document was
         // written for it: the link is only likely.
         let Some((place, likely)) = schemas.find(repo, path, class, &pick.name, true) else { return false };
         let field = schemas.symbol(place);

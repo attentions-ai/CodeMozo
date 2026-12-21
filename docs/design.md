@@ -99,9 +99,10 @@ the method and path of a web call that stayed unclear, and the name of the setti
   of a field of `Query`, `Mutation` or `Subscription` is a `web` link to the function that answers the
   field, when exactly one does, and else to the field. Each field it picks inside is a `field` link to
   the field of the schema. A document that picks a field the schema does not have gets no link at
-  all: it was written for another schema. The schema is one of the same repository, the nearest by
-  folder. A document of a repository with no schema uses the only schema read that has its fields, and
-  those links are only likely.
+  all: it was written for another schema. The schema is one of the same project, the folder with the
+  build file, as `package.json` or `pom.xml`: the nearest by folder. A document of a project with no
+  schema uses one of another project of the repository, or else the only schema read that has its
+  fields, and those links are only likely.
   Resolvers of gqlgen and of Apollo's objects, and documents in `gql` strings of the code, are not
   linked yet.
 - **Commands that start a file.** A Dockerfile's `RUN`, `ENTRYPOINT` and `CMD` and a Compose

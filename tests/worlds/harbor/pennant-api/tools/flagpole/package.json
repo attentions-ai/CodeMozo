@@ -1,0 +1,6 @@
+{
+  "name": "flagpole",
+  "dependencies": {
+    "@nestjs/graphql": "^12.0.0"
+  }
+}
