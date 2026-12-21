@@ -124,6 +124,23 @@ pub struct Config {
     pub stages: Vec<(String, Image)>,
     /// The folder that a build writes, and the folder of the source that it is made from
     pub made: Option<Made>,
+    /// The paths of a contract that another file writes. The world reads that file, because only it
+    /// knows where the files are, and adds the operations.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+/// A path of a contract that another file writes, as `$ref: './paths/ships.yaml#/ship'`
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Elsewhere {
+    /// The path as the contract writes it, as `/ships/{id}`, and whole for each address of the service
+    pub path: String,
+    pub full: Vec<String>,
+    /// The other file as the contract writes it, relative to the contract, as `./paths/ships.yaml`
+    pub file: String,
+    /// The place in that file, as `/ship`. Empty when the whole file is the path.
+    pub at: String,
+    /// The line of the contract that names the file
+    pub line: Line,
 }
 
 /// A folder that a build writes, as `dist`, the folder of its source, as `src`, and the line that

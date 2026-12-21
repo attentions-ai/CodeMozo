@@ -311,6 +311,16 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                     place.found = found(&homes, folder, &place.path);
                 }
             }
+            // The paths of a contract that another file of the repository writes
+            let mut read: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+            for part in std::mem::take(&mut config.elsewhere) {
+                let Ok(other) = folder.join(&part.file).canonicalize() else { continue };
+                let small = |p: &Path| p.metadata().is_ok_and(|m| m.len() <= format.spec().largest);
+                let text = read.entry(other.clone()).or_insert_with(|| Some(&other).filter(|p| p.starts_with(&root) && small(p)).and_then(|p| std::fs::read_to_string(p).ok()));
+                if let Some(text) = text {
+                    config.operations.extend(crate::format::openapi::read_elsewhere(&part, text));
+                }
+            }
             world.configs.push(ConfigFile { repo, path: inside, format, config });
         }
         let (offers, needs) = packaging(&root, &paths, &files);
