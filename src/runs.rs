@@ -271,6 +271,19 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
         let file = files + at;
         let own: Folder = (config.repo, crate::format::folder(&config.path).to_string());
         for command in &config.config.commands {
+            // A step of a workflow runs in a folder of the repository, and only a file of
+            // `.github/workflows` at its top is a workflow that runs.
+            let own = match &command.dir {
+                Some(dir) if config.path.starts_with(".github/workflows/") && !dir.contains('$') && !dir.starts_with('/') => {
+                    let dir = clean(dir);
+                    if dir.starts_with("..") {
+                        continue;
+                    }
+                    (config.repo, dir)
+                }
+                Some(_) => continue,
+                None => own.clone(),
+            };
             // The image that the command runs in, and each folder that it may be built from
             let mut places: Vec<(&Image, Option<&str>, usize, Folder, Vec<Step>, bool, bool)> = Vec::new();
             let mut entry = command.entry.clone().map(|(words, line)| (words, file, line));
@@ -389,7 +402,9 @@ impl Follower<'_> {
             let folder = whole.rsplit_once('/').map_or("", |(folder, _)| folder);
             // What a build makes is left out of the map, so nothing is known of it.
             let made = crate::world::is_built(&whole);
-            return path.contains(['/', '.']) && !path.starts_with('/') && !made && self.folders.contains(&(*repo, folder));
+            // A file with no ending, as `tools/run`, can be there and still not be read as code.
+            let named = whole.rsplit('/').next().is_some_and(|name| name.trim_start_matches('.').contains('.'));
+            return named && !path.starts_with('/') && !made && self.folders.contains(&(*repo, folder));
         }
         if !path.starts_with('/') {
             return true;

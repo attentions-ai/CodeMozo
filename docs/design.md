@@ -79,7 +79,9 @@ the method and path of a web call that stayed unclear, and the name of the setti
   `--app-dir` gives. A module that is not in the code there comes with Python or is installed,
   and nothing is said of it. Each line of a task of a Makefile is a command that runs in the
   folder of the Makefile, with the plain values that the file gives its names, as `$(PYTHON)`.
-  Not read yet: the steps of CI, and files that are built first, as `dist/main.js`.
+  Each step with `run:` of a workflow in `.github/workflows` is a command that runs at the top
+  of the repository, or in the folder that `working-directory` gives. Not read yet: the steps
+  of other CI systems, and files that are built first, as `dist/main.js`.
   A change of a function that the top of a started file calls reaches the command as INDIRECT.
 - **Fields of an answer.** A route answers with its `response_model`, or else with what its function
   gives back, as the model that a service makes. The page reads the answer as the type that its
