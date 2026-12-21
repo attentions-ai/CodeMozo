@@ -1,0 +1,7 @@
+query Pennants {
+  pennants {  # => web src/pennants.resolver.ts::PennantsResolver.pennants
+    id  # => field src/pennants.graphql::Pennant.id
+    owner  # => field src/pennants.graphql::Pennant.owner
+  }
+  lockers  # => web src/pennants.graphql::Query.lockers
+}

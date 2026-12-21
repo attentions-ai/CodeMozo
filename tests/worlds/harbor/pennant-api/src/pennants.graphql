@@ -1,0 +1,14 @@
+type Query {
+  pennants: [Pennant]
+  pennant(id: ID!): Pennant
+  lockers: [String]
+}
+
+type Mutation {
+  hoist(id: ID!): Pennant
+}
+
+type Pennant {
+  id: ID!
+  owner: String
+}

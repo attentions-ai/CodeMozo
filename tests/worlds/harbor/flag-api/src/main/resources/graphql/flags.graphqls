@@ -1,0 +1,25 @@
+# The flags of the harbor.
+type Query {
+  flags(first: Int): [Flag!]!
+  flag(id: ID!): Flag
+  halyards: [String]
+}
+
+type Mutation {
+  raiseFlag(input: FlagInput!): Flag
+}
+
+type Flag implements Node {
+  id: ID!
+  colour: String
+  mast: Mast
+  signals: [String!]
+}
+
+interface Node {
+  id: ID!
+}
+
+input FlagInput {
+  colour: String
+}

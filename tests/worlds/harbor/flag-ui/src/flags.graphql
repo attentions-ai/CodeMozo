@@ -1,0 +1,40 @@
+query FlagList($first: Int) {
+  flags(first: $first) {  # => web flag-api:src/main/java/harbor/flag/FlagController.java::FlagController.flags
+    id  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.id
+    colour  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.colour
+    mast {  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.mast
+      height  # => field flag-api:src/main/resources/graphql/masts.graphqls::Mast.height
+    }
+    ...FlagParts
+  }
+  masts {  # => web flag-api:src/main/resources/graphql/masts.graphqls::Query.masts
+    height  # => field flag-api:src/main/resources/graphql/masts.graphqls::Mast.height
+  }
+}
+
+mutation Raise {
+  raised: raiseFlag(input: { colour: "red" }) {  # => web flag-api:src/main/java/harbor/flag/FlagController.java::FlagController.raise
+    id  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.id
+  }
+}
+
+fragment FlagParts on Flag {
+  colour  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.colour
+  signals  # => field flag-api:src/main/resources/graphql/flags.graphqls::Flag.signals
+}
+
+query Nodes {
+  flag(id: "1") {  # => web flag-api:src/main/java/harbor/flag/FlagController.java::FlagController.findFlag
+    __typename
+    ... on Node {
+      id  # => field flag-api:src/main/resources/graphql/flags.graphqls::Node.id
+    }
+  }
+}
+
+# The schema has no field `rope` in a flag, so this is a document for another schema.
+query Other {
+  flags {
+    rope
+  }
+}

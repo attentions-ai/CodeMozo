@@ -1,0 +1,8 @@
+type Mast {
+  height: Int
+  flags: [Flag]
+}
+
+extend type Query {
+  masts: [Mast]
+}
