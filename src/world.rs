@@ -385,7 +385,8 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
                 world.sources.push(Source { repo, path: inside, size, modified, hash: None });
             }
         }
-        world.roots.push(root.clone());
+        // The whole path, so that the map still finds the code from another working folder.
+        world.roots.push(root.canonicalize().or_else(|_| std::path::absolute(&root)).unwrap_or_else(|_| root.clone()));
         let files: Vec<File> = files
             .into_iter()
             .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {

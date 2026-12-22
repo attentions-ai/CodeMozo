@@ -196,6 +196,12 @@ fn index_with_no_folder_reads_the_same_folders_again() {
     let text = at.command(&["index"]);
     assert!(text.contains("5 repositories") && text.contains("were not read again, 2 were read"), "{text}");
     assert!(!at.check().stale);
+
+    // A map of a folder that was named from the working folder still finds the code from elsewhere.
+    let out = Command::new(env!("CARGO_BIN_EXE_codezen")).args(["index", "code", "--map", "near.db"]).current_dir(&at.0).output().unwrap();
+    assert!(out.status.success());
+    let fresh = fresh::check(&store::open(&at.0.join("near.db")).unwrap());
+    assert!(fresh.known && !fresh.stale && fresh.gone_repositories.is_empty(), "{fresh:?}");
 }
 
 #[test]
