@@ -38,6 +38,42 @@ fn named(val: &Val) -> Result<(String, Vec<Step>), &'static str> {
 }
 
 impl<'a> Linker<'a> {
+    /// The one name that the code gives for sure: text written in place, or a constant that is
+    /// set once, to text. A variable of a function is no constant, because the code can give it
+    /// another value on the way, so its name is one that is made when the code runs.
+    fn named_at(&mut self, e: &'a Expr, val: &Val, env: &Env<'a>) -> Result<(String, Vec<Step>), &'static str> {
+        match named(val) {
+            Ok(_) if !self.is_constant_text(e, env) => Err(queues::MADE_LATER),
+            other => other,
+        }
+    }
+
+    fn is_constant_text(&mut self, e: &'a Expr, env: &Env<'a>) -> bool {
+        if matches!(e.kind, ExprKind::Text(_)) {
+            return true;
+        }
+        let Some(symbol) = self.constant_symbol(e, env) else { return false };
+        let symbol = &self.n.symbols[symbol];
+        symbol.kind == Kind::Variable && matches!(&symbol.defs[..], [Def::Value { value: Some(Expr { kind: ExprKind::Text(_), .. }), .. }])
+    }
+
+    /// The constant that an expression names: a variable of a module or of a class, never one of
+    /// a function
+    fn constant_symbol(&mut self, e: &'a Expr, env: &Env<'a>) -> Option<SymId> {
+        let one = |found: Vec<Found>| match &found[..] {
+            [Found { target: Target::Symbol(symbol), likely: false, .. }] => Some(*symbol),
+            _ => None,
+        };
+        match &e.kind {
+            ExprKind::Name(name) => one(self.place(e, env)).or_else(|| self.field(env.class?, name)),
+            ExprKind::Attr(base, name) => match one(self.place(base, env)) {
+                Some(class) if self.n.symbols[class].kind == Kind::Class => self.field(class, name).or_else(|| self.n.member(class, name)),
+                _ => one(self.place(e, env)),
+            },
+            _ => None,
+        }
+    }
+
     /// A call that puts a job in a queue or sends a message
     pub(super) fn posted(&mut self, e: &'a Expr, function: &'a Expr, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) {
         let ExprKind::Attr(base, method) = &function.kind else { return };
@@ -69,7 +105,7 @@ impl<'a> Linker<'a> {
             Lang::Python if method == "send_task" => {
                 let name = given.first().filter(|_| args.first().is_some_and(|a| a.name.is_none() && !a.spread));
                 let Some(name) = name else { return };
-                let (name, why) = match named(name) {
+                let (name, why) = match self.named_at(&args[0].value, name, env) {
                     Ok((name, why)) => (Ok(name), why),
                     Err(why) => (Err(why), Vec::new()),
                 };
@@ -130,7 +166,7 @@ impl<'a> Linker<'a> {
                     ("RabbitTemplate" | "AmqpTemplate", _) => (Bus::Rabbit, Err(queues::IN_MESSAGE), "RabbitTemplate.convertAndSend"),
                     _ => return,
                 };
-                let (name, why) = match at.map(|i| given.get(i).map(named)) {
+                let (name, why) = match at.map(|i| given.get(i).zip(args.get(i)).map(|(val, arg)| self.named_at(&arg.value, val, env))) {
                     Ok(Some(Ok((name, why)))) => (Ok(name), why),
                     Ok(Some(Err(why))) | Err(why) => (Err(why), Vec::new()),
                     Ok(None) => return,
@@ -191,7 +227,8 @@ impl<'a> Linker<'a> {
         }
         for value in values {
             let val = self.quiet(value, Role::Use, env);
-            self.posts.hear(heard(named(&val).map(|(name, _)| name)));
+            let name = self.named_at(value, &val, env).map(|(name, _)| name);
+            self.posts.hear(heard(name));
         }
     }
 }
