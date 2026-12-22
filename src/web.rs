@@ -81,6 +81,8 @@ pub struct Traffic {
     pub routers: HashMap<Site, (bool, Vec<Text>)>,
     /// The apps and blueprints of Flask among them
     pub flask: HashSet<Site>,
+    /// Flask: blueprints that serve under another host name, as `Blueprint(..., subdomain="pilots")`
+    pub hosted: HashSet<Site>,
     /// In the order of the code, because the first route that fits gets the call
     pub entries: Vec<(Site, Entry)>,
     /// Calls of clients that a tool writes from a contract
@@ -341,7 +343,8 @@ fn known_path(text: &Text, set: &Set) -> Option<String> {
 /// `bare` leaves out the router's own prefixes, as the place that adds it gives another one.
 fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>, bare: bool) -> Vec<Route> {
     let mut out = Vec::new();
-    if seen.contains(&site) {
+    // The code of a caller does not show the host name, so these routes get no call.
+    if seen.contains(&site) || traffic.hosted.contains(&site) {
         return out;
     }
     seen.push(site);

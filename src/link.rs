@@ -3550,7 +3550,13 @@ impl<'a> Linker<'a> {
                     container if name == GETTER => one(container.clone()),
                     Ty::Text(text) => self.text_call(text, name, args, &given, env),
                     Ty::Client(class, base) => {
-                        self.web_call(Some((class, base)), name, e.line, args, &given, env);
+                        // Flask: a test that names another host, as `client.get("/", base_url="http://b.test")`,
+                        // may not reach the route.
+                        let other_host = class == FLASK_CLIENT
+                            && (args.iter().filter(|a| a.name.is_none()).count() > 1 || args.iter().any(|a| matches!(a.name.as_deref(), Some("base_url" | "subdomain"))));
+                        if !other_host {
+                            self.web_call(Some((class, base)), name, e.line, args, &given, env);
+                        }
                         self.response(&format!("{class}.{name}"), e.line, env)
                     }
                     Ty::Answer(from, flow) => self.answer_call(from, flow, Some(name), args, &given, e.line, env),

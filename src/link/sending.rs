@@ -63,6 +63,12 @@ fn is_flask_class(name: &str) -> bool {
 /// The client that the test client of a Flask app is
 pub(super) const FLASK_CLIENT: &str = "flask.testing.FlaskClient";
 
+/// Flask: whether a route, a blueprint or the place that adds one names another host, as
+/// `subdomain="pilots"`. The code of a caller does not show which host name it calls.
+fn other_host(args: &[Arg]) -> bool {
+    args.iter().any(|a| matches!(a.name.as_deref(), Some("subdomain" | "host")))
+}
+
 /// A path as Flask writes it, as `/slips/<int:slip_id>`, in the way the routes are kept: `/slips/{slip_id}`.
 /// `<path:name>` takes all that is left of the path, and `<int:name>` only digits.
 fn flask_path(text: &Text) -> Text {
@@ -943,6 +949,9 @@ impl<'a> Linker<'a> {
         self.traffic.routers.entry(site).or_insert((is_app, prefix.unwrap_or(vec![Text::default()])));
         if flask {
             self.traffic.flask.insert(site);
+            if other_host(args) {
+                self.traffic.hosted.insert(site);
+            }
         }
         one(Ty::Router(site, is_app))
     }
@@ -1093,6 +1102,9 @@ impl<'a> Linker<'a> {
         for alt in self.quiet(f, Role::Callee, env) {
             let Ty::Method(router, verb) = &alt.ty else { continue };
             let Ty::Router(site, _) = **router else { continue };
+            if self.traffic.flask.contains(&site) && other_host(args) {
+                continue;
+            }
             let given: Vec<Val> = args.iter().map(|a| self.quiet(&a.value, Role::Use, env)).collect();
             let Some((e, val)) = arg(args, &given, "path", Some(0)).or_else(|| arg(args, &given, "rule", None)) else { continue };
             let mut paths = self.known_parts(e, val, env);
@@ -1134,6 +1146,7 @@ impl<'a> Linker<'a> {
                 }
             }
             // Flask: a prefix given here comes in the place of the blueprint's own.
+            "register_blueprint" | "add_url_rule" if flask && other_host(args) => {}
             "register_blueprint" if flask => {
                 let prefix = arg(args, given, "url_prefix", None);
                 let prefixes = prefix.map_or(vec![Text::default()], |(e, val)| self.known_parts(e, val, env));
