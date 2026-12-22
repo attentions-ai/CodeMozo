@@ -39,7 +39,8 @@ A few rules:
   React's `useState`. A read of a state that is set from several web calls, or in a way that is not
   followed, is `??`.
 - A route of Flask is marked as one of FastAPI. A prefix that `register_blueprint` gives comes in the
-  place of the blueprint's own.
+  place of the blueprint's own. A call to a path that only `/<path:rest>` fits is `??`, and so is a
+  call that only fits a route which another test set on the app of a fixture.
 - A constructor does not override the one above it, because nobody calls it through the parent.
 - In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
   partial parts is the part in the first file by path.
