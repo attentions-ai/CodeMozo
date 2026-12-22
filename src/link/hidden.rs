@@ -150,7 +150,7 @@ impl<'a> Linker<'a> {
 
     /// The constant that an expression names: a variable of a module or of a class, never one of
     /// a function
-    fn constant_symbol(&mut self, e: &'a Expr, env: &Env<'a>) -> Option<SymId> {
+    pub(super) fn constant_symbol(&mut self, e: &'a Expr, env: &Env<'a>) -> Option<SymId> {
         let one = |found: Vec<Found>| match &found[..] {
             [Found { target: Target::Symbol(symbol), likely: false, .. }] => Some(*symbol),
             _ => None,
