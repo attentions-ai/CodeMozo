@@ -71,3 +71,17 @@ def drop_cradle(cradle_id):
 # No app adds the blueprint of the spares.
 def read_spare(spare_id):
     return requests.get(f"{SLIPWAY}/spares/{spare_id}").json()  # ?? ref ::SLIPWAY
+
+
+def read_chart():
+    return requests.get(f"{SLIPWAY}/slips/chart.svg").text  # => ref ::SLIPWAY; web slipway-api:app/slips.py::read_chart
+
+
+# No route has this path. The route of the chart does not take it.
+def read_ledger():
+    return requests.get(f"{SLIPWAY}/slips/ledger").text  # ?? ref ::SLIPWAY
+
+
+# The address is a setting that nothing sets, and the path is one that the slipways serve too.
+def yard_health():
+    return requests.get(os.environ["YARD_URL"] + "/health").text  # ??

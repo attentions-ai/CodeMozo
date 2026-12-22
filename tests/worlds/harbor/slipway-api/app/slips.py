@@ -43,6 +43,18 @@ def read_plan(plan):
     return jsonify({})
 
 
+# A hook takes any path below its name. That does not make the app a front door for other services.
+@bp.route("/hooks/<hook>/<path:rest>", methods=["POST"])  # => ref ::bp
+def take_hook(hook, rest):
+    return "", 204
+
+
+# The part of the path has a fixed start: only `chart.` and a format fit it.
+@bp.route("/chart.<ext>")  # => ref ::bp
+def read_chart(ext):
+    return ""
+
+
 # No app adds this blueprint, so its routes are served nowhere.
 spare = Blueprint("spare", __name__, url_prefix="/spares")
 
