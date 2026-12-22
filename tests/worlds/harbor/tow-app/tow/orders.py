@@ -29,3 +29,11 @@ def start_any(name, ship_id):
     # The name is made when the code runs.
     app.send_task(name, args=[ship_id])  # => ref tow/celery.py::app ??
     app.send_task("tow." + name)  # => ref tow/celery.py::app ??
+
+
+# A variable of the function is no constant: the code can give it another name on the way.
+def release_some(kind):
+    name = "tow." + kind
+    if kind == "all":
+        name = "tow.release"
+    app.send_task(name)  # => ref tow/celery.py::app ??
