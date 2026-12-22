@@ -487,6 +487,38 @@ leaves the ones in another file or another repository. The check is the second t
   and the check. When the map has the change already, the answer says that it could not check.
 - CodeZen reads the patch and never runs git.
 
+## Search: the places that a few words name
+
+`codezen search "remove slip"`, and the `search` tool, are for the time before a name is known.
+The other answers need a name. This one finds it.
+
+- **It finds words, not meaning.** No model reads the code. The same question gives the same
+  answer every time, and the first line of the answer says how the places were found.
+- **Where the words are looked for.** In the name of each thing, in the path of its file, in the
+  route that it serves, in the name of its table, and in the first line of its comment. A name is
+  cut into its words, so `readShip` and `read_ship` are both `read` and `ship`. The ending of a word
+  is cut too, so `removed` and `remove` are one word.
+- **Other words for the same thing.** A short list in the code says that `delete`, `remove` and
+  `destroy` are used for one thing, and so on. A place found through that list counts for less,
+  and the answer says which word of the code it was.
+- **The order.** A word that few places have counts for more than a word that many have. A place
+  that has more of the words stands above one that has fewer. Then what the map knows: a place
+  that serves a route, that a queue or a web call reaches, or that a config file starts stands
+  above a helper; code stands above its tests; what much code uses above what nothing uses.
+- **The answer is short.** Eight places, each one line as file and line, and no more than two of
+  one file. `--all` lists every place and says which words each one has.
+- **What the map keeps for it.** A table `note` with the first line of each comment that a reader
+  gives, and each route as the code writes it, with the prefix of its router. No link is made
+  from this text, and no other table changes.
+
+What it does not do:
+
+- It does not find a place whose words are all different from the words of the question, as
+  `can_access` for "allowed to see". That needs a model, and is not built.
+- Only the readers that already keep the comment of a function or a class give it: Python, Rust,
+  PHP and Ruby today. The other languages give names, paths, routes and tables.
+- A route is shown as its own line of code writes it, without the prefixes that other files add.
+
 ## A whole change
 
 `codezen breaks --patch` answers about a change instead of one name, for the person who reviews a
