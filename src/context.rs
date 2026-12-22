@@ -30,6 +30,9 @@ const PER_TOKEN: usize = 4;
 /// The room that is kept for the last lines: what was left out, and the count
 const LAST_LINES: usize = 420;
 
+/// How many of the uses that only run the code are shown with their lines
+const RUNS_SHOWN: usize = 3;
+
 /// The longest line of code that is shown whole
 const WIDEST: usize = 160;
 
@@ -269,9 +272,14 @@ fn uses(out: &mut Out, code: &mut Code, subject: &Subject, alone: bool) {
         true => String::new(),
         false => format!("\nRUNS IT: may behave differently\n  {} in {}\n", many(runs.len(), "use"), in_repos(runs.iter().map(|s| &s.hop.at))),
     };
-    for s in runs {
+    // These do not break, so only the first few are shown with their lines.
+    let more = runs.len().saturating_sub(RUNS_SHOWN);
+    for s in runs.into_iter().take(RUNS_SHOWN) {
         let block = std::mem::take(&mut head) + &use_block(code, &s.hop.at, &breaks::said(&s.hop), s.hop.sureness);
         out.add("uses that run it", 1, &block, vec![shown("runs", &s.hop.at)]);
+    }
+    if more > 0 {
+        out.add("uses that run it", more, &format!("  and {more} more that run it. `breaks` lists them all\n"), Vec::new());
     }
     let mut keeps: BTreeMap<&str, usize> = BTreeMap::new();
     answer.spared.iter().filter(|s| !s.differs && !s.hop.at.is_test).for_each(|s| *keeps.entry(s.why).or_default() += 1);
