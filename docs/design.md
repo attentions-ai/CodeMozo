@@ -226,6 +226,10 @@ that SQL, in every repository.
     makes no table.
   - C#, Entity Framework: `[Table("berths", Schema = "harbor")]`, a `DbSet<Berth> Berths` of a context,
     and `ToTable("berths")` in an `IEntityTypeConfiguration<Berth>`, which comes first.
+    A context names it too, in `OnModelCreating`: `modelBuilder.Entity<Berth>().ToTable("berths")`,
+    `modelBuilder.Entity<Berth>(b => { b.ToTable("berths", "harbor"); })`, and the form of the
+    snapshots that the tools write, `modelBuilder.Entity("Harbor.Quay.Berth", b => { ... })`, where
+    the text must name one class of the code with its namespace.
   - Java and Kotlin, JPA: `@Entity` with `@Table(name = "berths")`, or else named after the class, as
     `berth_slot` for `BerthSlot`. Its entity name names it too, because JPQL uses that.
   - TypeScript, TypeORM: `@Entity("berths")`, `@Entity({ name: "berths" })` or `@ViewEntity`, or else
@@ -235,6 +239,31 @@ that SQL, in every repository.
   `:name` or `{table}`, are left out. A string that only looks like SQL, such as "Select a berth from
   the list", names no table that is defined, so it links nothing. The calls of an Entity Framework
   migration that change a table, such as `DropTable` or `AddColumn(table: "berths")`, use it too.
+- **DataWindows.** A DataWindow of PowerBuilder (`.srd`, as a file or inside a `.pbl` library)
+  holds the SQL that fills it, in `retrieve="..."`. SQL as text is read as any other SQL, without the
+  values that the code gives, as `:ad_depth`. Of PowerBuilder's own form, `PBSELECT(...)`, the
+  tables and the columns that are shown are read, not its `WHERE`, its joins or its computed
+  columns. `update="berths"` names the table that changed rows are written to. A DataWindow that a
+  stored procedure fills (`procedure="..."`), and the code that puts a DataWindow in a window, are
+  not read.
+- **Stored procedures.** A `.sql` file defines a procedure or a function, and the tables that its
+  body names are used by it. `CALL open_gate(3)`, and SQL Server's `EXEC open_gate 3` and `EXECUTE
+  open_gate`, call it, in a `.sql` file, inside another procedure, and in a string of the code that
+  is the call and nothing else. Python's `cursor.callproc("open_gate")` calls it too. The link is a
+  `call`, and like a table link it is only likely and needs something that shows which database the
+  SQL runs on. A procedure that no `.sql` file of the code defines is the database's own, and
+  nothing is linked. `EXECUTE` of PL/pgSQL runs a text and names no procedure. Not read: a function
+  called inside a query, as `SELECT gate_depth(3)`, JDBC's `{call ...}`, and a command of ADO.NET
+  whose text is the name of the procedure.
+- **Rows in Python.** A quoted key of a row is a column of the query that gave the row:
+  `row["depth"]` and `row.get("depth")`, after `cur.execute("SELECT depth FROM gates")` and
+  `row = cur.fetchone()`. The row must come from a query of the same function: through `execute`
+  with SQL as text or in a variable of the function, then `fetchone`, `fetchall`, `fetchmany`,
+  `mappings`, `all`, `first` or `one`, a loop over the rows, or `rows[0]`. The key must be a column
+  that the query names, or any column of its tables when the query is `SELECT *`. A dict that no
+  query gave is no row, whatever its keys are. A query that ran inside an `if` or a loop is not
+  known to be the one that ran after it, so the rows fetched there are not followed. Not followed:
+  rows in a comprehension, rows that a function gives back or takes, pandas, and other languages.
 - **SQL the grammar cannot read.** A file is split into statements at each `;` and at SQL Server's
   `GO`, so one statement the grammar cannot read loses only itself. Statements that no `;` ends are
   split where the next `CREATE`, `ALTER` or `DROP` starts. Brackets that only hold joins, as Postgres
@@ -256,6 +285,8 @@ that SQL, in every repository.
   same when both sides give one.
 - **Relations.** A foreign key, `REFERENCES docks(id)`, is a `relation`, like a relationship between
   two model classes. It points to the column too.
+  A table that is a part of another, `CREATE TABLE berths_2024 PARTITION OF berths ...`, is a table
+  of its own with a `relation` to the table it is a part of.
 - **Columns.** A column is a symbol in its table. `CREATE TABLE` and a migration's `add_column` or
   `ADD COLUMN` define columns, and so does each field of a model, by the name it has in the
   database: SQLAlchemy's `Column("berth", ...)`, Django's `db_column` and `_id` of a foreign key,
@@ -542,7 +573,6 @@ page gives to another, linking only what a change can reach, what a caller does 
 function, the kind of change in the page of `codezen view`, a route's new path read from a patch,
 tests that stand in a file of code, a patch over several repositories, and reading a range of commits without `git diff`.
 
-Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,
-`modelBuilder.Entity<Berth>().ToTable("berths")` in C#, a constraint written before the columns of
-`CREATE TABLE`, after which the grammar loses the columns, and a column's name outside SQL, as the key
-of a dict.
+Not read yet: a constraint written before the columns of `CREATE TABLE`, after which the grammar
+loses the columns, and a column's name outside SQL where no query of the same function gave the row,
+as the key of a dict that is built by hand.
