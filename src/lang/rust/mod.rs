@@ -104,7 +104,16 @@ pub fn read_all(source: &str) -> Result<Vec<(String, Module)>> {
     let lines = source.lines().count() as Line;
     let module = |body, has_errors| Module { body, doc: None, lines, has_errors, ..Module::default() };
     let inline = state.inline.take().into_iter().map(|(path, body, test)| (path, Module { test, ..module(body, false) }));
-    Ok(std::iter::once((String::new(), module(body, root.has_error()))).chain(inline).collect())
+    let mut all: Vec<(String, Module)> = std::iter::once((String::new(), module(body, root.has_error()))).chain(inline).collect();
+    // What is only for the tests: the modules of other files, in the module that names them, and
+    // the functions, by their lines, which are lines of the whole file.
+    let test_functions = state.test_functions.take();
+    let test_modules = state.test_modules.take();
+    for (within, module) in &mut all {
+        module.test_functions = test_functions.clone();
+        module.test_modules = test_modules.iter().filter(|(at, _)| at == within).map(|(_, name)| name.clone()).collect();
+    }
+    Ok(all)
 }
 
 /// What each module has without saying: the crate, the module above and itself
@@ -167,6 +176,11 @@ struct State {
     inline: RefCell<Vec<(String, Vec<Stmt>, bool)>>,
     /// How many modules under `#[cfg(test)]` are around
     in_tests: Cell<usize>,
+    /// The modules of other files that are named under `#[cfg(test)]`, as `mod tests;`, each with
+    /// the module written inside the file that names it
+    test_modules: RefCell<Vec<(String, String)>>,
+    /// The lines of the functions that a mark makes tests, as `#[test]`
+    test_functions: RefCell<Vec<Line>>,
     /// How many patterns are being taken apart, for the names of their values
     patterns: Cell<usize>,
     /// The type parameters of each struct and enum, by name, in order, lifetimes left out
@@ -343,6 +357,7 @@ impl<'s> Reader<'s> {
         let mut path: Option<String> = None;
         let mut off = false;
         let mut test = false;
+        let mut test_function = false;
         for child in children(node) {
             match child.kind() {
                 "attribute_item" => {
@@ -356,7 +371,7 @@ impl<'s> Reader<'s> {
                                 off |= field(a, "arguments").is_some_and(|t| !cfg_on(&self.text(t)));
                                 test |= field(a, "arguments").is_some_and(|t| cfg_test(&self.text(t)));
                             }
-                            _ => {}
+                            mark => test_function |= is_test_mark(mark),
                         }
                     }
                     continue;
@@ -373,11 +388,17 @@ impl<'s> Reader<'s> {
                         out.extend(self.statement(inner, Tail::Drop));
                     }
                 }
-                _ => self.item(child, out),
+                _ => {
+                    if test_function && child.kind() == "function_item" {
+                        self.state.test_functions.borrow_mut().push(self.line(child));
+                    }
+                    self.item(child, out)
+                }
             }
             path = None;
             off = false;
             test = false;
+            test_function = false;
         }
     }
 
@@ -440,6 +461,9 @@ impl<'s> Reader<'s> {
                     Some(path) => format!("{PATH}{path}"),
                     None => format!("self.{name}"),
                 };
+                if test {
+                    self.state.test_modules.borrow_mut().push((self.state.within.borrow().join("::"), name.clone()));
+                }
                 out.push(Stmt::Import { dotted, known_as: Some(name), line });
             }
             Some(body) => {
@@ -1855,6 +1879,39 @@ pub fn passes_items(container: &crate::types::Ty, name: &str) -> Option<Vec<crat
     }
 }
 
+/// Whether a mark on a function makes it a test: `#[test]`, the same of a runtime, as
+/// `#[tokio::test]`, and `#[rstest]`
+pub fn is_test_mark(mark: &str) -> bool {
+    matches!(mark.rsplit("::").next().unwrap_or(mark).trim(), "test" | "rstest")
+}
+
+/// The places where the file of a module can be, the first one that is there: `name` is the
+/// module, `path` the file that names it with `mod name;`, and `within` the modules written
+/// inside that file that are around it. Cargo looks beside a root file or `mod.rs`, and in the
+/// folder named after any other file.
+pub fn module_places(path: &str, within: &str, name: &str) -> Vec<String> {
+    let join = |dir: &str, name: &str| if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
+    let (dir, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = file_name.trim_end_matches(".rs");
+    let mut places = Vec::new();
+    // `mod a { mod b; }` in `x.rs` is in `x/a/b.rs`.
+    if !within.is_empty() {
+        let own = if matches!(stem, "lib" | "main" | "mod") { dir.to_string() } else { join(dir, stem) };
+        let own = join(&own, &within.replace("::", "/"));
+        places.push(join(&own, &format!("{name}.rs")));
+        places.push(join(&own, &format!("{name}/mod.rs")));
+        return places;
+    }
+    if !matches!(stem, "lib" | "main" | "mod") {
+        let own = join(dir, stem);
+        places.push(join(&own, &format!("{name}.rs")));
+        places.push(join(&own, &format!("{name}/mod.rs")));
+    }
+    places.push(join(dir, &format!("{name}.rs")));
+    places.push(join(dir, &format!("{name}/mod.rs")));
+    places
+}
+
 /// Whether `#[cfg(...)]` puts code only into the build of the tests: `(test)`, or `(all(test, ...))`.
 /// `(any(test, ...))` and `(not(test))` are code of the program too.
 pub fn cfg_test(predicate: &str) -> bool {
@@ -2085,6 +2142,14 @@ mod tests {
 
     #[test]
     fn knows_what_is_off_on_linux() {
+        assert!(is_test_mark("test") && is_test_mark("tokio::test") && is_test_mark("rstest") && !is_test_mark("derive") && !is_test_mark("testing"));
+        assert_eq!(module_places("src/knot.rs", "", "tests"), ["src/knot/tests.rs", "src/knot/tests/mod.rs", "src/tests.rs", "src/tests/mod.rs"]);
+        assert_eq!(module_places("src/lib.rs", "", "tests"), ["src/tests.rs", "src/tests/mod.rs"]);
+        assert_eq!(module_places("src/knot.rs", "a::b", "tests"), ["src/knot/a/b/tests.rs", "src/knot/a/b/tests/mod.rs"]);
+        assert_eq!(module_places("mod.rs", "a", "tests"), ["a/tests.rs", "a/tests/mod.rs"]);
+        let read = read_all("#[cfg(test)]\nmod tests;\nmod open;\n#[test]\nfn a() {}\nfn b() {}\nmod inner {\n    #[cfg(test)]\n    mod checks;\n    #[tokio::test]\n    async fn c() {}\n}\n").unwrap();
+        assert_eq!((read[0].1.test_modules.clone(), read[1].0.as_str(), read[1].1.test_modules.clone()), (vec!["tests".to_string()], "inner", vec!["checks".to_string()]));
+        assert_eq!(read[0].1.test_functions, [5, 11]);
         assert!(cfg_test("(test)") && cfg_test("( test )") && cfg_test("(all(test, feature = \"std\"))"));
         assert!(!cfg_test("(not(test))") && !cfg_test("(any(test, feature = \"bench\"))") && !cfg_test("(all(unix, not(test)))") && !cfg_test("(feature = \"test\")"));
         assert!(!cfg_on("(windows)"));

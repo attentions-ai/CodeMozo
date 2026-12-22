@@ -341,6 +341,13 @@ pub struct Module {
     /// The whole module is test code, as a Rust module under `#[cfg(test)]`
     #[serde(default)]
     pub test: bool,
+    /// Rust: the modules that this one takes from other files only for the tests, as `tests` for
+    /// `#[cfg(test)] mod tests;`
+    #[serde(default)]
+    pub test_modules: Vec<String>,
+    /// Rust: the lines of the functions that a mark makes tests, as `#[test]`
+    #[serde(default)]
+    pub test_functions: Vec<Line>,
     /// C++: each namespace block, with its first and last lines
     pub regions: Vec<(Line, Line, String)>,
     /// The shallow tier: the calls, imports and local names of the file, which the linker
