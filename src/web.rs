@@ -240,6 +240,8 @@ enum Seg {
     Param,
     /// `{name:int}`: only digits, as Flask's `<int:name>`
     Number,
+    /// A part with fixed text before or after what can be anything, as `chart.{ext}`
+    Around(String, String),
     /// `{name:path}`: everything that is left
     Rest,
 }
@@ -281,6 +283,8 @@ impl Route {
                 (Seg::Param, _) | (Seg::Number, Some(Part::Any)) => {}
                 (Seg::Number, Some(Part::Known(b))) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {}
                 (Seg::Known(a), Some(Part::Known(b))) if a == b => {}
+                (Seg::Around(start, end), Some(Part::Known(b))) if b.len() > start.len() + end.len() && b.starts_with(start) && b.ends_with(end) => {}
+                (Seg::Around(..), Some(Part::Any)) => fit = Fit::Maybe,
                 (Seg::Known(_), Some(Part::Any)) => fit = Fit::Maybe,
                 _ => return Fit::No,
             }
@@ -313,6 +317,10 @@ fn segs(path: &str) -> Vec<Seg> {
         _ if !p.contains('{') => Seg::Known(p.to_string()),
         _ if p.contains(":path}") => Seg::Rest,
         _ if p.starts_with('{') && p.ends_with(":int}") && p.matches('{').count() == 1 => Seg::Number,
+        _ if p.matches('{').count() == 1 && !(p.starts_with('{') && p.ends_with('}')) => {
+            let (start, rest) = p.split_once('{').unwrap_or((p, ""));
+            Seg::Around(start.to_string(), rest.split_once('}').map_or("", |(_, end)| end).to_string())
+        }
         _ => Seg::Param,
     };
     path.split('/').filter(|p| !p.is_empty()).map(seg).collect()
@@ -549,6 +557,7 @@ fn same_path(contract: &[Seg], route: &[Seg]) -> bool {
         && contract.iter().zip(route).enumerate().all(|(i, pair)| match pair {
             (Seg::Param, Seg::Rest) => i == last,
             (Seg::Param, Seg::Number) => true,
+            (Seg::Around(..), Seg::Around(..)) => true,
             (c, r) => c == r,
         })
 }
@@ -719,7 +728,7 @@ impl<'a> Matcher<'a> {
         let most = (world.repos.len() / 4).max(1);
         repo_words.iter_mut().for_each(|all| all.retain(|w| counts[w] <= most));
         let mut gateways = Vec::new();
-        for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && a.routes.iter().any(Route::is_forward)) {
+        for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && !a.flask && a.routes.iter().any(Route::is_forward)) {
             let mut list = Vec::new();
             for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
                 // Two apps of a repository can send calls on with the same list, and the list can be in
