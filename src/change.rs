@@ -561,8 +561,9 @@ impl Change {
         let answer = &self.breaks;
         let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
         let direct: Vec<&breaks::Direct> = answer.direct.iter().filter(|d| !d.hop.at.is_test).collect();
+        let in_tests = answer.direct.len() - direct.len();
         if direct.is_empty() {
-            out.push_str("    DIRECT: nothing that was read\n");
+            out.push_str(if in_tests > 0 { "    DIRECT: only tests\n" } else { "    DIRECT: nothing that was read\n" });
         } else {
             let repos: BTreeSet<&str> = direct.iter().map(|d| &*d.hop.at.repository).collect();
             let too = if self.changed_too > 0 { format!(", {} on lines that this change edits too", self.changed_too) } else { String::new() };
@@ -584,9 +585,10 @@ impl Change {
             out.push_str(&format!("    INDIRECT: {} in {}: {}\n", many(indirect.len(), "place"), repositories(repos.len()), each.join(", ")));
         }
         let all = answer.direct.iter().map(|d| &d.hop.at).chain(answer.indirect.iter().map(|i| &i.at));
-        let tests: BTreeSet<_> = all.filter(|p| p.is_test && !p.name.is_empty()).map(|p| (&p.repository, &p.file, &p.name)).collect();
+        // A test at the top of its file has no name, and counts once for the file.
+        let tests: BTreeSet<_> = all.filter(|p| p.is_test).map(|p| (&p.repository, &p.file, &p.name)).collect();
         if !tests.is_empty() {
-            out.push_str(&format!("    TESTS: {} {} it\n", many(tests.len(), "function"), if tests.len() == 1 { "reaches" } else { "reach" }));
+            out.push_str(&format!("    TESTS: {} in tests {} it\n", many(tests.len(), "place"), if tests.len() == 1 { "reaches" } else { "reach" }));
         }
         if !answer.not_proven.is_empty() {
             out.push_str(&format!("    NOT PROVEN: {}, look at them yourself\n", many(answer.not_proven.len(), "use")));
