@@ -176,12 +176,16 @@ fn many<'a>(n: usize, one: &'a str, more: &'a str) -> &'a str {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Index { folders, only, map, answers } => {
+            codezen::timing::start();
             let answers = Answers::load(&answers)?;
-            let made = link::link(&world::load(&folders, &only)?, &answers)?;
+            let world = world::load(&folders, &only)?;
+            codezen::timing::step("reading the files");
+            let made = link::link(&world, &answers)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
             store::save(&made, &map)?;
+            codezen::timing::step("writing the map");
             let broken = made.files.iter().filter(|f| f.has_errors).count();
             println!(
                 "{} repositories, {} files, {} symbols, {} links, {} unresolved uses",

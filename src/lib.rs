@@ -22,6 +22,7 @@ pub mod settings;
 pub mod store;
 pub mod tables;
 pub mod text;
+pub mod timing;
 pub mod types;
 pub mod view;
 pub mod web;

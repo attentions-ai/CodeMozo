@@ -40,12 +40,14 @@ pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
+            crate::timing::step("names");
             // A parameter without a type hint is what its callers pass. Knowing one can settle
             // the next, so read the code again until nothing new is learned.
             let mut passed = HashMap::new();
             for _ in 1..MOST_ROUNDS {
                 let mut linker = Linker::new(&names, passed.clone());
                 linker.read();
+                crate::timing::step("link, one round");
                 let more = std::mem::take(&mut linker.passing);
                 if same_types(&more, &passed) {
                     return linker.finish(answers);
@@ -54,6 +56,7 @@ pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
             }
             let mut linker = Linker::new(&names, passed);
             linker.read();
+            crate::timing::step("link, last round");
             linker.finish(answers)
         })?;
         thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
@@ -285,8 +288,10 @@ impl<'a> Linker<'a> {
         reads.extend(self.settings_classes());
         reads.extend(self.spring_classes());
         let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
+        crate::timing::step("settings");
         let files = n.world.files.len() + settings.files.len();
         let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, &settings.set, &settings.operations, files);
+        crate::timing::step("web calls");
         // What the functions at both ends of a web call give back: the route's answer, and what
         // the caller reads it as
         let mut ends: std::collections::BTreeSet<SymId> = web.links.iter().flat_map(|l| [l.from, l.to]).collect();
@@ -326,8 +331,10 @@ impl<'a> Linker<'a> {
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
         let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved, &gives, &self.kept);
         links.extend(fields);
+        crate::timing::step("fields of answers");
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);
+        crate::timing::step("tables");
         links.extend(settings.links);
         links.extend(web.contracts);
         let rpcs = crate::rpc::follow(n, &links, &settings.shapes);
@@ -336,6 +343,7 @@ impl<'a> Linker<'a> {
         // the fields are no code, so their links are added after the links of the code are placed.
         let graphql = crate::graphql::follow(n, &settings.shapes, &settings.asks);
         links.extend(graphql.served);
+        crate::timing::step("contracts");
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
@@ -350,6 +358,7 @@ impl<'a> Linker<'a> {
         let runs = crate::runs::follow(n, n.world.files.len(), n.symbols.len() + settings.symbols.len(), &settings.services);
         links.extend(runs.links);
         links.extend(graphql.asked);
+        crate::timing::step("commands");
         // `use super::*` in a module written inside a file is the file's use of itself.
         links.retain(|l| l.from != l.to);
         // Two uses on one line can reach one symbol in two ways, as a class by its name and by
@@ -373,6 +382,7 @@ impl<'a> Linker<'a> {
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
         unresolved.extend(runs.unresolved);
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
+        crate::timing::step("sorting");
         Map {
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
             files: n
