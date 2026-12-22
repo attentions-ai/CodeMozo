@@ -20,6 +20,13 @@ def change_slip(slip_id):
     return jsonify({})
 
 
+# Flask puts one slash between the prefix and a path that starts without one. The number of a slip
+# is `int`, so this path is not a slip.
+@bp.route("tides.xml")  # => ref ::bp
+def tide_feed():
+    return ""
+
+
 @bp.post("")  # => ref ::bp
 def add_slip():
     return jsonify({}), 201

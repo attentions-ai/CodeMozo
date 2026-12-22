@@ -16,6 +16,10 @@ def read_slip(slip_id):
     return requests.get(f"{SLIPWAY}/slips/{slip_id}").json()  # => ref ::SLIPWAY; web slipway-api:app/slips.py::read_slip
 
 
+def read_tides():
+    return requests.get(f"{SLIPWAY}/slips/tides.xml").text  # => ref ::SLIPWAY; web slipway-api:app/slips.py::tide_feed
+
+
 def rename_slip(slip_id, name):
     return requests.patch(f"{SLIPWAY}/slips/{slip_id}", json={"name": name})  # => ref ::SLIPWAY; web slipway-api:app/slips.py::change_slip
 
