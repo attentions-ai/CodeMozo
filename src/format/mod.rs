@@ -21,10 +21,14 @@ pub mod dockerfile;
 pub mod env;
 pub mod graphql;
 pub mod kubernetes;
+pub mod kustomize;
+pub mod lockfile;
 pub mod makefile;
 pub mod openapi;
 pub mod package;
 pub mod proto;
+pub mod pyproject;
+pub mod requirements;
 pub mod skaffold;
 pub mod spring;
 pub mod tsconfig;
@@ -87,10 +91,15 @@ formats! {
     SpringProperties => spring::PROPERTIES,
     Skaffold => skaffold::SPEC,
     Package => package::SPEC,
+    Requirements => requirements::SPEC,
+    Pyproject => pyproject::SPEC,
+    NpmLock => lockfile::NPM,
+    PythonLock => lockfile::PYTHON,
     Makefile => makefile::SPEC,
     TsConfig => tsconfig::SPEC,
     Proto => proto::SPEC,
     GraphQl => graphql::SPEC,
+    Kustomize => kustomize::SPEC,
     // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -135,6 +144,31 @@ pub struct Config {
     pub shapes: Vec<Shape>,
     /// The documents that ask a service for fields of its contract, as a query of GraphQL
     pub asks: Vec<Ask>,
+    /// The package that the file is the manifest of, as `harbor-kit` at version `1.4.0`
+    pub package: Option<Package>,
+    /// The packages that the file asks for, each with the version it asks for
+    pub needs: Vec<Need>,
+}
+
+/// The package that a manifest describes, as `name = "harbor-kit"` and `version = "1.4.0"`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
+    pub name: String,
+    /// None when the file gives no version, or a tool gives it when the package is built
+    pub version: Option<String>,
+    /// The line of its name
+    pub line: Line,
+}
+
+/// A package that a file asks for, as `harbor-kit==1.2.0`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Need {
+    pub name: String,
+    /// The version as the file writes it, as `==1.2.0` or `^1.2`. Empty when any version will do.
+    pub version: String,
+    pub line: Line,
+    /// The file is a lock file: the version is the one that a tool picked.
+    pub locked: bool,
 }
 
 /// A document that asks a service for fields, as `query ShipList { ships { name } }` of GraphQL

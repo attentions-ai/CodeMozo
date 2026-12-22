@@ -1,9 +1,10 @@
 //! `package.json`: the commands of a package of JavaScript. Each script of `scripts` is a line of
 //! the shell that runs in the folder of the file, as `"start": "node server.js"`, and each command
 //! of `bin` is a file that the package installs as a program. A script that runs another script,
-//! as `npm run start`, starts what that one starts.
+//! as `npm run start`, starts what that one starts. The file also names the package, with its
+//! version, and the packages that it asks for, each with the version it asks for.
 
-use super::{Command, Config, Spec};
+use super::{Command, Config, Need, Package, Spec};
 use crate::facts::Line;
 use tree_sitter::{Node, Parser};
 
@@ -39,8 +40,18 @@ fn read(source: &str) -> Config {
             })),
         }
     }
-    Config { commands, ..Config::default() }
+    // The package itself, and each package that it asks for with the version it asks for
+    let own = |key: &str| pairs(package, source).into_iter().find(|(k, _, value)| k == key && value.kind() == "string");
+    let about = own("name").map(|(_, line, name)| Package { name: text(name, source), version: own("version").map(|(.., v)| text(v, source)), line });
+    let mut needs = Vec::new();
+    for (_, _, list) in pairs(package, source).into_iter().filter(|(key, ..)| NEEDS.contains(&key.as_str())) {
+        needs.extend(texts(list, source).into_iter().map(|(name, line, version)| Need { name, version, line, locked: false }));
+    }
+    Config { commands, package: about, needs, ..Config::default() }
 }
+
+/// The lists of packages that a `package.json` asks for
+const NEEDS: [&str; 4] = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 
 /// The programs of a script. Where it runs another script of the file, as `npm run build` or
 /// `yarn build`, the programs of that one take its place. `inside` holds the scripts that are being
@@ -115,6 +126,15 @@ mod tests {
         assert_eq!(of("scripts.dev"), ["tsc", "node dist/main.js"]);
         // Two scripts that run each other end.
         assert_eq!(of("scripts.a"), ["echo hi"]);
+    }
+
+    #[test]
+    fn the_package_and_what_it_asks_for() {
+        let text = "{\n  \"name\": \"@harbor/deck\",\n  \"version\": \"2.1.0\",\n  \"dependencies\": {\n    \"@harbor/kit\": \"^1.2.0\",\n    \"// note\": \"no package\"\n  },\n  \"devDependencies\": { \"knot\": \"workspace:*\" }\n}\n";
+        let config = read(text);
+        assert_eq!(config.package, Some(Package { name: "@harbor/deck".into(), version: Some("2.1.0".into()), line: 2 }));
+        let got: Vec<(String, String, Line)> = config.needs.into_iter().map(|n| (n.name, n.version, n.line)).collect();
+        assert_eq!(got, [("@harbor/kit".to_string(), "^1.2.0".to_string(), 5), ("knot".to_string(), "workspace:*".to_string(), 8)]);
     }
 
     #[test]
