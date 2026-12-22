@@ -3,7 +3,7 @@ def splice(rope, turns):
     return rope * turns
 
 
-def coil(rope):
+def coil(rope) -> list:
     return [rope]
 
 
