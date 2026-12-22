@@ -86,7 +86,8 @@ const APP: (&str, &str, &str, &str) = ("rope-app", "main.go", "r.Tie(knot.Bowlin
 const TEST: (&str, &str, &str, &str) = ("rope-kit", "knot/knot_test.go", "k := Bowline()", "k := Bowline(2)");
 
 fn places(check: &Check) -> Vec<String> {
-    check.left.iter().map(|l| format!("{} {}:{}{}{}", l.at.repository, l.at.file, l.at.line, if l.in_change { " touched" } else { "" }, if l.at.is_test { " test" } else { "" })).collect()
+    let mark = |l: &check::Left| format!("{}{}{}", if l.in_change { " touched" } else { "" }, if l.at.is_test { " test" } else { "" }, if l.why.is_some() { " maybe" } else { "" });
+    check.left.iter().map(|l| format!("{} {}:{}{}", l.at.repository, l.at.file, l.at.line, mark(l))).collect()
 }
 
 #[test]
@@ -139,6 +140,21 @@ fn a_use_on_another_line_of_a_file_of_the_change_is_still_left() {
 }
 
 #[test]
+fn a_caller_that_gets_another_type_back_may_break() {
+    let at = copy("returns");
+    // The knot comes back as a pointer now. The map proves who calls it, and not who reads
+    // the part that changed, so the callers are listed as uses that may break.
+    let check = at.check(&at.patch(KIT.0, KIT.1, "func Bowline() Knot {", "func Bowline() *Knot {"));
+    assert_eq!(check.left.iter().map(|l| l.how).collect::<Vec<_>>(), [How::Returns]);
+    assert_eq!(places(&check), ["rope-app main.go:35 maybe"]);
+    assert_eq!((check.tests_may, check.not_proven), (1, 0));
+    let text = check.text(false);
+    assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 1 use that the change did not edit may break.\n"), "{text}");
+    assert!(text.contains("  may break (gets what it gives back), in files that the change does not touch\n    rope-app/main.go:35  main\n"), "{text}");
+    assert!(text.ends_with("\nTESTS that may break: 1 place. `codezen tests` lists them.\n"), "{text}");
+}
+
+#[test]
 fn a_change_inside_leaves_nothing_to_do() {
     let at = copy("inside");
     let check = at.check(&at.patch(KIT.0, KIT.1, "return Knot{Name: \"bowline\"}", "return Knot{Name: \"Bowline\"}"));
@@ -153,10 +169,20 @@ fn a_long_list_is_cut_and_says_so() {
     // A method of the kit gets a new name.
     let check = at.check(&at.patch("rope-kit", "rope.go", "func (s *Spool) Pay(", "func (s *Spool) PayOut("));
     assert!(check.breaking >= 1 && !check.left.is_empty(), "{:?}", places(&check));
-    let short = Check { left: (0..30).map(|_| check.left[0].clone()).collect(), ..check };
+    // The places of one file stand on one row. Twelve rows are listed.
+    let mut left = Vec::new();
+    for file in 0..30 {
+        for line in [4, 9] {
+            let mut one = check.left[0].clone();
+            (one.at.file, one.at.line) = (format!("deck/plank{file:02}.go"), line);
+            left.push(one);
+        }
+    }
+    let short = Check { left, ..check };
     let text = short.text(false);
-    assert!(text.contains("\nand 18 more. `all` shows them.\n"), "{text}");
-    assert!(!short.text(true).contains("more. `all`"));
+    assert!(text.contains("    rope-app/deck/plank00.go:4, 9\n") && text.contains("plank11.go") && !text.contains("plank12.go"), "{text}");
+    assert!(text.contains("\nand 36 places in 18 files more. `all` shows them.\n"), "{text}");
+    assert!(short.text(true).contains("plank29.go") && !short.text(true).contains("`all` shows them"));
 }
 
 #[test]
