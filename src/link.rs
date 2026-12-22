@@ -414,6 +414,9 @@ impl<'a> Linker<'a> {
             unresolved,
             questions: web.questions.into_iter().chain(tables.questions).collect(),
             aliases: tables.aliases.into_iter().map(|(s, name)| (real(s), name)).collect(),
+            roots: n.world.roots.clone(),
+            sources: n.world.sources.clone(),
+            asked: None,
         }
     }
 

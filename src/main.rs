@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{hook, install, link, mcp, score, store, view, world};
+use codezen::{hook, index, install, link, mcp, score, store, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -21,18 +21,21 @@ struct Cli {
 enum Command {
     /// Read repositories and write the map
     Index {
-        /// A repository, or a folder of repositories
-        #[arg(required = true)]
+        /// A repository, or a folder of repositories. Without one: the folders that the map was made from
         folders: Vec<PathBuf>,
         /// Read only repositories whose name starts with this
-        #[arg(long, default_value = "")]
-        only: String,
+        #[arg(long)]
+        only: Option<String>,
         /// The file to write
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
         /// Your answers about addresses that are not in the code. The file does not have to exist.
         #[arg(long, default_value = "codezen.answers.toml")]
         answers: PathBuf,
+        /// Read every file again, and keep nothing for the next time. Without it, what each file
+        /// says is kept next to the map, and only files that changed are read again
+        #[arg(long)]
+        read_all: bool,
     },
     /// Show addresses that are not in the code, and ask where they go. Every answer is optional.
     Ask {
@@ -179,17 +182,17 @@ fn many<'a>(n: usize, one: &'a str, more: &'a str) -> &'a str {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Index { folders, only, map, answers } => {
-            codezen::timing::start();
-            let answers = Answers::load(&answers)?;
-            let world = world::load(&folders, &only)?;
-            codezen::timing::step("reading the files");
-            let made = link::link(&world, &answers)?;
+        Command::Index { folders, only, map, answers, read_all } => {
+            // With no folder, the map is made again from the folders it was made from.
+            let (folders, only) = match (folders.is_empty(), index::asked_before(&map)) {
+                (false, _) => (folders, only.unwrap_or_default()),
+                (true, Some(before)) => (before.folders, only.unwrap_or(before.only)),
+                (true, None) => anyhow::bail!("give a repository, or a folder of repositories"),
+            };
+            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
-            store::save(&made, &map)?;
-            codezen::timing::step("writing the map");
             let broken = made.files.iter().filter(|f| f.has_errors).count();
             println!(
                 "{} repositories, {} files, {} symbols, {} links, {} unresolved uses",
@@ -203,6 +206,9 @@ fn main() -> Result<()> {
                 println!("{broken} files have syntax that could not be read in full");
             }
             println!("Wrote {}", map.display());
+            if let Some(files) = files.filter(|f| f.kept > 0) {
+                println!("{} files did not change and were not read again, {} were read", files.kept, files.read);
+            }
             let databases = made.questions.iter().filter(|q| q.name == codezen::tables::DATABASE).count();
             let addresses = made.questions.len() - databases;
             let said = match (addresses, databases) {

@@ -2,12 +2,14 @@
 
 pub mod ask;
 pub mod breaks;
+pub mod cache;
 pub mod clients;
 pub mod facts;
 pub mod fast;
 pub mod format;
 pub mod graphql;
 pub mod hook;
+pub mod index;
 pub mod install;
 pub mod lang;
 pub mod link;
