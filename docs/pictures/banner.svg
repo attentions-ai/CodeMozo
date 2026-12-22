@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="CodeZen. Catch what your AI coding agent missed." font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#06110f"/><stop offset="0.55" stop-color="#0b2a26"/><stop offset="1" stop-color="#0f4a40"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9af0cf"/><stop offset="1" stop-color="#3ddc97"/></linearGradient></defs>
+<rect width="1200" height="300" rx="18" fill="url(#g)"/>
+<line x1="812" y1="66" x2="716" y2="58" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="812" y1="66" x2="706" y2="84" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="985" y1="47" x2="979" y2="119" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="985" y1="47" x2="946" y2="125" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="924" y1="118" x2="946" y2="125" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="924" y1="118" x2="979" y2="119" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="671" y1="152" x2="660" y2="134" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="671" y1="152" x2="736" y2="170" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="660" y1="134" x2="706" y2="84" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="677" y1="52" x2="716" y2="58" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="677" y1="52" x2="706" y2="84" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="865" y1="228" x2="803" y2="226" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="865" y1="228" x2="973" y2="257" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="706" y1="84" x2="716" y2="58" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="973" y1="257" x2="946" y2="125" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="946" y1="125" x2="979" y2="119" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="1157" y1="41" x2="1095" y2="100" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="1095" y1="100" x2="979" y2="119" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<line x1="803" y1="226" x2="736" y2="170" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+<circle cx="812" cy="66" r="9" fill="#3ddc97" fill-opacity="0.9"/>
+<circle cx="985" cy="47" r="6" fill="#9af0cf" fill-opacity="0.9"/>
+<circle cx="924" cy="118" r="6" fill="#5fb8a0" fill-opacity="0.9"/>
+<circle cx="671" cy="152" r="9" fill="#e8f5f0" fill-opacity="0.9"/>
+<circle cx="660" cy="134" r="6" fill="#2aa77a" fill-opacity="0.9"/>
+<circle cx="677" cy="52" r="6" fill="#3ddc97" fill-opacity="0.9"/>
+<circle cx="865" cy="228" r="9" fill="#9af0cf" fill-opacity="0.9"/>
+<circle cx="706" cy="84" r="6" fill="#5fb8a0" fill-opacity="0.9"/>
+<circle cx="973" cy="257" r="6" fill="#e8f5f0" fill-opacity="0.9"/>
+<circle cx="946" cy="125" r="9" fill="#2aa77a" fill-opacity="0.9"/>
+<circle cx="1157" cy="41" r="6" fill="#3ddc97" fill-opacity="0.9"/>
+<circle cx="1095" cy="100" r="6" fill="#9af0cf" fill-opacity="0.9"/>
+<circle cx="716" cy="58" r="9" fill="#5fb8a0" fill-opacity="0.9"/>
+<circle cx="803" cy="226" r="6" fill="#e8f5f0" fill-opacity="0.9"/>
+<circle cx="736" cy="170" r="6" fill="#2aa77a" fill-opacity="0.9"/>
+<circle cx="979" cy="119" r="9" fill="#3ddc97" fill-opacity="0.9"/>
+<g transform="translate(64,58) scale(0.95)"><g fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"><path d="M76.4 25.8A36 36 0 1 0 76.4 70.2"/><path d="M48 48H112"/></g><circle cx="48" cy="48" r="10" fill="#ffffff"/><circle cx="114" cy="48" r="10" fill="#3ddc97"/></g>
+<text x="200" y="124" font-size="68" font-weight="700" fill="#ffffff">CodeZen</text>
+<text x="66" y="196" font-size="33" font-weight="700" fill="url(#t)">Catch what your AI coding agent missed.</text>
+<text x="66" y="238" font-size="19" fill="#ffffff" fill-opacity="0.88">What breaks, in every repository, with the lines that prove it.</text>
+</svg>

@@ -1,67 +1,93 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/logo-dark.svg">
-    <img src="docs/pictures/logo.svg" alt="" width="128" height="96">
-  </picture>
-</p>
-
-<h1 align="center">CodeZen</h1>
-
-<p align="center"><strong>If I change this function or class, what breaks, in every repository, and why?</strong></p>
+<h1 align="center">
+  <img src="docs/pictures/banner.svg" alt="CodeZen. Catch what your AI coding agent missed." width="100%">
+</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache_2.0-111111" alt="Licence: Apache 2.0"></a>
-  <img src="https://img.shields.io/badge/reads-31_languages-111111" alt="Reads 31 languages">
-  <img src="https://img.shields.io/badge/works-offline-111111" alt="Works offline">
+<strong>Know what breaks before an edit · find the callers left behind after it · see the tests that reach it</strong><br>
+across repositories, APIs, databases and message queues
 </p>
 
-![From seven repositories down to the lines that prove one link](docs/pictures/demo.gif)
+<p align="center"><strong>Local · Offline · Open source</strong></p>
 
-CodeZen reads many repositories together and makes one map of them.
+<p align="center">
+  <img src="https://img.shields.io/badge/licence-Apache_2.0-d29922" alt="licence: Apache 2.0">
+  <img src="https://img.shields.io/badge/built_with-Rust-b45309" alt="built with: Rust">
+  <img src="https://img.shields.io/badge/reads-31_languages-0f766e" alt="reads: 31 languages">
+  <img src="https://img.shields.io/badge/links-across_repositories-0f766e" alt="links: across repositories">
+</p>
 
-- **Across repositories.** It follows shared packages, and web calls from one service to another, also
-  through client classes and a gateway, and from web pages to the services they call.
-- **31 languages.** From Python, TypeScript, Java and C# to Go, Rust, C++ and PowerBuilder.
-- **Databases.** SQL in files and in the code, and the models of Django, SQLAlchemy, Entity Framework,
-  JPA and TypeORM, linked to the tables and columns they use, in every repository.
-- **Measured.** On public repositories it found more of the real calls than Graphify and
-  codebase-memory-mcp in each of the 14 languages it fully supports, and far fewer wrong links between
-  repositories. [See how it compares](#how-it-compares).
-- **With proof.** Every link keeps the files and lines that prove it, and how sure CodeZen is.
-- **Never by name alone.** When CodeZen is unsure it says so, and keeps that apart from what it knows.
-- **Safe to run.** It works offline, never runs the code it reads, and never changes it.
-- **For AI assistants.** Claude Code and Codex can ask it what breaks before they change your code.
+<p align="center">
+  <img src="https://img.shields.io/badge/works-offline-15803d" alt="works: offline">
+  <img src="https://img.shields.io/badge/your_code-never_run_·_never_changed-15803d" alt="your code: never run · never changed">
+  <img src="https://img.shields.io/badge/every_link-with_proof-15803d" alt="every link: with proof">
+</p>
 
-## Try it
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-supported-0e7490" alt="macOS: supported">
+  <img src="https://img.shields.io/badge/Linux-supported-0e7490" alt="Linux: supported">
+</p>
 
-You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. It runs on macOS and Linux, and has
-not been tried on Windows yet.
+<p align="center">
+  <img src="https://img.shields.io/badge/Claude_Code-supported-047857" alt="Claude Code: supported">
+  <img src="https://img.shields.io/badge/Codex-supported-047857" alt="Codex: supported">
+  <img src="https://img.shields.io/badge/any_MCP_client-supported-047857" alt="any MCP client: supported">
+</p>
 
-In a copy of this repository, install it and try it on the invented repositories that come with it:
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-you-can-do">What you can do</a> ·
+  <a href="#with-an-ai-assistant">With an AI assistant</a> ·
+  <a href="#how-it-compares">How it compares</a> ·
+  <a href="docs/design.md">The design</a>
+</p>
+
+A change in one repository often breaks code in another one. A search by name does not find it: the
+caller is behind a client class, a gateway, a web call, a queue or a setting. CodeZen reads all your
+repositories together, makes one map of them, and keeps the lines that prove every link.
+
+![From the question, to what breaks, to the lines that prove it](docs/pictures/demo.gif)
+
+## Quick start
+
+You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. In a copy of this repository:
 
 ```bash
-cargo install --path .
-codezen index tests/worlds/harbor
-codezen breaks book_berth
-codezen view
+cargo install --path .            # 1. install
+codezen index ~/code              # 2. map the folder that holds your repositories
+codezen breaks Ship.sail          # 3. ask what breaks when it changes (use a name from your code)
 ```
 
-Then give it your own folder of repositories, such as `codezen index ~/code`.
+To use it from Claude Code or Codex, run `codezen install` and restart the assistant. It sets up
+the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
+it finds the map.
 
-| Command | What it does |
+> [!TIP]
+> No code of your own at hand? Try the small invented repositories that come with it:
+> `codezen index tests/worlds/harbor`, then `codezen breaks book_berth`.
+
+## What you can do
+
+| You want to know | Ask |
 |---|---|
-| `codezen index FOLDER` | Reads the repositories and writes the map, `codezen.db`. Run it again after the code changes. |
-| `codezen breaks NAME` | Says what breaks when you change something, and why. |
-| `codezen view` | Writes the map as one web page, `codezen.html`. |
-| `codezen ask` | Asks where addresses go that are not in the code. Every answer is optional. |
-| `codezen links` | Prints every link as JSON. |
-| `codezen score` | Compares the links with a list of right answers. |
-| `codezen mcp` | Answers an AI assistant over MCP. |
-| `codezen install` | Sets CodeZen up in Claude Code and Codex. `--plan` says what would change and writes nothing. |
-| `codezen uninstall` | Takes out what `codezen install` wrote. |
-| `codezen hook` | What the hooks of an assistant run: it reads one event and says what the map knows. |
+| Where is the code for this? | `codezen search "book berth"` |
+| What breaks when I change it? | `codezen breaks book_berth` |
+| What breaks when I only rename it? | `codezen breaks book_berth --change rename` |
+| What should I know before I edit it? | `codezen context book_berth` |
+| Which tests reach it, and how do I run them? | `codezen tests book_berth` |
+| What does this whole branch break? | `git diff main...HEAD \| codezen breaks --patch -` |
+| I edited the code. Which callers did I leave behind? | `git diff HEAD \| codezen check` |
+| How far can I trust this map? | `codezen status` |
+| Show me all of it as a picture. | `codezen view` |
 
-## What breaks
+The names are from the invented repositories of the tip above, so you can run each line as it is.
+
+> [!IMPORTANT]
+> **Every answer comes with proof.** Each link keeps the files and lines that prove it, and says
+> whether it is certain or likely. Two things with the same name are never linked because of the
+> name. What CodeZen cannot prove is listed apart, as not proven.
+
+<details>
+<summary><strong>See an answer</strong></summary>
 
 ```text
 $ codezen breaks book_berth
@@ -85,55 +111,42 @@ TESTS that reach it
     tests/test_dispatch.py  1 function
 ```
 
-- Name it as `Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`. When several things fit,
-  CodeZen lists them and you choose.
-- Uses that may be this one, but have no proof, come last under **NOT PROVEN**.
-- `--proof` shows why each direct use is linked, and `--all` shows every place.
-- `--json` is for other programs. It always holds everything, with a `version` that changes when the
-  meaning of a field changes.
+Name a thing as `Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`. `--proof` shows why
+each use is linked, `--all` shows every place, and `--json` is for other programs.
 
-The answer is about the code in the folder. A service that installs an older version of a shared
-package gets the change only when it updates.
-
-## The view
-
-`codezen view` writes one web page. Open it in a browser: it needs no server and has no access to the
-network.
-
-![What breaks when one method changes](docs/pictures/what-breaks.png)
-
-- Start with all repositories, then go into a repository, a file, a class or function, and down to the
-  lines that prove a link.
-- A change always travels from left to right. What something depends on is on the left, and what it can
-  break is on the right.
-- **What breaks** shows the same answer as `codezen breaks`. Point at a place to see its route, and open
-  **Why** to read it step by step.
-
-The map and the page hold names, places and the paths of web calls, never source code. These can still be
-private, so share them only with people who may see them.
+</details>
 
 ## With an AI assistant
 
-Claude Code and Codex can ask CodeZen before they change your code. They get:
+An assistant edits the callers it can see. The ones in another file or another repository stay as
+they were. CodeZen gives the assistant the map, at the moments that matter:
+
+<p align="center">
+  <img src="docs/pictures/moments.svg" alt="Before an edit: codezen context. After an edit: codezen check. Before a merge: codezen breaks with a patch." width="100%">
+</p>
+
+```bash
+codezen install --plan    # says what would change, and writes nothing
+codezen install           # sets up Claude Code and Codex
+```
+
+Then restart the assistant. The first of the three happens by itself: a hook runs before each edit.
+The other two are tools that the assistant calls, and its skill says when. Any other assistant that speaks MCP can start `codezen mcp` itself.
+
+<details>
+<summary><strong>Everything the assistant gets</strong></summary>
 
 | | |
 |---|---|
-| **Tools** | `status`, `index`, `find`, `breaks`, `links`, `questions`, `answer` and `view`, over MCP from `codezen mcp`. They give the same answers as the commands. |
-| **Hooks** | When a session or a subagent starts: where the map is. Before an edit to a file that the map holds, in any language: what other code uses the functions and classes that the edit changes. |
-| **Skill** | `codezen`: when to ask what breaks, how to name things, and how to read the answer. |
-| **Agents** | A scout for a quick first look, a verifier that reads the proof of each use in the source, and an auditor for a full audit of a change. They only read. |
+| **Twelve tools over MCP** | `context`, `check`, `status`, `index`, `find`, `search`, `breaks`, `tests`, `links`, `questions`, `answer` and `view`. They give the same answers as the commands. |
+| **Hooks** | When a session or a subagent starts: where the map is. Before an edit: what other code uses the functions and classes that the edit changes. |
+| **A skill** | When to ask what breaks, how to name things, and how to read the answer. |
+| **Three agents** | A scout for a first look, a verifier that reads the proof of each use, and an auditor for a whole change. They only read. |
 
-### Setting it up
+</details>
 
-```bash
-cargo install --path .
-codezen install --plan
-codezen install
-```
-
-Without `--clients claude-code,codex`, it sets up the tools that are on your computer. The tools start the
-program that ran `codezen install`, so run the one that `cargo install` made, not a build in `target`. Then
-restart the tool.
+<details>
+<summary><strong>What <code>codezen install</code> writes, and where</strong></summary>
 
 | | Claude Code | Codex |
 |---|---|---|
@@ -142,166 +155,135 @@ restart the tool.
 | **Skill** | `~/.claude/skills/codezen/` | `~/.agents/skills/codezen/`, and a line in `~/.codex/AGENTS.md` |
 | **Agents** | `codezen-scout`, `codezen-verifier`, `codezen-auditor` in `~/.claude/agents/` | `codezen_scout`, `codezen_verifier`, `codezen_auditor` in `~/.codex/agents/` |
 
-It follows `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when they are set, and `--no-hooks` leaves the hooks out. It
-changes only what is its own:
+It changes only what is its own. In a file that other things are in too, it changes only its own
+entry. A file that it did not write is left alone. `codezen uninstall` takes out what it wrote and
+nothing else.
 
-- In a file that other things are in too, such as `~/.claude.json`, it changes only its own entry. The rest
-  stays as the tool wrote it.
-- A skill or an agent keeps a hash of what was written, so it is updated or removed only while nobody has
-  edited it.
-- A file, or a server named codezen, that it did not write is left alone. `--force` replaces it.
-- When it cannot read the settings of a tool, it changes nothing in that tool.
+</details>
 
-`codezen uninstall` takes out what it wrote and nothing else. `--plan` works there too.
+<details>
+<summary><strong>Where the assistant finds the map, and when the map is old</strong></summary>
 
-### The map
+The tools and the hooks use `CODEZEN_MAP` when it is set, and else `codezen.db` in the working folder
+or the nearest folder above it. So run `codezen index ~/code` in `~/code`, and every session inside it
+finds the map.
 
-The tools and the hooks use `CODEZEN_MAP` when it is set, and else `codezen.db` in the working folder or the
-nearest folder above it. So when your repositories are side by side in `~/code`, run `codezen index ~/code`
-in `~/code`, and every session inside it finds the map. You can also ask the assistant to make it. Make it
-again after the code changes.
+When the code changed after the map was made, every answer says so first. Run `codezen index` again:
+it reads only the files that changed.
 
-Any other assistant that speaks MCP can start `codezen mcp` itself.
+</details>
+
+## The view
+
+`codezen view` writes the whole map as one web page. It needs no server and has no access to the
+network, so it can be sent like a document.
+
+![What breaks when book_berth changes](docs/pictures/what-breaks.png)
+
+- **It starts with a question:** what do you want to change? Type the name of a function, a class, a
+  file, a table, a setting, a route or a repository.
+- **What breaks comes first.** The uses that can break, the places that may behave differently, and
+  the tests that reach it, by repository, with the same numbers as `codezen breaks`.
+- **Why** opens the proof of a row: each step, with its file and line.
+- **Connections** is the second tab: what it uses and who uses it, with a colour for each kind of
+  link.
 
 ## What it understands
 
-CodeZen reads 31 languages, at two depths.
+**31 languages, at two depths.**
 
 | | Languages | What it follows |
 |---|---|---|
-| **Full** | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between repositories through shared packages |
-| **Lighter** | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. A call on a value whose type is unknown is reported as unknown. Groovy and Scala also see the classes of Java and Kotlin. |
+| <img src="https://img.shields.io/badge/Full-166534" alt="Full"> | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between them. |
+| <img src="https://img.shields.io/badge/Lighter-0e7490" alt="Lighter"> | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. |
 
-Web services and the calls between them are followed to FastAPI routes, also those of a router made from a
-class of the code that inherits from FastAPI's, as `class LampRouter(APIRouter)`: from Python with `httpx`,
-`requests` or `aiohttp`, through gateways that list their services in YAML, and from web pages in
-JavaScript and TypeScript with `fetch`, axios and Angular's `HttpClient`. The fields of what a route
-answers are linked to the fields of the type that the page reads the answer as, so removing a field
-from an answer reaches the page that reads it. A path alone, as `fetch("/api/ships/1")`, goes to the
-address of the page, which CodeZen asks about, and so does a client made with one, as
-`axios.create({ baseURL: "/api" })`.
+**What ties one repository to another.**
 
-API contracts in OpenAPI (also called Swagger), in YAML or JSON, are read too. Each operation, as
-`GET /ships/{id}`, is linked to the route of its repository that serves it, so `breaks` on an operation shows
-the route and every call that reaches it. When no route of the code serves an operation, as in a service
-written with Spring or Express, a web call to that service is linked to the operation instead.
-Clients made from a contract are followed too: openapi-fetch and openapi-react-query, as
-`client.GET("/ships/{id}")`, and the code that hey-api and oazapfts write, as `ShipService.getShip()`.
-So is a client that orval writes when the code is built, also when the repository does not keep it:
-`orval.config.ts` names its contract, and orval names each function after an operation, as `useGetShip()`.
+| | It follows |
+|---|---|
+| <img src="https://img.shields.io/badge/Shared_packages-0f766e" alt="Shared packages"> | An import of a package that another repository makes, and the version that is asked for. |
+| <img src="https://img.shields.io/badge/Web_calls-0e7490" alt="Web calls"> | `httpx`, `requests`, `aiohttp`, `fetch`, axios and Angular's `HttpClient`, to routes of FastAPI and Flask, also through gateways. |
+| <img src="https://img.shields.io/badge/Contracts-047857" alt="Contracts"> | OpenAPI, gRPC and GraphQL, and the clients that are written from them. |
+| <img src="https://img.shields.io/badge/Fields_of_an_answer-115e59" alt="Fields of an answer"> | Removing a field from what a route answers reaches the page that reads it. |
+| <img src="https://img.shields.io/badge/Databases-166534" alt="Databases"> | SQL in files and in code, and models of Django, SQLAlchemy, Entity Framework, JPA and TypeORM, down to the column, and stored procedures. |
+| <img src="https://img.shields.io/badge/Jobs_and_messages-b45309" alt="Jobs and messages"> | Celery, dramatiq, RQ, Sidekiq, Active Job, and Kafka and RabbitMQ with Spring. |
+| <img src="https://img.shields.io/badge/Settings-d29922" alt="Settings"> | `.env`, Docker Compose, Kubernetes, Kustomize, Spring and .NET settings, to the code that reads them. The map keeps the name, never the value. |
+| <img src="https://img.shields.io/badge/What_starts_the_code-a16207" alt="What starts the code"> | Dockerfiles, Compose, `package.json` scripts, Makefiles and CI steps, to the file they start. |
 
-Tables in databases are followed too:
-
-- **Where a table is defined.** `CREATE TABLE` and `CREATE VIEW` in SQL files and in the code, Alembic
-  and Entity Framework migrations, and model classes: SQLAlchemy, SQLModel, Django, Entity Framework,
-  JPA in Java and Kotlin, and TypeORM.
-- **Where it is used.** SQL in `.sql` files and in the strings of the code, also SQL that the code puts
-  together, and the calls of Entity Framework migrations. A foreign key is a relation between two
-  tables.
-- **Which database.** A name is not enough, so SQL is linked to a table that its own repository defines,
-  or one from a repository whose models it uses. Otherwise CodeZen asks which database the
-  repository uses, and keeps the use unresolved until it knows.
-- **Columns.** The columns of `CREATE TABLE`, of migrations, and the fields of models, with the names
-  they have in the database. SQL that names a column is linked to it, in the table of its own query or
-  of one around it. When the column is in more than one of the tables, CodeZen says so and does not
-  choose. `breaks berths.depth` asks for a column by its table.
-
-Settings are followed too. Code that reads a setting, as `os.getenv("LOG_LEVEL")`, a field of a pydantic settings
-class, `process.env.LOG_LEVEL`, Go's `os.Getenv`, Java's `System.getenv` or the like in C#, PHP, Ruby, Rust, C,
-C++, Dart and Scala, is linked to each line that sets it for that code: in a `.env` file or a Dockerfile's `ENV` in its folder or a
-folder above, and in a Docker Compose service, in any repository, that is built from that code. Code that gives the
-name to a function of its own that reads it, as `must_env("PORT")`, reads it too. A setting of the same name
-somewhere else is not linked. The map keeps the name and line of a setting, never its value. So renaming a setting
-shows the files that still set the old name, and the code that no longer gets it.
-
-Spring's `application.yml` and `application.properties` count for the code of their module, read with
-`@Value("${ships.port}")` or a class with `@ConfigurationProperties`, and .NET's `appsettings.json` counts for the
-code of its project, read with `Configuration["Ships:Port"]`, `GetValue` or `GetSection`. Each is found by the
-names its library finds, so `SHIPS_MAXLOAD` in a `.env` file counts for Spring's `ships.max-load`, and
-`Ships__Port` for .NET's `Ships:Port`. A program's settings also count for the projects it is built with, as the
-.NET library that reads the connection string of the program that runs it.
-
-Kubernetes manifests count as well. A container of a Deployment, a StatefulSet, a Job or the like gets the settings
-of its `env`, and all the settings of each ConfigMap or Secret that its `envFrom` names. Its image is only a name,
-so the settings reach code only when a file of the repositories builds that image: a Docker Compose service with
-both `image:` and `build:`, or an image of Skaffold. The values of a Secret are not read at all.
-
-When a setting gives an address, as `SIGNAL_URL: http://signal-api:8000`, and `signal-api` is a service of the same
-Compose file, a web call made to that address is linked to the route of the code that the service is built from.
-
-Not yet: settings in Helm, the code of an image that only a CI workflow builds, a .NET class of options bound with
-`Configure<T>`, a column's name outside SQL, as the key of a dict, stored procedures, message queues and jobs, web
-calls made through a generated client, and web calls from the other languages.
-
-[The design](docs/design.md) explains the rules.
+[The design](docs/design.md) explains every rule, and what each one leaves out.
 
 ## How it compares
 
-We ran CodeZen, [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.130 and
-[codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 on the same public
-repositories in December 2026. For each language a judge that knows the types, such as its compiler,
-named the right answers. Graphify finds no calls in Apex or PowerBuilder, and codebase-memory-mcp
-reads no PowerBuilder.
+We ran five tools on the same public repositories in December 2026. For each language a judge that
+knows the types, such as its compiler, named the right answers. The numbers are the share of real
+calls that each tool found, inside a repository and between repositories.
 
-| Language | Calls found inside a repository | Calls found between repositories |
-|---|---|---|
-| | **CodeZen** / Graphify / codebase-memory-mcp | **CodeZen** / Graphify / codebase-memory-mcp |
-| Python | **97.5%** / 83.1% / 84.3% | **94.6%** / 36.4% / 60.5% |
-| TypeScript | **96.0%** / 64.0% / 78.2% | **88.7%** / 18.3% / 41.7% |
-| JavaScript | **93.7%** / 57.1% / 69.1% | **64.1%** / 0% / 21.8% |
-| C# | **96.5%** / 52.0% / 53.5% | **100%** / 1.0% / 5.0% |
-| Java | **98.1%** / 73.7% / 77.7% | **98.7%** / 64.6% / 79.9% |
-| Kotlin | **95.2%** / 30.6% / 53.7% | **95.0%** / 6.9% / 47.2% |
-| PHP | **97.8%** / 73.7% / 80.6% | **95.5%** / 47.6% / 30.5% |
-| Apex | **99.7%** / 0% / 69.7% | **99.0%** / 0% / 49.2% |
-| Go | **98.9%** / 57.0% / 89.8% | **99.5%** / 22.7% / 86.5% |
-| Rust | **94.7%** / 36.6% / 66.0% | **91.9%** / 0.2% / 46.3% |
-| Ruby | **96.2%** / 34.0% / 57.2% | **94.6%** / 8.8% / 46.4% |
-| C | **94.3%** / 77.1% / 77.6% | **86.7%** / 2.2% / 11.1% |
-| C++ | **85.5%** / 28.2% / 47.2% | **89.2%** / 0% / 1.1% |
-| PowerBuilder | **99.7%** / 0% / 0% | none in these repositories |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/between-dark.svg">
+    <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeZen 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of nine languages." width="880">
+  </picture>
+</p>
 
-Of the links between repositories that the judges checked, 5 of 2,342 of CodeZen's were wrong,
-190 of 737 of Graphify's and 1,408 of 2,530 of codebase-memory-mcp's.
+| Language | CodeZen | CodeGraph | codebase-memory-mcp | GitNexus | Graphify |
+|---|---|---|---|---|---|
+| Go | **98.9% / 99.5%** | 97.2% / 86.6% | 89.8% / 86.5% | 72.0% / 35.6% | 56.9% / 22.7% |
+| Java | **98.1% / 98.7%** | 85.7% / 86.2% | 79.7% / 78.2% | 64.6% / 53.6% | 73.5% / 64.7% |
+| TypeScript | **96.0% / 88.7%** | 86.3% / 13.0% | 78.2% / 41.7% | 83.0% / 58.2% | 64.0% / 18.3% |
+| PHP | **97.6% / 95.5%** | 84.3% / 68.8% | 80.7% / 30.5% | 86.5% / 65.0% | 73.7% / 47.6% |
+| Kotlin | **95.2% / 95.0%** | 64.2% / 62.7% | 53.1% / 47.2% | 45.8% / 33.5% | 30.6% / 6.9% |
+| Ruby | **96.2% / 94.6%** | 33.2% / 24.9% | 57.3% / 47.1% | 34.1% / 7.3% | 34.0% / 8.8% |
+| C# | **90.9% / 96.0%** | 62.9% / 34.7% | 54.5% / 26.7% | 33.0% / 0% | 51.6% / 1.0% |
+| JavaScript | **93.7% / 64.1%** | 81.3% / 10.3% | 69.1% / 21.8% | 69.1% / 20.5% | 57.1% / 0% |
+| C | **94.3%** / 86.7% | 80.4% / **91.1%** | 77.6% / 11.1% | 71.5% / 71.1% | 77.1% / 2.2% |
 
-The 17 languages with lighter support have no such judge, so a rule and a hand-checked sample decided
-there. Over all 17, CodeZen found 92.8% of the calls, Graphify 15.5% (it reads 10 of these languages)
-and codebase-memory-mcp 54.1%.
-In Swift codebase-memory-mcp found more, but about a quarter of its Swift links were wrong.
+For Graphify and codebase-memory-mcp, which each have two ways to read several repositories, the
+better of the two is shown. [The accuracy page](docs/accuracy.md) has every language, the wrong links
+of each tool, tables and columns, the judges, the repositories and how they were counted. Some
+languages have few calls between repositories in this code, as C and Java, so read those numbers
+with care.
 
-For tables, a checker written for the test named the uses of tables in CKAN and its extensions, in two
-sample databases written in SQL, and in code with models in TypeScript, Python, C# and Java. CodeZen
-found 99.1% to 100% of them at their line. Graphify and codebase-memory-mcp linked tables only from SQL
-files: by file and table they found at most 17.2% and 88.2%. Neither links columns. For columns,
-sqlglot named the uses in the two sample databases: CodeZen found 88.5% of them and none was wrong.
+> [!WARNING]
+> **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others
+> read more languages, install with one command, and run on Windows.
 
-Both other tools are ahead in other ways: they read more languages, are made for AI assistants to ask,
-update their map after a change, and run on Windows. [The accuracy page](docs/accuracy.md) has every
-number, the judges, the repositories and how they were counted.
+`cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line
+has its right answer: all 3,430 links in 79 small repositories, and no wrong one. Your code can still
+hold something it gets wrong. If you find a wrong or missing link, please
+[tell us](CONTRIBUTING.md#a-wrong-or-missing-link).
 
-## Accuracy on its own tests
+## What it does not do yet
 
-`cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line has
-its right answer. A missing link and an extra link both fail. It finds all 1,416 links in 35 small
-repositories, 428 of them between repositories, and no wrong one.
+- It has no built binaries, so you need Rust to install it.
+- It has not been tried on Windows.
+- It does not search by meaning. `search` finds words, with no model.
+- Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
+  Spring or ASP.NET, is not linked to the function that serves it.
+- Not read yet: settings in Helm and Terraform, gRPC in Java and JavaScript, the clients of Kafka and
+  RabbitMQ outside Spring, and package versions in `go.mod`, `Cargo.toml`, Maven and Gradle.
 
-Those repositories were written together with CodeZen, so your code can still hold something it gets
-wrong. For Python you can check that yourself:
+## Privacy
 
-- [`import_answers.py`](accuracy/import_answers.py) makes right answers for the imports in your code with
-  Python's own parser, and `codezen score` compares them.
-- [`second_opinion.py`](accuracy/second_opinion.py) compares the calls with Jedi, a separate tool, and
-  shows where the two differ.
+> [!NOTE]
+> The map stays on your computer. CodeZen works offline, never runs the code it reads, and never
+> changes it.
 
-If you find a wrong or missing link, please [tell us](CONTRIBUTING.md#a-wrong-or-missing-link).
+The map holds names, places, the paths of web calls and the first line of
+each comment, never the code itself and never the value of a setting. These can still be private, so
+share the map and the page only with people who may see them.
 
-## Addresses that are not in the code
+## Contributing
 
-A service often finds another one through a setting, such as `papers_url`, and the code does not say
-where it goes. An address that is only a host, as `http://localhost:8000`, does not say it either.
-CodeZen does not guess. `codezen ask` shows each one with the answers that fit, and
-you can skip any of them. `codezen ask --json` gives the same list to other programs. Your answers go
-in `codezen.answers.toml`, and the next `codezen index` uses them.
+Every kind of help is welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how each one works.
+
+- **Report a wrong or missing link.** This is the most useful report. Send the smallest piece of
+  code that shows it, with invented names.
+- **Add a language or a file format.** Each has a step-by-step guide.
+- **Improve the core:** the linking rules, the commands, the view page, the tools for assistants,
+  or the speed.
+- **Improve the docs.**
+
+For a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
