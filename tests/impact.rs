@@ -129,6 +129,24 @@ fn a_new_path_breaks_the_web_calls_and_not_the_code_that_calls_the_function() {
 }
 
 #[test]
+fn a_new_name_of_a_route_spares_the_web_calls_which_use_its_path() {
+    let harbor = harbor("route-name");
+    // One caller names the function, and a test calls its path.
+    let answer = harbor.by("read_post", Change::Rename);
+    assert_eq!(breaks(&answer), set(&["bollard-app first_post call 15"]));
+    assert_eq!(spared(&answer), set(&["bollard-app test_read_post web 9"]));
+    // In another repository too
+    let answer = harbor.by("book_berth", Change::Rename);
+    assert!(answer.direct.is_empty(), "{:?}", breaks(&answer));
+    assert_eq!(spared(&answer), set(&["harbor-kit _BerthRoutes.book web 11"]));
+    assert!(answer.text(Show::default()).contains("KEEPS WORKING: calls it over the web by its path, which stays"), "{}", answer.text(Show::default()));
+    // Without the function the route is gone, so the call breaks.
+    assert_eq!(breaks(&harbor.by("book_berth", Change::Remove)), set(&["harbor-kit _BerthRoutes.book web 11"]));
+    // The function that answers an rpc is found by its name, so a new name breaks its callers.
+    assert_eq!(breaks(&harbor.by("tower.RingBell", Change::Rename)), set(&["bell-py ring web 9", "bell-ring ring web 12"]));
+}
+
+#[test]
 fn a_change_inside_breaks_nothing_and_says_who_runs_it() {
     let harbor = harbor("body");
     let answer = harbor.by("bollard-app/app/yard.py::tie", Change::Body);

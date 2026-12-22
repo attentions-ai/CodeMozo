@@ -129,6 +129,41 @@ fn a_change_of_both_sides_leaves_nothing() {
 }
 
 #[test]
+fn a_use_in_a_changed_file_of_a_repository_with_no_patch_is_not_called_left() {
+    let at = copy("unseen");
+    // The assistant changed the kit and the app, and asks with the patch of the kit alone, as
+    // `git diff HEAD | codezen check` in the kit gives it.
+    let patch = at.patch(KIT.0, KIT.1, KIT.2, KIT.3);
+    let app = at.patch(APP.0, APP.1, APP.2, APP.3);
+    [KIT, APP].iter().for_each(|(r, p, old, new)| at.apply(r, p, old, new));
+    let check = at.check(&patch);
+    // The test of the kit is in the repository of the patch, and the patch leaves it.
+    assert_eq!(places(&check), ["rope-kit knot/knot_test.go:7 test"]);
+    let unseen: Vec<String> = check.unseen.iter().map(|l| format!("{} {}:{}", l.at.repository, l.at.file, l.at.line)).collect();
+    assert_eq!(unseen, ["rope-app main.go:35"]);
+    let text = check.text(false);
+    assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 1 use is not changed. 1 use could not be checked.\n"), "{text}");
+    let part = "\nNOT SEEN: 1 use is in a file that changed after the map was made, and rope-app gave no patch. It may be done.\n    rope-app/main.go:35  main\n  Give the patch of rope-app too, after this one.\n";
+    assert!(text.contains(part), "{text}");
+    assert!(!text.contains("does not touch\n    rope-app"), "{text}");
+
+    // With the patch of the app too, the use is done.
+    let both = at.check(&(patch + &app));
+    assert!(both.unseen.is_empty(), "{}", both.text(false));
+    assert_eq!(both.edited, 1);
+}
+
+#[test]
+fn a_new_name_of_a_route_leaves_its_web_callers_alone() {
+    let at = copy("route-name");
+    // The caller in the kit of the harbor calls the path, which the new name does not change.
+    let check = at.check(&at.patch("berths", "app/routes/berth_routes.py", "def book_berth(", "def reserve_berth("));
+    assert_eq!(check.breaking, 1);
+    assert!(check.left.is_empty() && check.unseen.is_empty(), "{}", check.text(false));
+    assert_eq!(check.text(false), "CodeZen check of the change in berths: 1 thing changed so that its uses break. No use of it that was read breaks.\n");
+}
+
+#[test]
 fn a_use_on_another_line_of_a_file_of_the_change_is_still_left() {
     let at = copy("line");
     let other = at.patch(APP.0, APP.1, "r.Pay(3)", "r.Pay(4)");
