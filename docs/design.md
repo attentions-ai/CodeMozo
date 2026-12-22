@@ -50,8 +50,24 @@ the method and path of a web call that stayed unclear, and the name of the setti
 - **Web calls.** The HTTP method and the full path must match one route, following routers and their
   prefixes. That is not enough, because another company can use the same path. Something must also
   show whose address it is: the path starts with the service's name, the setting or client is named
-  after it, a gateway's list says so, or the user said so. Only FastAPI routes are read for now. A
+  after it, a gateway's list says so, or the user said so. The routes of FastAPI and Flask are read. A
   prefix from a setting that no file sets is the value that the code gives it.
+- **Routes of Flask.** An app is `Flask(...)` and a router is `Blueprint(..., url_prefix="/slips")`. A
+  route is `@bp.route("/<int:slip_id>", methods=["GET"])`, `@bp.get(...)` and the like, or
+  `add_url_rule("/slips", view_func=list_slips)`. Without `methods` a route takes `GET`. A class of
+  views, as `view_func=SlipView.as_view("slip")`, gives one route for each of its functions `get`,
+  `post`, `put`, `patch` and `delete`. `<name>` is one part of the path, `<int:name>` one part of
+  digits only, and `<path:name>` all that is left of it. A part with fixed text, as `chart.<ext>`,
+  takes only a word with that text. Flask puts one slash between a prefix and a
+  path that starts without one. `app.register_blueprint(bp, url_prefix="/crews")` adds the blueprint, in the same file or
+  in another one, and the prefix given there comes in the place of the blueprint's own, as Flask does
+  it. A blueprint that no app adds serves nothing. `app.test_client()` in a test sends its calls to the
+  app. An app of Flask is never read as a gateway that sends calls on. A route or a blueprint under another host name, as `subdomain="pilots"`, gets no call, and a test
+  that names another host, as `client.get("/", base_url=...)`, gives none. Two more kinds of route get no call. A route with no fixed part that takes any path, as
+  `/<path:rest>`, because a route that was not read may take the call first. And a route that a test
+  sets on an app it was given, for a call in another function: tests often share one app from a
+  fixture, each test gets a new one, and each sets its own routes on it. Not read: blueprints that code adds in a loop or by name, flask-restful and flask-restx, and
+  Flask-AppBuilder's `@expose`.
 - **Web pages.** JavaScript and TypeScript call with `fetch`, axios, a client that `axios.create`
   makes with its `baseURL`, and Angular's `HttpClient`. A path alone, as `fetch("/api/ships/1")`,
   goes to the address that the page was loaded from, which the code does not say. So does a client
@@ -134,8 +150,27 @@ the method and path of a web call that stayed unclear, and the name of the setti
   `http.get<Ship>(url)`. The fields of the two types are paired by name, as `shipId` and `ship_id`, and
   so are the types they hold. Each pair is a `field` link from the page's field to the answer's, so a
   field that a route stops sending reaches the code that reads it. A call that only may go to the
-  route gives pairs that are only maybe, kept apart as unresolved. A page that keeps the answer
-  without a type, as in React state, gets no pairs; the route still lists the page as a web use.
+  route gives pairs that are only maybe, kept apart as unresolved. A route of Flask answers with
+  the object that `jsonify` gets. An answer that is a dict has no fields that CodeZen knows.
+- **Answers that a page keeps.** A page often keeps the answer in a state and reads it later:
+  `const [ship, setShip] = useState(null)`, then `setShip(res.data)` or `setShip(await res.json())`
+  in an effect, then `ship.name` in what it draws. The linker follows the answer of a web call of
+  JavaScript or TypeScript through the code: `res.data`, `res.json()`, `await`, `then`, a function of
+  the page's own code that gives the answer back, and the state that it is set in. Each read of a
+  field is a `field` link from the code that reads it to the field of what the route answers, so a
+  field that the route stops sending reaches the page. The way into the answer must fit its shape:
+  `ships.map((s) => s.name)` and `ships[0].name` read a field of one thing of a list, and
+  `ship.rail.maker` a field of the class that `rail` holds. `ships.length` of a list is no field. A
+  read of the answer itself, with no state between, is linked the same way. When the state names its
+  type, as `useState<Ship | null>(null)`, the fields of that type are paired with those of the answer
+  too. The `data` of react-query's `useQuery` is what its `queryFn` gives back. These links are only
+  likely, as the web call is.
+  A state gets no link when nothing says what it holds: it is set from several web calls, or also with
+  a value that is no answer, or its setter is used as a value, as in `<Editor onSave={setShip} />`,
+  so other code can set anything. `null`, `[]` and the like only empty a state. Such a read is
+  reported as unresolved, with the fields that it may be. An answer that other code changes first,
+  as `setShip(tidy(res.data))`, is not followed at all. Not followed yet: an answer that a component
+  gets from another one, a store or a reducer, `useSWR`, and Vue, whose `.vue` files are not read.
 - **Helpers.** A web call belongs to the line that gives the path and the address, however many
   helpers it passes through.
 - **Gateways.** A route that forwards anything to another service is never the final target. The call
@@ -262,8 +297,8 @@ is loaded by the user's file.
 ## Later, in about this order
 
 Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
-operation of OpenAPI answers, the answer of a web
-call kept in a page's state, merge request checks, and reading only what changed.
+operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
+page gives to another, merge request checks, and reading only what changed.
 
 Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,
 `modelBuilder.Entity<Berth>().ToTable("berths")` in C#, a constraint written before the columns of

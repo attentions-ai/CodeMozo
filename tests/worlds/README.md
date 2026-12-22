@@ -33,6 +33,14 @@ A few rules:
 - In JavaScript and TypeScript, `fetch`, axios and Angular's `HttpClient` make web calls. A path alone,
   as `fetch("/api/holds/1")`, goes to the address of the page, which the code does not say: the user can
   answer it as `page_address`.
+- A page that reads a field of what a web call answered has the mark `field` on the line of the read, to
+  the field of what the route answers: `return <p>{gangway.name}</p>;  // => field
+  gangway-api:app/main.py::GangwayOut.name`. So does a read through a state that keeps the answer, as
+  React's `useState`. A read of a state that is set from several web calls, or in a way that is not
+  followed, is `??`.
+- A route of Flask is marked as one of FastAPI. A prefix that `register_blueprint` gives comes in the
+  place of the blueprint's own. A call to a path that only `/<path:rest>` fits is `??`, and so is a
+  call that only fits a route which another test set on the app of a fixture.
 - A constructor does not override the one above it, because nobody calls it through the parent.
 - In C#, an attribute like `[Audited]` calls the class `AuditedAttribute`, and a class split into
   partial parts is the part in the first file by path.

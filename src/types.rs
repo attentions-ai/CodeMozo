@@ -1,8 +1,48 @@
 //! What a value in the code can be.
 
+use crate::facts::Line;
 use crate::names::{Step, SymId};
 use crate::text::{Site, Text};
 use crate::world::{FileId, RepoId};
+
+/// Where a value that a web page reads comes from
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Source {
+    /// The web call that this function makes on this line
+    Call(SymId, Line),
+    /// A state of the page, as React's `useState` makes on this line
+    State(Site),
+}
+
+/// One step from an answer to a part of it
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Hop {
+    /// `answer.name`
+    Field(String),
+    /// One thing of a list, as in `answer[0]` or `answer.map((one) => ...)`
+    Item,
+}
+
+/// A part of what a web call answered, as the code reaches it: `res.data.rail` is the field `rail` of
+/// the answer of the call that gave `res`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Flow {
+    pub source: Source,
+    /// Still the response around the answer, before `.data` or `.json()` takes the answer out
+    pub whole: bool,
+    pub path: Vec<Hop>,
+}
+
+/// Longer ways into an answer are not followed.
+const MOST_HOPS: usize = 6;
+
+impl Flow {
+    pub fn then(&self, hop: Hop) -> Option<Flow> {
+        let mut path = self.path.clone();
+        path.push(hop);
+        (!self.whole && path.len() <= MOST_HOPS).then(|| Flow { source: self.source.clone(), whole: false, path })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
@@ -32,10 +72,15 @@ pub enum Ty {
     Text(Text),
     /// An object of an outside class that makes web calls, with the address it was made with
     Client(String, Text),
-    /// A FastAPI router, or an app when the second value is set
+    /// A router of FastAPI or a blueprint of Flask, or an app when the second value is set
     Router(Site, bool),
     /// What an outside function gave back. It can be anything, also one of our objects.
     Result(String),
+    /// What a web call of a page gave back, or a part of it, or a state that may keep it. It is a
+    /// `Result` of that name whose way through the code is remembered.
+    Answer(String, Flow),
+    /// The function that sets a state of a page, as `setShip` of `const [ship, setShip] = useState()`
+    Setter(Site),
     /// An outside object that reads settings by name in sections, as .NET's configuration, with
     /// the section it is, as `Ships` for `GetSection("Ships")`, or empty for all of them
     Settings(String),
@@ -118,11 +163,20 @@ pub fn items(val: &Val) -> Val {
             Ty::Each(v) | Ty::Dict(v, _) => v.clone(),
             Ty::Tuple(all) => all.iter().flatten().cloned().collect(),
             Ty::Result(name) => one(Ty::Result(name.clone())),
+            Ty::Answer(name, flow) => one(item_of(name, flow)),
             _ => Vec::new(),
         };
         merge(&mut out, inner.into_iter().map(|a| carry(a, alt)).collect());
     }
     out
+}
+
+/// One thing of a list that a web call answered
+pub fn item_of(name: &str, flow: &Flow) -> Ty {
+    match flow.then(Hop::Item) {
+        Some(item) => Ty::Answer(name.to_string(), item),
+        None => Ty::Result(name.to_string()),
+    }
 }
 
 /// What you get from `value[key]`
@@ -137,6 +191,7 @@ pub fn at(val: &Val, key: Option<usize>, is_slice: bool) -> Val {
                 None => all.iter().flatten().cloned().collect(),
             },
             Ty::Result(name) => one(Ty::Result(name.clone())),
+            Ty::Answer(name, flow) => one(item_of(name, flow)),
             Ty::Outside(name) if !name.starts_with("builtins.") => one(Ty::Result(name.clone())),
             _ => Vec::new(),
         };
