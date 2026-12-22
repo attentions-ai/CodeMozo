@@ -49,7 +49,9 @@ pub fn beside(map: &Path) -> PathBuf {
 /// never give the same key by chance of where one part ends.
 pub fn key(parts: &[&[u8]]) -> Key {
     let mut hasher = blake3::Hasher::new();
+    // Another build of CodeZen can read the same text in another way, so it shares nothing.
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(env!("CODEZEN_BUILD").as_bytes());
     for part in parts {
         hasher.update(&(part.len() as u64).to_le_bytes());
         hasher.update(part);

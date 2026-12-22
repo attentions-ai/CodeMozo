@@ -330,7 +330,11 @@ time goes.
 - `codezen index` keeps the facts of each file next to the map, in `codezen.db.facts`. The key of a
   file is the hash of its text, its path, its repository, the version of CodeZen, and everything
   outside the file that its reader depends on: the modules of Go, the macros of C and C++, the
-  targets of Swift, the classes that Apex knows. A file with the same key is not read again.
+  targets of Swift, the classes that Apex knows. A file with the same key is not read again. The key
+  also holds a number of the build, which changes with any change to the code of CodeZen, to a
+  grammar or to a dependency, so that a new reader never gets the facts of an old one.
+- The kept facts hold strings of the code, which the map does not. The file is for the computer that
+  made it, and `.gitignore` leaves it out.
 - The links are then all made again, from the kept facts and the new ones. Linking only what a change
   can reach is not done, because the result of the linker depends on the order of the files, and no
   smaller unit was found that is provably right. So an update saves the time of reading, not the time
