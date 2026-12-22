@@ -11,6 +11,10 @@ def health():
     return "ok"
 
 
+def page(rest=""):
+    return "<html></html>"
+
+
 def create_app():
     app = Flask(__name__)
     app.register_blueprint(slips_bp)  # => ref app/slips.py::bp
@@ -19,4 +23,7 @@ def create_app():
     app.register_blueprint(cradles)  # => ref app/cradles.py::cradles
     app.add_url_rule("/health", view_func=health)  # => ref ::health
     app.add_url_rule("/cradles/<int:cradle_id>", view_func=CradleView.as_view("cradle"))  # => ref app/cradles.py::CradleView
+    # The page answers every other path. No call is linked to it, because a route that was not
+    # read may take the call first.
+    app.add_url_rule("/<path:rest>", view_func=page)  # => ref ::page
     return app
