@@ -20,6 +20,10 @@ jobs:
       - run: cargo test --release
 
   private-words:
+    # A pull request from a fork gets no secrets, so the list is not there to check it with, and the
+    # job is left out. Somebody outside has not seen the private code that the list is about. A job
+    # that is left out counts as passed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

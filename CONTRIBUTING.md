@@ -42,6 +42,10 @@ git config codezen.privateWords ~/.config/codezen/private-words.txt
 
 The word list has one case-insensitive regular expression per line. Keep it outside this repository.
 
+The same check runs on GitHub for branches of this repository, with the list of the maintainers. It does
+not run on a pull request from a fork, because a fork cannot read that list. If you work from a fork,
+put the names that are private to you in a list of your own.
+
 ## Tests
 
 `cargo test` scores CodeZen against the invented repositories in `tests/worlds`. Each line that uses
