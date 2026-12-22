@@ -102,6 +102,7 @@ impl Server {
         }
         let tool: fn(&Server, &Value) -> Result<String> = match name {
             "context" => Server::context,
+            "check" => Server::check,
             "status" => Server::status,
             "index" => Server::index,
             "find" => Server::find,
@@ -248,11 +249,19 @@ impl Server {
             repository: text(args, "repository")?,
             change: change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?,
             task: text(args, "task")?,
-            limit: number(args, "limit", context::LIMIT)?,
+            limit: number(args, "limit", 0)?,
+            code: flag(args, "code")?,
             here: &self.here,
         };
         let answer = context::context(&db, &ask, AGAIN).map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
         if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text) }
+    }
+
+    fn check(&self, args: &Value) -> Result<String> {
+        let Some(patch) = text(args, "patch")? else { bail!("give `patch`: what `git diff HEAD` prints in each repository that you changed, one after the other") };
+        let db = store::open(&self.map_to_read(args)?)?;
+        let answer = crate::check::check(&db, patch, &self.here)?;
+        if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text(flag(args, "all")?)) }
     }
 
     fn breaks(&self, args: &Value) -> Result<String> {
@@ -491,7 +500,12 @@ fn tools() -> Value {
         {
             "name": "context",
             "title": "Before you edit",
-            "description": "Call it first, before you edit a function, class, method, field or file that other code may                 use, or to check a change that you made. One answer, inside a limit of size, with what you would                 otherwise read many files for: the definition with its exact lines, every use that breaks in every                 repository with the lines around it, the most certain first, then the contracts, routes, tables and                 settings that it is tied to, the tests that reach it with the command that runs them, what is not                 proven, and whether the map is older than the code. Every place is `repository/file:line`. When                 the limit is reached, the rest is cut from the end and the answer says what was cut. Give `name`                 for one thing, or `patch` for a whole change. Use `breaks`, `find` or `links` after it, only when                 you need more about one part.",
+            "description": "Call it once, before you edit a function, class, method, field or file that other code may \
+                use. One short answer with every use that breaks in every repository, as file and line, the most \
+                certain first, then what it is tied to (contracts, routes, tables, settings), the tests that reach \
+                it with the command that runs them, and what is not proven. It names places in other files and other \
+                repositories that a search of this folder does not show. Read only the places that you must edit. \
+                After your edits, call `check` once: it lists the uses that your change left as they were.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -512,9 +526,15 @@ fn tools() -> Value {
                         "type": "string",
                         "description": "What you are about to do, in a few words. When it names one kind of change, such                             as `rename`, that kind is used, and the answer says so",
                     },
+                    "code": {
+                        "type": "boolean",
+                        "description": "Show the lines of code of the definition and around each use. The answer is several \
+                            times longer, so leave it out unless you would read those lines anyway",
+                    },
                     "limit": {
                         "type": "integer",
-                        "description": "The most that the answer may be, in tokens. Without it: 4000. A token is counted                             as 4 characters, which is an estimate",
+                        "description": "Leave it out. The most that the answer may be, in tokens: 1500 without it, or 4000 \
+                            with `code`. Ask for more only when the answer says that something you need was LEFT OUT",
                     },
                     "repository": {
                         "type": "string",
@@ -523,6 +543,31 @@ fn tools() -> Value {
                     "json": { "type": "boolean", "description": "Answer in JSON: the text, its size, what was left out, and every place" },
                     "map": map,
                 },
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "check",
+            "title": "After you edit",
+            "description": "Call it once after your edits, before you say that you are done. It lists the uses of what \
+                your change breaks that your change did not edit, in every repository, as file and line: a caller in \
+                another file or another repository that still has the old name or the old parameters. The answer is \
+                short, and says so when nothing is left. Give it what `git diff HEAD` prints in each repository that \
+                you changed, one after the other. With a shell, `git diff HEAD | codezen check` does the same and \
+                costs less. Do not run `index` between your edit and this check: the map must be of the code before \
+                the change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of the patches, as `git diff HEAD` prints them, one repository after the other",
+                    },
+                    "all": { "type": "boolean", "description": "List every place. Without it, the first 12" },
+                    "json": { "type": "boolean", "description": "Answer in JSON" },
+                    "map": map,
+                },
+                "required": ["patch"],
             },
             "annotations": looks,
         },

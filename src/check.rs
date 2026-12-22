@@ -1,0 +1,194 @@
+//! Says, after an edit, which uses of what the change breaks the change did not edit.
+//!
+//! An assistant that changes a function often changes the callers it sees and leaves the ones in
+//! another file or another repository. This answer lists only those, as file and line, so that it
+//! stays short: an assistant reads every answer again on each turn after it.
+//!
+//! The change comes as patches, one after the other for each repository, as `git diff HEAD`
+//! prints them. The map must be of the code before the change, so the map is not made again
+//! between the edit and the check.
+
+use crate::breaks::{self, Place};
+use crate::change::{self, How};
+use crate::fresh;
+use anyhow::Result;
+use rusqlite::Connection;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// How many places are listed before the rest is counted
+pub const MOST: usize = 12;
+
+/// What changed, as the map names it
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Thing {
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    pub name: String,
+    pub kind: String,
+}
+
+/// One use that breaks and that the change did not edit
+#[derive(Debug, Clone, Serialize)]
+pub struct Left {
+    pub target: Thing,
+    pub how: How,
+    pub at: Place,
+    /// certain or likely
+    pub sureness: &'static str,
+    /// The change edits other lines of the file of this use
+    pub in_change: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Check {
+    pub version: u32,
+    /// The repositories that the change is in
+    pub repositories: Vec<String>,
+    /// How many things changed so that their uses break
+    pub breaking: usize,
+    /// How many of their uses are on lines that the change edits
+    pub edited: usize,
+    /// Their uses that the change did not edit: code first, then tests
+    pub left: Vec<Left>,
+    /// Uses that may be of what changed, which the map could not tie to it
+    pub not_proven: usize,
+    /// How many things changed only inside, so that no use breaks
+    pub inside: usize,
+    /// What could not be checked
+    pub notes: Vec<String>,
+    /// Whether the code changed since the map was made. After an edit it did.
+    pub map: fresh::Fresh,
+}
+
+/// The kinds of change that break a use
+fn breaks_uses(how: How) -> bool {
+    matches!(how, How::Removed | How::Renamed | How::Parameters | How::Returns | How::FirstLine)
+}
+
+/// What the change left undone. `patch` is the text of the patches, and `here` the working folder.
+pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
+    let reviews = change::reviews(db, patch, here)?;
+    let by_name: BTreeMap<&str, &change::Review> = reviews.iter().map(|r| (&*r.repository, r)).collect();
+    let mut check = Check {
+        version: breaks::VERSION,
+        repositories: reviews.iter().map(|r| r.repository.clone()).collect(),
+        breaking: 0,
+        edited: 0,
+        left: Vec::new(),
+        not_proven: 0,
+        inside: 0,
+        notes: reviews.iter().flat_map(|r| r.notes.iter().cloned()).collect(),
+        map: fresh::check(db),
+    };
+    for change in reviews.iter().flat_map(|r| &r.changes) {
+        if !breaks_uses(change.how) {
+            check.inside += 1;
+            continue;
+        }
+        check.breaking += 1;
+        check.not_proven += change.breaks.not_proven.len();
+        let t = &change.breaks.target;
+        let target = Thing { repository: t.repository.clone(), file: t.file.clone(), line: t.line, name: t.name.clone(), kind: t.kind.clone() };
+        let mut seen = BTreeSet::new();
+        for hop in change.breaks.direct.iter().map(|d| &d.hop) {
+            let at = &hop.at;
+            if !seen.insert((&at.repository, &at.file, at.line)) {
+                continue;
+            }
+            let review = by_name.get(&*at.repository);
+            if review.is_some_and(|r| r.edited.get(&at.file).is_some_and(|lines| lines.contains(&at.line))) {
+                check.edited += 1;
+                continue;
+            }
+            let in_change = review.is_some_and(|r| r.paths.contains(&at.file));
+            check.left.push(Left { target: target.clone(), how: change.how, at: at.clone(), sureness: hop.sureness, in_change });
+        }
+    }
+    check.left.sort_by(|a, b| (a.at.is_test, &a.target, a.in_change, &a.at.repository, &a.at.file, a.at.line).cmp(&(b.at.is_test, &b.target, b.in_change, &b.at.repository, &b.at.file, b.at.line)));
+    Ok(check)
+}
+
+fn many(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A kind of change in a few words
+fn title(how: How) -> &'static str {
+    match how {
+        How::Removed => "REMOVED",
+        How::Renamed => "NEW NAME",
+        How::Parameters => "PARAMETERS CHANGED",
+        How::Returns => "GIVES BACK ANOTHER TYPE",
+        _ => "FIRST LINE CHANGED",
+    }
+}
+
+impl Check {
+    /// The answer for people and assistants. `all` lists every place.
+    pub fn text(&self, all: bool) -> String {
+        let mut out = format!("CodeZen check of the change in {}: ", self.repositories.join(", "));
+        if self.breaking == 0 {
+            out.push_str("nothing changed in a way that breaks a use.");
+            if self.inside > 0 {
+                out.push_str(&format!(" {} changed only inside.", many(self.inside, "thing")));
+            }
+            out.push('\n');
+        } else {
+            let their = if self.breaking == 1 { "its" } else { "their" };
+            out.push_str(&format!("{} changed so that {their} uses break. ", many(self.breaking, "thing")));
+            out.push_str(&match (self.left.len(), self.edited) {
+                (0, 0) => "No use of it that was read breaks.\n".to_string(),
+                (0, 1) => "The use is on a line that the change edits. Nothing is left.\n".to_string(),
+                (0, 2) => "Both uses are on lines that the change edits. Nothing is left.\n".to_string(),
+                (0, n) => format!("All {n} uses are on lines that the change edits. Nothing is left.\n"),
+                (1, _) => "1 use is not changed.\n".to_string(),
+                (n, _) => format!("{n} uses are not changed.\n"),
+            });
+        }
+        let most = if all || self.left.len() == MOST + 1 { usize::MAX } else { MOST };
+        let (mut target, mut group) = (None, None);
+        let mut in_tests = false;
+        for left in self.left.iter().take(most) {
+            let at = &left.at;
+            let likely = if left.sureness == "likely" { "  (likely)" } else { "" };
+            // The tests come last, in a part of their own, each with what it uses.
+            if at.is_test {
+                if !std::mem::replace(&mut in_tests, true) {
+                    out.push_str("\nIN TESTS\n");
+                }
+                let name = if left.target.name.is_empty() { &left.target.file } else { &left.target.name };
+                out.push_str(&format!("    {}/{}:{}  {}  uses {name}{likely}\n", at.repository, at.file, at.line, breaks::who(at)));
+                continue;
+            }
+            if target != Some(&left.target) {
+                let t = &left.target;
+                let named = if t.name.is_empty() { format!("file {}/{}", t.repository, t.file) } else { format!("{} {}  {}/{}:{}", t.kind, t.name, t.repository, t.file, t.line) };
+                out.push_str(&format!("\n{named}  {}\n", title(left.how)));
+                (target, group) = (Some(&left.target), None);
+            }
+            if group != Some(left.in_change) {
+                out.push_str(if left.in_change { "  in files of the change, on lines that it leaves\n" } else { "  in files that the change does not touch\n" });
+                group = Some(left.in_change);
+            }
+            out.push_str(&format!("    {}/{}:{}  {}{likely}\n", at.repository, at.file, at.line, breaks::who(at)));
+        }
+        if self.left.len() > most {
+            out.push_str(&format!("\nand {} more. `all` shows them.\n", self.left.len() - most));
+        }
+        if !self.left.is_empty() && self.edited > 0 {
+            let are = if self.edited == 1 { "use is on a line" } else { "uses are on lines" };
+            out.push_str(&format!("\n{} other {are} that the change edits.\n", self.edited));
+        }
+        if self.not_proven > 0 {
+            out.push_str(&format!("\nNOT PROVEN: {} that may be of what changed. `breaks` lists them.\n", many(self.not_proven, "use")));
+        }
+        if !self.notes.is_empty() {
+            out.push_str("\nNOT CHECKED\n");
+            self.notes.iter().take(MOST).for_each(|note| out.push_str(&format!("  {note}\n")));
+        }
+        out
+    }
+}

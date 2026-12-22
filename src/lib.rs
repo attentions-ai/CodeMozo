@@ -4,6 +4,7 @@ pub mod ask;
 pub mod breaks;
 pub mod cache;
 pub mod change;
+pub mod check;
 pub mod clients;
 pub mod context;
 pub mod facts;

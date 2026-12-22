@@ -78,7 +78,7 @@ fn it_says_hello_and_lists_its_tools() {
     let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["context", "status", "index", "find", "breaks", "links", "questions", "answer", "view"]);
+    assert_eq!(names, ["context", "check", "status", "index", "find", "breaks", "links", "questions", "answer", "view"]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
         assert!(tool["description"].as_str().unwrap().len() > 40, "{}", tool["name"]);
