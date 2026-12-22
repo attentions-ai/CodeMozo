@@ -28,6 +28,7 @@ pub mod signature;
 pub mod status;
 pub mod store;
 pub mod tables;
+pub mod tested;
 pub mod text;
 pub mod timing;
 pub mod types;

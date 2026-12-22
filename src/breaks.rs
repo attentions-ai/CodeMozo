@@ -25,6 +25,45 @@ pub struct Breaks {
     pub spared: Vec<Spared>,
     pub indirect: Vec<Indirect>,
     pub not_proven: Vec<NotProven>,
+    /// The tests that reach the change: first the ones that use it, then the ones that reach it
+    /// through other code
+    pub tests: Vec<Test>,
+}
+
+/// A test that reaches a change. What counts as a test is what the map marks as one: a file in
+/// a folder of tests, or with the name of a test.
+#[derive(Debug, Clone, Serialize)]
+pub struct Test {
+    pub repository: String,
+    pub file: String,
+    /// Empty when the test is code at the top of its file
+    pub name: String,
+    /// The line of the test that uses the change, or the first thing on the way to it
+    pub line: u32,
+    /// `direct` when the test uses it, `indirect` when it reaches it through other code
+    pub reach: &'static str,
+    /// How many uses away the change is
+    pub distance: usize,
+    /// `likely` when any step is
+    pub sureness: &'static str,
+    /// How the test uses the first thing on the way: call, import, web and so on
+    pub how: String,
+    /// The names on the way, from the test to the change
+    pub through: Vec<String>,
+    /// The commands that the files of its repository give for it. `tested::commands` fills them.
+    pub commands: Vec<TestCommand>,
+}
+
+/// A command that runs a test, as a file of the repository writes it
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestCommand {
+    /// What to type, as `make test` or `npm test`
+    pub run: String,
+    /// The file that gives the command, and the line
+    pub file: String,
+    pub line: u32,
+    /// The words of the program that it starts, as `pytest tests`
+    pub words: String,
 }
 
 /// What kind of change is meant. Each kind breaks other uses.
@@ -224,6 +263,8 @@ pub struct NotProven {
     /// What the code says: the name of a method, or the method and path of a web call
     pub text: String,
     pub reason: String,
+    /// The use is proven, and only what the kind of change does to it is not.
+    pub linked: bool,
 }
 
 struct File {
@@ -540,6 +581,29 @@ impl Graph {
         }
     }
 
+    /// The test that a use is in, when it is in one. `way` holds the names after the first step,
+    /// for a test that reaches the change through other code.
+    fn test(&self, hop: &Hop, distance: usize, way: Vec<String>) -> Option<Test> {
+        let at = &hop.at;
+        if !at.is_test {
+            return None;
+        }
+        let mut through = vec![who(at)];
+        if way.is_empty() { through.push(hop.uses.clone()) } else { through.extend(way) }
+        Some(Test {
+            repository: at.repository.clone(),
+            file: at.file.clone(),
+            name: at.name.clone(),
+            line: at.line,
+            reach: if distance == 1 { "direct" } else { "indirect" },
+            distance,
+            sureness: hop.sureness,
+            how: if hop.through_parent { "parent".into() } else { hop.how.clone() },
+            through,
+            commands: Vec::new(),
+        })
+    }
+
     /// A class with everything in it, a file with everything in it, or one function
     fn whole(&self, target: usize) -> BTreeSet<usize> {
         let mut all = BTreeSet::from([target]);
@@ -616,6 +680,8 @@ impl Graph {
              JOIN repository r ON r.id = f.repository WHERE p.link = ? ORDER BY p.step",
         )?;
         let (mut direct, mut spared, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+        // Every place that uses the change, or that reaches it: the ones in tests are kept.
+        let mut reached: Vec<Option<Test>> = Vec::new();
         // The uses that the search for indirect places starts from: every one that runs the code
         let mut starts = Vec::new();
         for (t, u) in &uses {
@@ -628,16 +694,21 @@ impl Graph {
                 Verdict::Works(why, differs) => {
                     if differs {
                         starts.push((*t, *u));
+                        reached.push(self.test(&hop, 1, Vec::new()));
                     }
                     spared.push(Spared { hop, why, differs });
                     continue;
                 }
                 Verdict::Unknown(reason) => {
                     starts.push((*t, *u));
-                    unknown.push(NotProven { at: hop.at, text: hop.uses, reason: reason.into() });
+                    reached.push(self.test(&hop, 1, Vec::new()));
+                    unknown.push(NotProven { at: hop.at, text: hop.uses, reason: reason.into(), linked: true });
                     continue;
                 }
-                Verdict::Breaks => starts.push((*t, *u)),
+                Verdict::Breaks => {
+                    starts.push((*t, *u));
+                    reached.push(self.test(&hop, 1, Vec::new()));
+                }
             }
             let mut steps = proof
                 .query_map([u.link as i64], |r| {
@@ -653,13 +724,19 @@ impl Graph {
             direct.push(Direct { hop, proof: steps });
         }
         let indirect = self.indirect(&targets, &uses, &starts);
+        for far in &indirect {
+            let way = far.through.iter().map(|h| h.uses.clone()).collect();
+            let first = Hop { sureness: far.sureness, ..far.through[0].clone() };
+            reached.push(self.test(&first, far.distance, way));
+        }
+        let tests = tests_of(reached.into_iter().flatten().collect());
         // A call of a method on something unknown does not use the path of a route.
         let mut not_proven = self.not_proven(db, &targets, change != Some(Change::Route))?;
         not_proven.extend(unknown);
         let order = |p: &Place| (p.is_test, p.repository.clone(), p.file.clone(), p.line, p.name.clone());
         direct.sort_by_cached_key(|d| (order(&d.hop.at), d.hop.uses.clone(), d.hop.how.clone()));
         spared.sort_by_cached_key(|s| (order(&s.hop.at), s.hop.uses.clone(), s.hop.how.clone()));
-        let mut answer = Breaks { version: VERSION, target: self.target(target), change, direct, spared, indirect, not_proven };
+        let mut answer = Breaks { version: VERSION, target: self.target(target), change, direct, spared, indirect, not_proven, tests };
         answer.indirect.sort_by_cached_key(|i| (i.at.is_test, i.distance, order(&i.at)));
         answer.not_proven.sort_by_cached_key(|n| order(&n.at));
         Ok(answer)
@@ -783,9 +860,56 @@ impl Graph {
         Ok(found
             .into_iter()
             .filter(|(from, ..)| !targets.contains(&(*from as usize)))
-            .map(|(from, line, text, reason)| NotProven { at: self.place(from as usize, line), text, reason })
+            .map(|(from, line, text, reason)| NotProven { at: self.place(from as usize, line), text, reason, linked: false })
             .collect())
     }
+}
+
+/// Each test once, by the shortest way: first the tests that use the change, then the ones
+/// that reach it through other code.
+fn tests_of(mut all: Vec<Test>) -> Vec<Test> {
+    // A use that runs it says more than an import, and a short and certain way more than a long one.
+    all.sort_by_cached_key(|t| (t.how == "import", t.distance, t.sureness == "likely", t.repository.clone(), t.file.clone(), t.line));
+    let mut seen = HashSet::new();
+    all.retain(|t| seen.insert((t.repository.clone(), t.file.clone(), t.name.clone())));
+    // The top of a file of tests that only imports it says nothing new when a test of the file is listed.
+    let files: HashSet<(String, String)> = all.iter().filter(|t| t.how != "import").map(|t| (t.repository.clone(), t.file.clone())).collect();
+    all.retain(|t| t.how != "import" || !files.contains(&(t.repository.clone(), t.file.clone())));
+    all.sort_by_cached_key(|t| (t.distance, t.how == "import"));
+    all
+}
+
+/// The tests as text, by repository, with the commands that run them
+pub fn tests_text(tests: &[Test], all: bool) -> String {
+    if tests.is_empty() {
+        return "TESTS that reach it: none that was read\n".into();
+    }
+    let mut out = format!("TESTS that reach it: {}. CodeZen lists them and never runs them\n", tests.len());
+    // Repositories in the order of their first test
+    let mut repos: Vec<&str> = Vec::new();
+    tests.iter().for_each(|t| if !repos.contains(&&*t.repository) { repos.push(&t.repository) });
+    for repo in repos {
+        out.push_str(&format!("  {repo}\n"));
+        let own: Vec<&Test> = tests.iter().filter(|t| t.repository == repo).collect();
+        let most = if all || own.len() == MOST + 1 { usize::MAX } else { MOST };
+        for t in own.iter().take(most) {
+            let maybe = if t.sureness == "likely" { "  (likely)" } else { "" };
+            let way = match t.distance {
+                1 => format!("{} {}", t.through[0], said_of(&t.how, &t.through[1])),
+                _ => t.through.join(" -> "),
+            };
+            out.push_str(&format!("    {}:{}  {way}{maybe}\n", t.file, t.line));
+        }
+        if own.len() > most {
+            out.push_str(&format!("    and {} more here (--all shows them)\n", own.len() - most));
+        }
+        let mut commands: Vec<&TestCommand> = Vec::new();
+        own.iter().flat_map(|t| &t.commands).for_each(|c| if !commands.iter().any(|o| o.run == c.run) { commands.push(c) });
+        for c in commands.iter().take(3) {
+            out.push_str(&format!("    run with: `{}`  ({}:{}: {})\n", c.run, c.file, c.line, c.words));
+        }
+    }
+    out
 }
 
 // ---------- as text ----------
@@ -806,9 +930,13 @@ const MOST: usize = 6;
 const LONGEST: usize = 4;
 
 pub(crate) fn said(how: &Hop) -> String {
-    let name = &how.uses;
-    match &*how.how {
-        _ if how.through_parent => format!("uses {name} through its parent class"),
+    said_of(if how.through_parent { "parent" } else { &how.how }, &how.uses)
+}
+
+/// How a use is said: `how` is the kind of the link, or `parent` for a use through a parent class
+fn said_of(how: &str, name: &str) -> String {
+    match how {
+        "parent" => format!("uses {name} through its parent class"),
         "import" => format!("imports {name}"),
         "call" => format!("calls {name}"),
         "field" => format!("uses the field {name}"),
@@ -868,14 +996,25 @@ fn list<T>(out: &mut String, items: &[T], show: Show, at: impl Fn(&T) -> &Place,
 }
 
 impl Breaks {
-    pub fn text(&self, show: Show) -> String {
+    /// The tests that reach it, each on a line, with the commands that run them
+    pub fn tests_text(&self, all: bool) -> String {
+        tests_text(&self.tests, all)
+    }
+
+    /// The name, the place and the kind of change, as the first lines of an answer
+    pub fn head(&self) -> String {
         let t = &self.target;
         let name = if t.name.is_empty() { &t.file } else { &t.name };
         let mut out = format!("{name}\n  {} in {}/{}:{}\n", t.kind, t.repository, t.file, t.line);
-        let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
         if let Some(change) = self.change {
             out.push_str(&format!("  the change: {}\n", change.said()));
         }
+        out
+    }
+
+    pub fn text(&self, show: Show) -> String {
+        let mut out = self.head();
+        let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
 
         let direct: Vec<&Direct> = self.direct.iter().filter(|d| !d.hop.at.is_test).collect();
         // With a kind of change that only some uses break, a use that the map cannot tell is not proven.

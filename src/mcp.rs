@@ -5,9 +5,9 @@
 //! made. No tool runs or changes the code it reads.
 
 use crate::ask::{Answer, Answers};
-use crate::breaks::{Change, Graph, Show, Target};
+use crate::breaks::{self, Change, Graph, Show, Target};
 use crate::map::LinkKind;
-use crate::{change, fresh, index, status, store, tables, view};
+use crate::{change, fresh, index, status, store, tables, tested, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -249,7 +249,13 @@ impl Server {
                 return Ok(serde_json::to_string(&answer)?);
             }
             let older = fresh::check(&db).warning(AGAIN).map(|w| format!("\n{w}\n")).unwrap_or_default();
-            return Ok(review.text(show).replace("(--all shows them)", "(`all` shows them)") + &older);
+            let mut out = review.text(show);
+            if flag(args, "tests")? {
+                let mut tests = review.tests();
+                tested::commands(&db, &mut tests);
+                out.push_str(&format!("\n{}", breaks::tests_text(&tests, show.all)));
+            }
+            return Ok(out.replace("(--all shows them)", "(`all` shows them)") + &older);
         }
         let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
         let (db, graph) = self.graph(args)?;
@@ -259,13 +265,18 @@ impl Server {
             [target] => {
                 let change = text(args, "change")?;
                 let change = change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
-                let answer = graph.breaks_by(&db, target, change)?;
+                let mut answer = graph.breaks_by(&db, target, change)?;
+                let listed = flag(args, "tests")?;
+                if listed || flag(args, "json")? {
+                    tested::commands(&db, &mut answer.tests);
+                }
                 if flag(args, "json")? {
                     let mut answer = serde_json::to_value(&answer)?;
                     answer["map"] = fresh::check(&db).json(AGAIN);
                     Ok(serde_json::to_string(&answer)?)
                 } else {
-                    Ok(Server::older(&db) + &answer.text(show).replace("(--all shows them)", "(`all` shows them)"))
+                    let tests = if listed { format!("\n{}", answer.tests_text(show.all)) } else { String::new() };
+                    Ok(Server::older(&db) + &(answer.text(show) + &tests).replace("(--all shows them)", "(`all` shows them)"))
                 }
             }
             _ => {
@@ -553,6 +564,12 @@ fn tools() -> Value {
                     "repository": {
                         "type": "string",
                         "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
+                    "tests": {
+                        "type": "boolean",
+                        "description": "List each test that reaches it: first the tests that use it, then the tests that \
+                            reach it through other code, with the command that the repository's own files give for \
+                            them. CodeZen lists them and never runs one",
                     },
                     "proof": { "type": "boolean", "description": "Show the files and lines that prove each direct use" },
                     "all": { "type": "boolean", "description": "Show every place, however many there are" },

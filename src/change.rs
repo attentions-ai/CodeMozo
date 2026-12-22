@@ -638,13 +638,26 @@ fn by_repository<'a, T: 'a>(out: &mut String, items: impl Iterator<Item = &'a T>
 }
 
 impl Review {
-    pub fn text(&self, show: Show) -> String {
+    /// The tests that reach anything that the change touches, each once, by its shortest way
+    pub fn tests(&self) -> Vec<breaks::Test> {
+        let mut all: Vec<&breaks::Test> = self.changes.iter().flat_map(|c| &c.breaks.tests).collect();
+        all.sort_by_key(|t| (t.distance, t.how == "import", t.sureness == "likely"));
+        let mut seen = BTreeSet::new();
+        all.into_iter().filter(|t| seen.insert((&t.repository, &t.file, &t.name))).cloned().collect()
+    }
+
+    /// The first line of an answer about the change
+    pub fn head(&self) -> String {
         let used = match self.changes.len() {
             0 => "nothing that other code uses".to_string(),
             n => format!("{} that other code uses", many(n, "thing")),
         };
         let unused = if self.unused.is_empty() { String::new() } else { format!(", {} that nothing uses", self.unused.len()) };
-        let mut out = format!("The change in {}: {}, {used}{unused}\n", self.repository, many(self.files, "file"));
+        format!("The change in {}: {}, {used}{unused}\n", self.repository, many(self.files, "file"))
+    }
+
+    pub fn text(&self, show: Show) -> String {
+        let mut out = self.head();
         let titles = [
             (How::Removed, "REMOVED: every use breaks"),
             (How::Renamed, "NEW NAME: every use breaks"),
