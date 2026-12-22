@@ -18,3 +18,7 @@ impl Knot for crate::Hull {  // => inherits ::Knot
         self.name.clone()  // => field src/hull.rs::Hull.name
     }
 }
+
+// Tests in a file of their own, as Rust also keeps them.
+#[cfg(test)]
+mod tests;  // => import src/knot/tests.rs
