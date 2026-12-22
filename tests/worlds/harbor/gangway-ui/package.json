@@ -1,0 +1,9 @@
+{
+  "name": "gangway-ui",
+  "private": true,
+  "dependencies": {
+    "@tanstack/react-query": "^5.0.0",
+    "axios": "^1.7.0",
+    "react": "^18.3.0"
+  }
+}
