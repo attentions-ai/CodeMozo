@@ -172,6 +172,13 @@ fn made_by(source: &str) -> Option<&'static str> {
     MADE_BY.iter().find(|(mark, _)| start.contains(mark)).map(|(_, tool)| *tool)
 }
 
+/// The contract that a tool wrote a file from. The tools of Protobuf say it in the first lines of the
+/// code they write, as `// source: harbor/ship.proto`.
+fn made_from(source: &str) -> Option<String> {
+    let named = |line: &str| line.trim_start_matches(['/', '#', ' ']).strip_prefix("source: ").map(|path| path.trim().to_string());
+    source.lines().take(40).find_map(named).filter(|path| path.ends_with(".proto"))
+}
+
 fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
@@ -258,12 +265,14 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let spec = lang.spec();
                 let modules = (spec.read)(source, &cx)?;
                 let made_by = made_by(source);
+                let made_from = made_from(source);
                 let file = |(within, mut module): (String, Module)| {
                     // SQL in the strings of the code
                     if spec.finds_sql {
                         crate::lang::sql::find(&mut module);
                     }
                     module.made_by = made_by;
+                    module.made_from = made_from.clone();
                     File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within }
                 };
                 Ok(modules.into_iter().map(file).collect())
@@ -309,6 +318,16 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let mounts = service.mounts.iter_mut().map(|(place, _)| place);
                 for place in build.chain(service.env_files.iter_mut()).chain(mounts) {
                     place.found = found(&homes, folder, &place.path);
+                }
+            }
+            // The paths of a contract that another file of the repository writes
+            let mut read: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+            for part in std::mem::take(&mut config.elsewhere) {
+                let Ok(other) = folder.join(&part.file).canonicalize() else { continue };
+                let small = |p: &Path| p.metadata().is_ok_and(|m| m.len() <= format.spec().largest);
+                let text = read.entry(other.clone()).or_insert_with(|| Some(&other).filter(|p| p.starts_with(&root) && small(p)).and_then(|p| std::fs::read_to_string(p).ok()));
+                if let Some(text) = text {
+                    config.operations.extend(crate::format::openapi::read_elsewhere(&part, text));
                 }
             }
             world.configs.push(ConfigFile { repo, path: inside, format, config });
@@ -840,18 +859,19 @@ fn is_vendor(dir: &Path) -> bool {
 
 /// The repository that holds a folder or file that a config file in `folder` names, and its path
 /// there. Nothing when it is in none of the repositories read.
-/// The clients that orval's settings make, each with its contract when that is in the code that was read
+/// The clients that the settings of a tool make, as orval's, each with its contract when that is in the
+/// code that was read
 fn clients(root: &Path, paths: &[PathBuf], homes: &[PathBuf]) -> Vec<crate::clients::Client> {
     let mut out = Vec::new();
     for path in paths {
         let inside = relative(root, path);
         let (dir, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
-        if !crate::clients::is_orval(name) || is_built(&inside) {
+        if !crate::clients::is_settings(name) || is_built(&inside) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(path) else { continue };
         let folder = path.parent().unwrap_or(root);
-        for mut client in crate::clients::read_orval(&source) {
+        for mut client in crate::clients::read(name, &source) {
             let output = clean(&join(dir, &client.output));
             // `src/api/ships.ts` is `src/api/ships`, as an import names it.
             client.output = match output.rsplit_once('.') {

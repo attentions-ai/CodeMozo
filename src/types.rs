@@ -20,6 +20,9 @@ pub enum Ty {
     /// A list, a set or anything else to loop over
     Each(Val),
     Dict(Val, Val),
+    /// JavaScript: an object written in place whose keys hold clients that a tool writes from a
+    /// contract, as `{ ships: new ShipsApi() }`, with what each key holds
+    Keyed(Vec<(String, Val)>),
     Tuple(Vec<Val>),
     /// A method of a list, a dict or a tuple, such as `.items`
     Method(Box<Ty>, String),

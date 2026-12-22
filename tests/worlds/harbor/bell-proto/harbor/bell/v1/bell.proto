@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package harbor.bell.v1;
+
+option go_package = "harbor.example/bell-go/bellpb";
+option java_package = "org.harbor.bell";
+
+// The bells of the harbor.
+service BellService {
+  rpc RingBell(RingRequest) returns (RingReply);
+  rpc ListBells(ListRequest) returns (stream Bell) {}
+  // Both towers answer this one.
+  rpc TestBell(RingRequest) returns (RingReply);
+  // Nobody answers this one yet.
+  rpc MuteBell(RingRequest) returns (RingReply);
+}
+
+message RingRequest {
+  string bell_id = 1;
+  int32 times = 2;
+}
+
+message RingReply {
+  bool rung = 1;
+}
+
+message ListRequest {}
+
+message Bell {
+  string bell_id = 1;
+  string tone = 2;
+
+  message Rope {
+    int32 length = 1;
+  }
+
+  Rope rope = 3;
+}

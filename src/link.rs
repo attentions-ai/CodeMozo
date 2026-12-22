@@ -325,6 +325,12 @@ impl<'a> Linker<'a> {
         links.extend(tables.links);
         links.extend(settings.links);
         links.extend(web.contracts);
+        let rpcs = crate::rpc::follow(n, &links, &settings.shapes);
+        links.extend(rpcs);
+        // GraphQL: the functions that answer the fields of a schema. The documents that ask for
+        // the fields are no code, so their links are added after the links of the code are placed.
+        let graphql = crate::graphql::follow(n, &settings.shapes, &settings.asks);
+        links.extend(graphql.served);
         // The map keeps no part of a class. One in another file, as Rust's `impl Knot for
         // crate::Hull`, gives its own links to its file, which has their lines.
         let from_of = |s: SymId| match out_file(n.symbols[s].file) == out_file(n.symbols[real(s)].file) {
@@ -338,6 +344,7 @@ impl<'a> Linker<'a> {
         // The commands of config files, and the files of the code that they start
         let runs = crate::runs::follow(n, n.world.files.len(), n.symbols.len() + settings.symbols.len(), &settings.services);
         links.extend(runs.links);
+        links.extend(graphql.asked);
         // `use super::*` in a module written inside a file is the file's use of itself.
         links.retain(|l| l.from != l.to);
         // Two uses on one line can reach one symbol in two ways, as a class by its name and by
@@ -2010,14 +2017,31 @@ impl<'a> Linker<'a> {
             }
             Dict(pairs) => {
                 let (mut keys, mut values) = (Vec::new(), Vec::new());
+                let script = self.n.world.files[env.file].lang == Lang::TypeScript;
+                let mut held: Vec<Val> = Vec::new();
                 for (k, v) in pairs {
                     let val = self.expr(v, Role::Use, env);
+                    if script {
+                        held.push(val.clone());
+                    }
                     match k {
                         Some(k) => {
                             merge(&mut keys, self.expr(k, Role::Use, env));
                             merge(&mut values, val);
                         }
                         None => merge(&mut values, at(&val, None, false)),
+                    }
+                }
+                // An object of clients that a tool writes: each key keeps the client that was put there.
+                let made = |v: &Val| v.iter().any(|a| matches!(&a.ty, Ty::Outside(name) if name.starts_with(crate::clients::MADE)));
+                let key = |k: &Option<Expr>| match k.as_ref().map(|k| &k.kind) {
+                    Some(ExprKind::Text(name) | ExprKind::Name(name)) => Some(name.clone()),
+                    _ => None,
+                };
+                if held.iter().any(made) {
+                    let keyed: Option<Vec<(String, Val)>> = pairs.iter().zip(held).map(|((k, _), val)| Some((key(k)?, val))).collect();
+                    if let Some(keyed) = keyed {
+                        return one(Ty::Keyed(keyed));
                     }
                 }
                 if depth(&values) > 4 { Vec::new() } else { one(Ty::Dict(keys, values)) }
@@ -3210,6 +3234,7 @@ impl<'a> Linker<'a> {
                 Ty::Each(_) | Ty::Dict(..) | Ty::Tuple(_) => {
                     one(Ty::Method(Box::new(alt.ty.clone()), name.to_string()))
                 }
+                Ty::Keyed(keys) => keys.iter().find(|(key, _)| key == name).map(|(_, held)| held.clone()).unwrap_or_default(),
                 Ty::Outside(from) if from.starts_with("builtins.") => outside("builtins.object"),
                 Ty::Outside(from) => outside(&format!("{from}.{name}")),
                 Ty::Result(from) => {

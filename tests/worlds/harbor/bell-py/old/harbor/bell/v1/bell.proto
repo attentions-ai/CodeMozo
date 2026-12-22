@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+// An older copy of the contract. The code of this repository was not written from it: it has
+// calls that this copy does not have.
+package harbor.bell.v1;
+
+service BellService {
+  rpc RingBell(RingRequest) returns (RingReply);
+}
+
+message RingRequest {
+  string bell_id = 1;
+}
+
+message RingReply {
+  bool rung = 1;
+}

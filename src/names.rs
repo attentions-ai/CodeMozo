@@ -1877,7 +1877,26 @@ impl<'a> Names<'a> {
                     {
                         found = self.lookup_in(twin, name, None, true, seen);
                     }
-                    if found.is_empty() { self.submodule(&place.target, name) } else { found }
+                    if found.is_empty() {
+                        found = self.submodule(&place.target, name);
+                    }
+                    // A file that a tool writes from a contract, of which the repository keeps only a
+                    // part: the name is one of the client all the same.
+                    if found.is_empty()
+                        && name != "default"
+                        && let Some(Where::Found(made)) = self.made(self.world.files[*f].repo, &self.world.files[*f].path)
+                    {
+                        found = made
+                            .into_iter()
+                            .filter_map(|m| match m.target {
+                                Target::Outside(client) if client.starts_with(crate::clients::MADE) => {
+                                    Some(Found { target: Target::Outside(format!("{client}.{name}")), ..m })
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    found
                 }
                 Target::Dir(..) => self.submodule(&place.target, name),
                 Target::Space(space) => {

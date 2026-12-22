@@ -244,6 +244,19 @@ Spring, whose routes are not read.
 A client that orval writes from a contract is not in the code. A call of one of its functions, as
 `useReadLamp(1)`, is a web call to the operation that orval names it after: it goes to the route that serves
 the operation, or else to the operation.
+The clients of hey-api and openapi-generator are marked the same way. A function of a copy of an
+openapi-generator client that is kept in the repository has the mark `web` on its own line.
+
+An rpc of a `.proto` file is `ship.proto::ShipService.GetShip`, and a field of a message is
+`ship.proto::Ship.ship_id`. The function that answers an rpc has the mark `contract` on its line. A call of
+an rpc has the mark `web`: to the function that answers it when exactly one does, and else to the rpc. In
+Go, a read of a field of a message has the mark `field` to the field of the contract, next to the mark
+for the code that protoc wrote.
+
+A field of a GraphQL schema is `flags.graphqls::Query.flags`. The function that answers it has the mark
+`contract`. A document has its marks after a `#`: `web` on the line of a field of `Query`, `Mutation` or
+`Subscription`, to the function that answers it when exactly one does, and else to the field, and `field`
+on the line of each field it picks inside.
 
 Inside SQL that a string holds over many lines, the mark is in an SQL comment, so that the SQL stays
 whole: `WHERE s.rank = %(rank)s  --  # => column ::Sailor.rank`.

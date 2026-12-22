@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+// The fog horns have a service of the same name, which is another service on the wire.
+package harbor.fog.v1;
+
+service BellService {
+  rpc RingBell(Blast) returns (Blast);
+}
+
+message Blast {
+  int32 times = 1;
+}

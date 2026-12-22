@@ -190,7 +190,7 @@ fn status_says_what_the_map_holds() {
     let harbor = harbor("status");
     let text = harbor.ok("status", json!({}));
     let c = harbor.counts();
-    assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, berths", c.repositories)), "{text}");
+    assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, bell-go", c.repositories)), "{text}");
     assert!(text.contains(&format!("{} links ({} between repositories)", c.links, c.between)), "{text}");
     // The harbor has addresses and databases that the code does not say, as `codezen index` words them.
     let asked = store::questions(&store::open(&harbor.folder.join(store::FILE)).unwrap()).unwrap();

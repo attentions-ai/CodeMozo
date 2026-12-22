@@ -19,10 +19,12 @@ pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod graphql;
 pub mod kubernetes;
 pub mod makefile;
 pub mod openapi;
 pub mod package;
+pub mod proto;
 pub mod skaffold;
 pub mod spring;
 pub mod tsconfig;
@@ -87,6 +89,8 @@ formats! {
     Package => package::SPEC,
     Makefile => makefile::SPEC,
     TsConfig => tsconfig::SPEC,
+    Proto => proto::SPEC,
+    GraphQl => graphql::SPEC,
     // These three look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
@@ -124,6 +128,76 @@ pub struct Config {
     pub stages: Vec<(String, Image)>,
     /// The folder that a build writes, and the folder of the source that it is made from
     pub made: Option<Made>,
+    /// The paths of a contract that another file writes. The world reads that file, because only it
+    /// knows where the files are, and adds the operations.
+    pub elsewhere: Vec<Elsewhere>,
+    /// The types that a contract describes, and its sets of calls
+    pub shapes: Vec<Shape>,
+    /// The documents that ask a service for fields of its contract, as a query of GraphQL
+    pub asks: Vec<Ask>,
+}
+
+/// A document that asks a service for fields, as `query ShipList { ships { name } }` of GraphQL
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// As `query ShipList`, or `fragment ShipParts`
+    pub name: String,
+    pub line: Line,
+    /// The type whose fields it picks first, as `Query`
+    pub on: String,
+    pub picks: Vec<Pick>,
+}
+
+/// A field that a document asks for, and the fields it asks for inside it
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    pub name: String,
+    pub line: Line,
+    /// The type that the document says the field is of, as `... on Ship { name }`. None when it is
+    /// the type that the field around it gives.
+    pub on: Option<String>,
+    pub picks: Vec<Pick>,
+}
+
+/// A type that a contract describes, with its fields, as a message of Protobuf. A set of calls is
+/// one too, as a service of gRPC: its fields are the calls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// As `Ship`, and `Ship.Hull` for a type written inside another
+    pub name: String,
+    pub line: Line,
+    pub fields: Vec<Field>,
+    /// Its fields are calls that a service answers.
+    pub calls: bool,
+    /// The names of its sets of fields of which one is filled, as a `oneof` of Protobuf. Code that a
+    /// tool writes from the contract has these names too.
+    pub sets: Vec<String>,
+}
+
+/// A field of a type, or a call of a set of calls
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub line: Line,
+    /// The name that a call has between the services, as `/harbor.v1.ShipService/GetShip`. Two
+    /// files that give the same name describe the same call.
+    pub wire: Option<String>,
+    /// The type of what the field holds, as `Ship` for `[Ship!]!`, when the format says it
+    pub gives: Option<String>,
+}
+
+/// A path of a contract that another file writes, as `$ref: './paths/ships.yaml#/ship'`
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Elsewhere {
+    /// The path as the contract writes it, as `/ships/{id}`, and whole for each address of the service
+    pub path: String,
+    pub full: Vec<String>,
+    /// The other file as the contract writes it, relative to the contract, as `./paths/ships.yaml`
+    pub file: String,
+    /// The place in that file, as `/ship`. Empty when the whole file is the path.
+    pub at: String,
+    /// The line of the contract that names the file
+    pub line: Line,
 }
 
 /// A folder that a build writes, as `dist`, the folder of its source, as `src`, and the line that

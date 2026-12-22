@@ -1,0 +1,9 @@
+tally:
+  parameters: []
+  get:
+    operationId: readTally
+  delete:
+    operationId: dropTally
+tallies:
+  get:
+    operationId: listTallies

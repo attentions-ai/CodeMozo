@@ -665,15 +665,22 @@ impl<'a> Linker<'a> {
     }
 
     /// A function of a client that a tool writes from a contract, as `2:0.useReadShip`: the repository,
-    /// the client and the name, or `2:0.getShips().readShip` for a function that another one gives.
+    /// the client and the name, or `2:0.getShips().readShip` for a function that another one gives, as
+    /// an object of a class of the client does: `new ShipsApi().readShip`.
     /// `web.rs` finds the operation it calls. A method of something else that the client gives, as
     /// `Status.forEach`, is no function of the client.
     fn made_call(&mut self, made: &str, line: Line, env: &Env<'a>) {
         let Some((client, path)) = made.split_once('.') else { return };
         let Some((repo, at)) = client.split_once(':') else { return };
-        let (Ok(repo), Ok(at)) = (repo.parse(), at.parse()) else { return };
+        let (Ok(repo), Ok(at)) = (repo.parse::<usize>(), at.parse::<usize>()) else { return };
         let given = path.split_once("().").is_some_and(|(maker, name)| !maker.contains('.') && !name.contains('.'));
-        if path.contains('.') && !given {
+        // hey-api can write a class for each tag, whose functions are called on the class itself. An
+        // object that the code only says the class of, as `api: ShipsApi`, is named as its class.
+        let n = self.n;
+        let tool = n.world.repos.get(repo).and_then(|r: &crate::world::Repo| r.clients.get(at)).map(|c: &crate::clients::Client| c.tool);
+        let classes = matches!(tool, Some(crate::clients::HEY_API | crate::clients::GENERATOR));
+        let of_class = classes && !path.contains("()") && path.matches('.').count() == 1;
+        if path.contains('.') && !given && !of_class {
             return;
         }
         let name = path.to_string();
