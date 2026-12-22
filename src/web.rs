@@ -16,7 +16,7 @@
 use crate::ask::{Answer, Answers};
 use crate::facts::Line;
 use crate::map::{AddressUse, Link, LinkKind, MapFile, Question, Unresolved};
-use crate::names::{Names, Step, SymId};
+use crate::names::{Kind, Names, Step, SymId};
 use crate::settings::{Addresses, OperationAt, Set};
 use crate::text::{Piece, Site, Text, Unknown, words};
 use crate::world::{FileId, RepoId};
@@ -248,12 +248,16 @@ struct Route {
     path: Vec<Seg>,
     handler: SymId,
     why: Vec<Step>,
+    /// The function of a test that set the route on an app it was given. Each test gets its own
+    /// app from a fixture, so only a call in the same function reaches the route.
+    only_in: Option<SymId>,
 }
 
 struct App {
     site: Site,
     repo: RepoId,
     is_test: bool,
+    flask: bool,
     routes: Vec<Route>,
 }
 
@@ -286,6 +290,11 @@ impl Route {
     }
 
     /// A route that takes every address only sends calls on.
+    /// A route with no fixed part that takes any path, as `/<path:rest>` in Flask
+    fn takes_any_path(&self) -> bool {
+        self.path.last() == Some(&Seg::Rest) && !self.path.iter().any(|s| matches!(s, Seg::Known(_)))
+    }
+
     fn is_forward(&self) -> bool {
         self.path.last() == Some(&Seg::Rest) && self.path.iter().rev().nth(1) == Some(&Seg::Param)
     }
@@ -339,7 +348,7 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
                         let mut why = why.clone();
                         why.push(Step { file: r.file, line: r.line, what: "route set here" });
                         let path = segs(&format!("{start}{path}"));
-                        out.push(Route { methods: r.methods.clone(), path, handler: r.handler, why });
+                        out.push(Route { methods: r.methods.clone(), path, handler: r.handler, why, only_in: None });
                     }
                 }
                 Entry::Mount(m) => {
@@ -354,6 +363,12 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
     }
     seen.pop();
     out
+}
+
+/// The outermost function around a line of a file
+fn function_at(n: &Names, file: FileId, line: Line) -> Option<SymId> {
+    let around = |s: &crate::names::Symbol| s.file == file && matches!(s.kind, Kind::Function | Kind::Method) && (s.line..=s.end).contains(&line);
+    n.symbols.iter().enumerate().filter(|(_, s)| around(s)).min_by_key(|(_, s)| s.line).map(|(id, _)| id)
 }
 
 // ---------- contracts ----------
@@ -494,9 +509,9 @@ fn contracts(n: &Names, apps: &mut Vec<App>, operations: &[OperationAt]) -> Vec<
         let describes = Step { file: at.file, line: op.line, what: "the contract describes it here" };
         match serving[..] {
             [] => {
-                let app = stand_ins.entry(at.file).or_insert_with(|| App { site: (at.file, 0), repo: at.repo, is_test: false, routes: Vec::new() });
+                let app = stand_ins.entry(at.file).or_insert_with(|| App { site: (at.file, 0), repo: at.repo, is_test: false, flask: false, routes: Vec::new() });
                 for path in paths {
-                    let route = Route { methods: vec![op.method.clone()], path, handler: at.symbol, why: vec![describes.clone()] };
+                    let route = Route { methods: vec![op.method.clone()], path, handler: at.symbol, why: vec![describes.clone()], only_in: None };
                     app.routes.push(route);
                 }
             }
@@ -675,8 +690,17 @@ impl<'a> Matcher<'a> {
             .into_iter()
             .map(|site| {
                 let file = &world.files[site.0];
-                let routes = routes(traffic, set, site, "", &[], &mut Vec::new(), false);
-                App { site, repo: file.repo, is_test: file.is_test, routes }
+                let mut routes = routes(traffic, set, site, "", &[], &mut Vec::new(), false);
+                let flask = traffic.flask.contains(&site);
+                if flask {
+                    for route in &mut routes {
+                        let Some(set_at) = route.why.last() else { continue };
+                        let inside = function_at(n, set_at.file, set_at.line).filter(|_| world.files[set_at.file].is_test);
+                        let made_there = |f: SymId| site.0 == set_at.file && (n.symbols[f].line..=n.symbols[f].end).contains(&site.1);
+                        route.only_in = inside.filter(|f| !made_there(*f));
+                    }
+                }
+                App { site, repo: file.repo, is_test: file.is_test, flask, routes }
             })
             .collect();
         let served = contracts(n, &mut apps, operations);
@@ -863,7 +887,7 @@ impl<'a> Matcher<'a> {
             Address::App(site) => {
                 let Path::Parts(parts) = path else { return None };
                 let app = self.apps.iter().position(|a| a.site == *site)?;
-                return Some(self.in_app(app, parts, method, Vec::new()));
+                return Some(self.in_app(app, parts, method, Vec::new(), Some((ask.file, ask.line))));
             }
             // A test calls made-up addresses, unless it runs the app itself.
             _ if self.is_test(ask.file) => return None,
@@ -990,7 +1014,7 @@ impl<'a> Matcher<'a> {
             if about.only.is_some_and(|repo| repo != app.repo) {
                 continue;
             }
-            match self.in_app(i, parts, method, Vec::new()) {
+            match self.in_app(i, parts, method, Vec::new(), None) {
                 Outcome::Found(found) => {
                     for target in found.into_iter().filter(|t| !self.sends_on(t)) {
                         let shown = self.shows(about, i, parts);
@@ -1027,11 +1051,19 @@ impl<'a> Matcher<'a> {
     }
 
     /// The first route of an app that fits
-    fn in_app(&self, app: usize, parts: &[Part], method: Option<&str>, why: Vec<Step>) -> Outcome {
-        let (mut other_method, mut maybe) = (false, false);
+    /// `from` is where a call that names the app is written.
+    fn in_app(&self, app: usize, parts: &[Part], method: Option<&str>, why: Vec<Step>, from: Option<(FileId, Line)>) -> Outcome {
+        let (mut other_method, mut maybe, mut any_path, mut other_test) = (false, false, false, false);
+        let flask = self.apps[app].flask;
+        let own = self.apps[app].routes.iter().any(|r| r.only_in.is_some());
+        let caller = from.filter(|_| own).and_then(|(file, line)| function_at(self.n, file, line));
         for route in &self.apps[app].routes {
             match route.fit(parts) {
                 Fit::No => {}
+                // Flask: a route that was not read, as one that an extension adds, may take the
+                // call before the route that takes any path.
+                Fit::Yes if flask && route.takes_any_path() => any_path = true,
+                Fit::Yes | Fit::Maybe if route.only_in.is_some() && route.only_in != caller => other_test = true,
                 Fit::Maybe => maybe = true,
                 Fit::Yes if !route.takes(method) => other_method = true,
                 Fit::Yes => {
@@ -1043,6 +1075,8 @@ impl<'a> Matcher<'a> {
         let why = match () {
             _ if other_method => "a route has this path, but not this HTTP method",
             _ if maybe => "one part of the path is not known",
+            _ if any_path => "only a route that takes any path fits",
+            _ if other_test => "only a route that another test sets fits",
             _ => "no route has this path",
         };
         Outcome::Not(why.into(), Vec::new())
@@ -1230,7 +1264,7 @@ mod tests {
 
     #[test]
     fn routes_fit() {
-        let route = |path: &str| Route { methods: vec!["GET".into()], path: segs(path), handler: 0, why: Vec::new() };
+        let route = |path: &str| Route { methods: vec!["GET".into()], path: segs(path), handler: 0, why: Vec::new(), only_in: None };
         let fit = |path: &str, call: &str| route(path).fit(&parts(call));
         assert!(fit("/a/{b}/c", "/a/7/c") == Fit::Yes && fit("/a/{b}", "/a/7/c") == Fit::No);
         assert!(fit("/a/free", "/a/\0") == Fit::Maybe && fit("/{x}/{y:path}", "/a/b/c") == Fit::Yes);
