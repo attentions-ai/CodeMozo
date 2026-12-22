@@ -584,14 +584,34 @@ common reasons, and how many questions wait for an answer. `--json` gives the sa
 ## The view
 
 One file holds the page and the whole map, so it works offline and can be sent like a document. Its
-security policy blocks every request to the network.
+security policy blocks every request to the network. Every name from the map is written as text, never
+as HTML.
 
-- It never draws everything at once. Each level shows one thing, what it depends on and what uses it.
-  Long lists show their first rows, grouped by repository.
-- The first level shows repositories. A web call that a shared package makes is drawn to the repository
-  that asked for it, because that is who breaks.
+- The page opens with a question: "What do you want to change?". Typing a name finds a function, a
+  class, a file, a table, a column, a setting, an operation of a contract, a package or a repository.
+  A table is also found by the name of the class that it is. Choosing one opens its answer.
+- "What breaks" is the first tab of everything. It shows the same lists as `codezen breaks`, with the
+  same numbers: the uses that can break and the places that may behave differently, each grouped by
+  repository, with certain rows before likely ones; the tests that reach it, apart from code; and the
+  uses that are not proven. Each row keeps its proof under "Why".
+- "Connections" is the second tab: what it uses and who uses it, under a heading for each family of
+  links.
+- A repository has the same two tabs. Its answer counts only the uses from other repositories. To
+  follow a change further, the reader opens the file or the function that changes.
+- A file that is not code, as a list of settings, has no answer of its own. Its page lists the things
+  in it, and each of them has one.
+- The 15 kinds of link are shown as 8 families: code, web calls, tables and columns, contracts,
+  settings, programs that a config line starts, queues and topics, and packages. Each family has one
+  name, one colour with its own kind of line, and a switch that hides it. A new kind that has no
+  family yet is shown as code, so it is never lost.
+- The page never draws everything at once. The map of all repositories is below the question. With
+  many lines, each one is faint until the reader points at a repository. A web call that a shared
+  package makes is drawn to the repository that asked for it, because that is who breaks.
+- In a narrow window there is no room for lines. The columns go below each other, and each
+  repository of the map says its links in words.
 - The page works out "what breaks" by itself, so the rules are written twice: in `src/breaks.rs` and in
-  `src/view/graph.js`. A test compares both for every symbol of the invented repositories.
+  `src/view/graph.js`. A test compares both for every symbol of the invented repositories: the lists,
+  and the numbers above them.
 
 ## Accuracy
 
