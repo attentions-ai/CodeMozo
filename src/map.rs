@@ -138,6 +138,8 @@ pub struct MapSymbol {
     /// Go: the methods of a type that another file declares belong to that type. Such a part is
     /// not kept in the map.
     pub part_of: Option<SymId>,
+    /// Test code in a file that is not a file of tests, as a Rust module under `#[cfg(test)]`
+    pub test: bool,
 }
 
 #[derive(Debug, Clone)]

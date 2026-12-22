@@ -291,6 +291,8 @@ struct Symbol {
     line: u32,
     end: u32,
     parent: Option<usize>,
+    /// Test code in a file that is no file of tests
+    test: bool,
 }
 
 struct Link {
@@ -347,9 +349,12 @@ impl Graph {
             .prepare("SELECT file, name, kind, line, end_line, parent FROM symbol ORDER BY id")?
             .query_map([], |r| {
                 let parent = r.get::<_, Option<i64>>(5)?.map(|p| p as usize);
-                Ok(Symbol { file: id(r, 0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, end: r.get(4)?, parent })
+                Ok(Symbol { file: id(r, 0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, end: r.get(4)?, parent, test: false })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut symbols = symbols;
+        let tests = db.prepare("SELECT symbol FROM test_symbol")?.query_map([], |r| id(r, 0))?.collect::<rusqlite::Result<Vec<usize>>>()?;
+        tests.into_iter().for_each(|s| symbols[s].test = true);
         let links = db
             .prepare("SELECT from_symbol, to_symbol, kind, line, sureness = 'likely' FROM link ORDER BY id")?
             .query_map([], |r| {
@@ -438,7 +443,7 @@ impl Graph {
             },
         };
         // A fake in a test often has the name of the real thing.
-        let is_test = |s: &usize| self.files[self.symbols[*s].file].is_test;
+        let is_test = |s: &usize| self.is_test(*s);
         if found.iter().any(|s| !is_test(s)) {
             found.retain(|s| !is_test(s));
         }
@@ -540,7 +545,7 @@ impl Graph {
     // ---------- what uses it ----------
 
     fn is_test(&self, symbol: usize) -> bool {
-        self.files[self.symbols[symbol].file].is_test
+        self.symbols[symbol].test || self.files[self.symbols[symbol].file].is_test
     }
 
     fn uses(&self, symbol: usize) -> Vec<Use> {
@@ -575,7 +580,7 @@ impl Graph {
             line,
             name: s.name.clone(),
             kind: s.kind.clone(),
-            is_test: file.is_test,
+            is_test: self.is_test(symbol),
         }
     }
 
@@ -898,7 +903,7 @@ impl Graph {
             for row in by_name.query_map([name], read)? {
                 let row = row?;
                 let file = &self.files[self.symbols[row.0 as usize].file];
-                let possible = related.contains(&file.repo) && (!self.is_test(*first) || file.is_test);
+                let possible = related.contains(&file.repo) && (!self.is_test(*first) || self.is_test(row.0 as usize));
                 if possible && (is_method || row.3.starts_with("import")) {
                     found.insert(row);
                 }

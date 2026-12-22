@@ -166,3 +166,21 @@ fn the_command_and_the_tool_list_the_same_tests() {
     let tool = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(tool.contains("BREAKS: every caller") && tool.ends_with(text.split_once("\n\n").unwrap().1), "{tool}");
 }
+
+#[test]
+fn go_and_rust_keep_tests_beside_the_code() {
+    let at = copy("beside");
+    // Go: a file named `_test.go` in the folder of the code is a file of tests.
+    let answer = at.ask("rope-kit/knot/knot.go::Bowline", None);
+    assert_eq!(listed(&answer), ["rope-kit knot/knot_test.go:7 TestBowline direct 1 certain"]);
+    // Its use there is one in a test, and uses in other files are not.
+    assert!(answer.direct.iter().all(|d| d.hop.at.is_test == (d.hop.at.file == "knot/knot_test.go")));
+    // Rust: a module under `#[cfg(test)]` is test code, and the rest of its file is not.
+    let answer = at.ask("keel-kit/src/hull.rs::Hull.seal", None);
+    assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats indirect 2 likely"]);
+    let answer = at.ask("keel-kit/src/hull.rs::Hull.launch", None);
+    assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats direct 1 certain"]);
+    // `go test` and `cargo test` are commands of such tests.
+    assert!(codezen::tested::runs_test("", &["go".to_string(), "test".to_string(), "./...".to_string()], "knot/knot_test.go"));
+    assert!(codezen::tested::runs_test("", &["cargo".to_string(), "test".to_string()], "src/hull.rs"));
+}

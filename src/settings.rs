@@ -265,7 +265,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             services.insert(service.name.as_str(), symbols + out.symbols.len());
             out.services.insert((at, service.name.clone()), symbols + out.symbols.len());
             let (line, qual) = (service.line, service.name.clone());
-            out.symbols.push(MapSymbol { file, qual, kind: Kind::Service, line, end: line, parent: None, part_of: None });
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Service, line, end: line, parent: None, part_of: None, test: false });
         }
         let mut settings = Vec::new();
         for s in &config.config.settings {
@@ -275,31 +275,31 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 (None, None) => s.name.clone(),
             };
             settings.push(symbols + out.symbols.len());
-            out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None });
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Setting, line: s.line, end: s.line, parent, part_of: None, test: false });
         }
         setting_of.push(settings);
         for operation in &config.config.operations {
             let symbol = symbols + out.symbols.len();
             let (qual, line) = (format!("{} {}", operation.method, operation.path), operation.line);
-            out.symbols.push(MapSymbol { file, qual, kind: Kind::Operation, line, end: line, parent: None, part_of: None });
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Operation, line, end: line, parent: None, part_of: None, test: false });
             out.operations.push(OperationAt { symbol, file, repo: config.repo, operation: operation.clone() });
         }
         // Each type of a contract, with its fields inside it. The fields of a set of calls are operations.
         for shape in &config.config.shapes {
             let symbol = symbols + out.symbols.len();
-            out.symbols.push(MapSymbol { file, qual: shape.name.clone(), kind: Kind::Class, line: shape.line, end: shape.line, parent: None, part_of: None });
+            out.symbols.push(MapSymbol { file, qual: shape.name.clone(), kind: Kind::Class, line: shape.line, end: shape.line, parent: None, part_of: None, test: false });
             let kind = if shape.calls { Kind::Operation } else { Kind::Variable };
             let mut fields = Vec::new();
             for field in &shape.fields {
                 fields.push(symbols + out.symbols.len());
                 let qual = format!("{}.{}", shape.name, field.name);
-                out.symbols.push(MapSymbol { file, qual, kind, line: field.line, end: field.line, parent: Some(symbol), part_of: None });
+                out.symbols.push(MapSymbol { file, qual, kind, line: field.line, end: field.line, parent: Some(symbol), part_of: None, test: false });
             }
             out.shapes.push(ShapeAt { symbol, file, config: at, shape: shape.clone(), fields });
         }
         for ask in &config.config.asks {
             let symbol = symbols + out.symbols.len();
-            out.symbols.push(MapSymbol { file, qual: ask.name.clone(), kind: Kind::Operation, line: ask.line, end: ask.line, parent: None, part_of: None });
+            out.symbols.push(MapSymbol { file, qual: ask.name.clone(), kind: Kind::Operation, line: ask.line, end: ask.line, parent: None, part_of: None, test: false });
             out.asks.push(AskAt { symbol, file, config: at, ask: ask.clone() });
         }
     }

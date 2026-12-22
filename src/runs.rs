@@ -392,7 +392,7 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
             let parent = command.service.as_ref().and_then(|s| services.get(&(at, s.clone())).copied());
             let qual = command.service.as_ref().map_or(command.name.clone(), |s| format!("{s}.{}", command.name));
             let from = symbols + out.symbols.len();
-            out.symbols.push(MapSymbol { file, qual, kind: Kind::Command, line: command.line, end: command.line, parent, part_of: None });
+            out.symbols.push(MapSymbol { file, qual, kind: Kind::Command, line: command.line, end: command.line, parent, part_of: None, test: false });
             for one in found {
                 match one {
                     Ok(start) => {
