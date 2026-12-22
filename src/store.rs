@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
 /// The name of the map when nobody gives another
 pub const FILE: &str = "codezen.db";
@@ -86,6 +86,8 @@ CREATE TABLE question_choice (question INTEGER NOT NULL REFERENCES question, ans
 CREATE TABLE alias (symbol INTEGER NOT NULL REFERENCES symbol, name TEXT NOT NULL);
 -- Test code inside a file that is no file of tests, as a Rust module under #[cfg(test)]
 CREATE TABLE test_symbol (symbol INTEGER PRIMARY KEY REFERENCES symbol);
+-- Text that `search` reads: the first line of a comment, and the route that a function serves
+CREATE TABLE note (symbol INTEGER NOT NULL REFERENCES symbol, kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE made (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE root (repository INTEGER PRIMARY KEY REFERENCES repository, path TEXT NOT NULL);
 CREATE TABLE source (
@@ -178,6 +180,10 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         let mut add = tx.prepare("INSERT INTO alias VALUES (?, ?)")?;
         for (symbol, name) in &map.aliases {
             add.execute(params![number(*symbol), name])?;
+        }
+        let mut add = tx.prepare("INSERT INTO note VALUES (?, ?, ?)")?;
+        for note in &map.notes {
+            add.execute(params![number(note.symbol), note.kind, note.text])?;
         }
         // When the map was made, from what, and how each file was then
         let mut add = tx.prepare("INSERT INTO made VALUES (?, ?)")?;

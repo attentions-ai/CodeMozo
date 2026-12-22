@@ -49,6 +49,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The places that a few words name, as `search "remove slip"`: found in names, routes,
+    /// tables and the first line of a comment. It finds words, not meaning
+    Search {
+        /// The words, as `login` or `invoice total`
+        words: Vec<String>,
+        /// The map to read. Without it: the nearest codezen.db in this folder or one above it
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print the answer as JSON
+        #[arg(long)]
+        json: bool,
+        /// List every place, and say for each one which words it has
+        #[arg(long)]
+        all: bool,
+    },
     /// After an edit: the uses of what the change breaks that the change did not edit, in every
     /// repository. `git diff HEAD | codezen check` for one repository. For several, print the
     /// patch of each one after the other. The map must be of the code before the change
@@ -422,6 +437,20 @@ fn main() -> Result<()> {
                     println!("{warning}\n");
                 }
                 print!("{}", answer.text(Show { all, proof }));
+            }
+        }
+        Command::Search { words, map, json, all } => {
+            let here = std::env::current_dir()?;
+            let map = match map {
+                Some(map) => map,
+                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codezen index`", here.display()))?,
+            };
+            let db = store::open(&map)?;
+            let answer = codezen::search::search(&db, &words.join(" "), if all { 0 } else { codezen::search::MOST })?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{}", answer.text(all).replace("`all` shows them", "--all shows them"));
             }
         }
         Command::Check { patch, map, json, all } => {
