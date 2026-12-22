@@ -9,6 +9,7 @@
 //! It never stops the assistant, and when anything goes wrong it says nothing.
 
 use crate::breaks::{Breaks, Graph};
+use crate::fresh;
 use crate::store;
 use crate::world::Lang;
 use serde_json::{Value, json};
@@ -35,6 +36,9 @@ pub fn hook(event: &str, map: Option<&Path>) -> Option<String> {
     Some(out.to_string())
 }
 
+/// How a hook says to make the map again
+const AGAIN: &str = "Run the codezen `index` tool again";
+
 fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     let Some(map) = map else {
         // Only a session in code that CodeZen reads hears about a map it does not have.
@@ -52,13 +56,14 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
         Err(e) => return Some(format!("CodeZen: {e:#}")),
     };
     let c = store::counts(&db).ok()?;
+    let older = fresh::check(&db).warning(AGAIN).map(|w| format!(" {w}")).unwrap_or_default();
     Some(format!(
         "CodeZen map: {} ({} repositories, {} files, {} links, {} of them between repositories), made {} ago. \
          Before you change a function, class, method or file that other code may use, ask the codezen \
          `breaks` tool what breaks. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
          `path/file`. \
          DIRECT uses can break when the name or the parameters change, INDIRECT places may behave differently, \
-         and NOT PROVEN uses must be checked by hand. Run `index` again after the code changes.",
+         and NOT PROVEN uses must be checked by hand. Run `index` again after the code changes.{older}",
         map.display(),
         c.repositories,
         c.files,
@@ -71,12 +76,14 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
 fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBuf>) -> Option<String> {
     let mut said = Vec::new();
     let mut age = None;
-    let mut stale = false;
+    let mut older = None;
     for change in changes(event, here)? {
         let Some((map, lines)) = uses(&change, here, &near) else { continue };
-        let newer = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
-        stale |= newer(&change.file) > newer(&map);
-        age.get_or_insert_with(|| store::age(&map));
+        if age.is_none() {
+            age = Some(store::age(&map));
+            // When the code changed since the map was made, the lines of the map may have moved.
+            older = store::open(&map).ok().and_then(|db| fresh::check(&db).warning(AGAIN));
+        }
         said.extend(lines);
     }
     if said.is_empty() {
@@ -94,8 +101,8 @@ fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBu
         "If the edit changes a name or the parameters, ask the codezen `breaks` tool about it with `proof`, and \
          change those places too.",
     );
-    if stale {
-        out.push_str(" The map is older than this file, so its lines may have moved: run `index` again.");
+    if let Some(older) = older {
+        out.push_str(&format!(" {older}"));
     }
     Some(out)
 }

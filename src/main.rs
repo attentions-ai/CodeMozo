@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{hook, index, install, link, mcp, score, store, view, world};
+use codezen::{fresh, hook, index, install, link, mcp, score, status, store, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -65,6 +65,19 @@ enum Command {
         /// Show every place, however many there are
         #[arg(long)]
         all: bool,
+    },
+    /// Say how far to trust the map: when it was made, whether the code changed since, what was
+    /// read, how sure the links are, and what stayed open
+    Status {
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// The file that keeps your answers
+        #[arg(long, default_value = "codezen.answers.toml")]
+        answers: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Write one web page that shows the whole map. It works offline.
     View {
@@ -176,9 +189,8 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
     Ok(())
 }
 
-fn many<'a>(n: usize, one: &'a str, more: &'a str) -> &'a str {
-    if n == 1 { one } else { more }
-}
+/// How the command says to make the map again
+const AGAIN: &str = "Run `codezen index` again";
 
 fn main() -> Result<()> {
     match Cli::parse().command {
@@ -211,17 +223,7 @@ fn main() -> Result<()> {
             }
             let databases = made.questions.iter().filter(|q| q.name == codezen::tables::DATABASE).count();
             let addresses = made.questions.len() - databases;
-            let said = match (addresses, databases) {
-                (0, 0) => None,
-                (a, 0) => Some(format!("{a} {} not in the code", if a == 1 { "address is" } else { "addresses are" })),
-                (0, d) => Some(format!("For {d} {}, which database is used is not in the code", many(d, "repository", "repositories"))),
-                (a, d) => Some(format!(
-                    "{a} {} and the database of {d} {} are not in the code",
-                    many(a, "address", "addresses"),
-                    many(d, "repository", "repositories")
-                )),
-            };
-            if let Some(said) = said {
+            if let Some(said) = status::not_in_code(addresses, databases) {
                 println!("{said}. If you know them, run `codezen ask`");
             }
         }
@@ -246,6 +248,8 @@ fn main() -> Result<()> {
         }
         Command::Breaks { name, map, json, proof, all } => {
             let db = store::open(&map)?;
+            // The answer comes from the map as it is. When the code changed since, it says so first.
+            let fresh = fresh::check(&db);
             let graph = Graph::load(&db)?;
             let found = graph.find(&name);
             let [target] = found[..] else {
@@ -272,9 +276,22 @@ fn main() -> Result<()> {
             };
             let answer = graph.breaks(&db, target)?;
             if json {
+                let mut answer = serde_json::to_value(&answer)?;
+                answer["map"] = fresh.json(AGAIN);
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
+                if let Some(warning) = fresh.warning(AGAIN) {
+                    println!("{warning}\n");
+                }
                 print!("{}", answer.text(Show { all, proof }));
+            }
+        }
+        Command::Status { map, answers, json } => {
+            let status = status::status(&map, &answers)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &status)?;
+            } else {
+                print!("{}", status.text(AGAIN, "If you know them, run `codezen ask`"));
             }
         }
         Command::View { map, page } => {
@@ -284,7 +301,11 @@ fn main() -> Result<()> {
             println!("It holds the names of your code, so share it only with people who may see them");
         }
         Command::Links { map, kind } => {
-            let links = store::links(&store::open(&map)?, &kind)?;
+            let db = store::open(&map)?;
+            if let Some(warning) = fresh::check(&db).warning(AGAIN) {
+                eprintln!("{warning}");
+            }
+            let links = store::links(&db, &kind)?;
             serde_json::to_writer(std::io::stdout().lock(), &links)?;
         }
         Command::Mcp { map } => {
