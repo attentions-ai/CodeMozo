@@ -336,8 +336,8 @@ about to edit. It is the first tool in the list, and its description says to cal
 - **The order.** The name, the kind of change and the task. The definition with its exact lines. The
   uses that break, the certain ones first, each with the line before and after it. The first three
   uses that only run it, and how many more there are. Counts of what keeps working and of what is reached through the uses. What the code is tied
-  to: the operation of a contract, tables, columns, settings and web calls. The tests that reach it
-  and their command. What is not proven, and what the code uses that the map could not resolve.
+  to: the operation of a contract, tables, columns, settings and web calls. The twelve nearest
+  tests that reach it, the rest counted by file, and their command. What is not proven, and what the code uses that the map could not resolve.
   Whether the map is older than the code.
 - **The limit.** It is given in tokens, and 4000 without one. A token is counted as 4 characters.
   This is an estimate, not the count of any one model, and the last line of the answer says the

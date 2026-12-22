@@ -30,6 +30,9 @@ const PER_TOKEN: usize = 4;
 /// The room that is kept for the last lines: what was left out, and the count
 const LAST_LINES: usize = 420;
 
+/// How many tests are shown one by one. The rest are counted by file.
+const TESTS_SHOWN: usize = 12;
+
 /// How many of the uses that only run the code are shown with their lines
 const RUNS_SHOWN: usize = 3;
 
@@ -398,7 +401,7 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
     let mut last_how = None;
     for subject in &subjects {
         if let Some(how) = subject.how {
-            let title = if last_how == Some(how) { String::new() } else { format!("\n{}\n", how.title()) };
+            let title = if last_how == Some(how) { "\n".to_string() } else { format!("\n{}\n", how.title()) };
             last_how = Some(how);
             let t = &subject.answer.target;
             let named = if t.kind == "module" || t.name.is_empty() { format!("file {}/{}", t.repository, t.file) } else { format!("{} {}  {}/{}:{}", t.kind, t.name, t.repository, t.file, t.line) };
@@ -442,10 +445,29 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
     if tests.is_empty() {
         out.add("tests", 0, &head, Vec::new());
     }
-    for t in &tests {
+    // The nearest tests are shown one by one. The rest are counted by file, so that a change
+    // that hundreds of tests reach still leaves room for the rest of the answer.
+    for t in tests.iter().take(TESTS_SHOWN) {
         let maybe = if t.sureness == "likely" { "  (likely)" } else { "" };
         let block = std::mem::take(&mut head) + &format!("  {}/{}:{}  {}{maybe}\n", t.repository, t.file, t.line, t.way());
         out.add("tests", 1, &block, vec![Shown { part: "test", repository: t.repository.clone(), file: t.file.clone(), line: t.line }]);
+    }
+    if tests.len() > TESTS_SHOWN {
+        let mut files: Vec<(String, usize, u32)> = Vec::new();
+        for t in &tests[TESTS_SHOWN..] {
+            let path = format!("{}/{}", t.repository, t.file);
+            match files.iter_mut().find(|f| f.0 == path) {
+                Some(f) => f.1 += 1,
+                None => files.push((path, 1, t.line)),
+            }
+        }
+        let rest = tests.len() - TESTS_SHOWN;
+        out.add("tests", rest, &format!("  and {rest} more in {}. `tests` lists them all:\n", many(files.len(), "file")), Vec::new());
+        for (path, count, line) in &files {
+            let (repository, file) = path.split_once('/').unwrap_or(("", path));
+            let place = Shown { part: "test", repository: repository.to_string(), file: file.to_string(), line: *line };
+            out.add("files of tests", 1, &format!("    {path}  {}\n", many(*count, "test")), vec![place]);
+        }
     }
     let mut commands: Vec<(&str, &breaks::TestCommand)> = Vec::new();
     for t in &tests {
