@@ -82,14 +82,45 @@ enum Slot {
     Bound(Vec<Found>),
 }
 
+/// A value that its copies share until one of them changes it. Code inside a function sees the
+/// names of the functions around it, so a copy of every name was made for each function written
+/// inside another; now a copy is only made when a name is set.
+#[derive(Default)]
+struct Shared<T>(Rc<T>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(Rc::clone(&self.0))
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    fn take(self) -> T {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
 #[derive(Clone, Default)]
 struct Layer {
-    slots: HashMap<String, Slot>,
+    slots: Shared<HashMap<String, Slot>>,
     locals: Rc<HashSet<String>>,
     /// What TypeScript code declares a name to be, as in `let app: App`. A later value does not change it.
-    declared: HashMap<String, Val>,
+    declared: Shared<HashMap<String, Val>>,
     /// C#, Java and Go: what the function set a field or an outer name to. A later read there gets it.
-    narrowed: HashMap<String, Val>,
+    narrowed: Shared<HashMap<String, Val>>,
     /// Kotlin: the layer's `this` is a receiver, whose members its code names without `this`: an
     /// extension function's, or a lambda's as in `ship.apply { sail() }`
     receiver: bool,
@@ -128,11 +159,11 @@ struct Env<'a> {
     given: Val,
     yielded: Val,
     /// Values set on `self`
-    attrs: HashMap<String, Val>,
+    attrs: Shared<HashMap<String, Val>>,
     /// Functions inside this function, read after the rest of it
     waiting: Vec<(SymId, &'a Function)>,
     /// Everything each name of this function ever held, for the functions inside it
-    ever: HashMap<String, Slot>,
+    ever: Shared<HashMap<String, Slot>>,
     /// Set while looking for web calls. Working out a value must not start another search.
     follows_web: bool,
     /// Set while reading a field that only says how two tables belong together
@@ -439,9 +470,9 @@ impl<'a> Linker<'a> {
             emit: false,
             given: Vec::new(),
             yielded: Vec::new(),
-            attrs: HashMap::default(),
+            attrs: Shared::default(),
             waiting: Vec::new(),
-            ever: HashMap::default(),
+            ever: Shared::default(),
             follows_web: false,
             relation: false,
             sends: Vec::new(),
@@ -1185,7 +1216,7 @@ impl<'a> Linker<'a> {
             inside.sends.clear();
             self.function_body(inner, &mut inside);
             env.sends.extend(inside.sends);
-            for (name, val) in inside.attrs {
+            for (name, val) in inside.attrs.take() {
                 merge(env.attrs.entry(name).or_default(), val);
             }
         }
@@ -1784,7 +1815,7 @@ impl<'a> Linker<'a> {
                 inner.object = Some(class);
                 self.function_body(f, &mut inner);
                 let added = !inner.attrs.is_empty();
-                for (name, val) in inner.attrs {
+                for (name, val) in inner.attrs.take() {
                     let old = attrs.entry(name).or_default();
                     // A type hint on the class says more than one value set later.
                     if !old.iter().any(|a| matches!(a.ty, Ty::Object(_))) || is_constructor(f) {
@@ -4105,7 +4136,7 @@ fn join_layers(layers: impl IntoIterator<Item = Layer>) -> Option<Layer> {
     let mut layers = layers.into_iter();
     let mut joined = layers.next()?;
     for layer in layers {
-        for (name, slot) in layer.slots {
+        for (name, slot) in layer.slots.take() {
             match (joined.slots.get_mut(&name), slot) {
                 (Some(Slot::Value(a)), Slot::Value(b)) => merge(a, b),
                 (None, slot) => {
@@ -4114,7 +4145,7 @@ fn join_layers(layers: impl IntoIterator<Item = Layer>) -> Option<Layer> {
                 _ => {}
             }
         }
-        for (name, val) in layer.declared {
+        for (name, val) in layer.declared.take() {
             joined.declared.entry(name).or_insert(val);
         }
     }
