@@ -26,7 +26,8 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 | What must I know about a diff? | `context(patch)` |
 | What breaks if I change X? Every use | `breaks(name)` |
 | What breaks for one kind of change? | `breaks(name, change="parameters")` |
-| Which tests reach it, and which command runs them? | `breaks(name, tests=true)` |
+| Which tests reach it, and which command runs them? | `tests(name)`, or `breaks(name, tests=true)` |
+| Which tests reach a diff? | `tests(patch)` |
 | Why is this use linked? | `breaks(name, proof=true)` |
 | Every place, not the short list | `breaks(name, all=true)` |
 | Everything, for a program or a long audit | `breaks(name, json=true)` |

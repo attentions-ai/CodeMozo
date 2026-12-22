@@ -165,6 +165,33 @@ fn the_command_and_the_tool_list_the_same_tests() {
     let reply = server.reply(&call.to_string()).unwrap();
     let tool = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(tool.contains("BREAKS: every caller") && tool.ends_with(text.split_once("\n\n").unwrap().1), "{tool}");
+
+    // The tool `tests` gives the answer of the command, as text and as JSON, for a name and for a patch.
+    let ask = |arguments: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "tests", "arguments": arguments } });
+        let reply = server.reply(&call.to_string()).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(ask(json!({ "name": "splice", "change": "parameters" })), text);
+    assert_eq!(ask(json!({ "name": "splice" })), run(&["splice"]));
+    let from_tool: Value = serde_json::from_str(&ask(json!({ "name": "splice", "json": true }))).unwrap();
+    assert_eq!(from_tool, json);
+    let patch = "--- a/bollard_kit/ropes.py\n+++ b/bollard_kit/ropes.py\n@@ -2,2 +2,2 @@\n-def splice(rope, turns):\n+def splice(rope, turns, knots):\n     return rope * turns\n";
+    let file = at.0.join("change.patch");
+    std::fs::write(&file, patch).unwrap();
+    let of_patch = run(&["--patch", file.to_str().unwrap(), "--repository", "bollard-kit"]);
+    assert!(of_patch.contains("TESTS that reach it: 3."), "{of_patch}");
+    assert_eq!(ask(json!({ "patch": patch, "repository": "bollard-kit" })), of_patch);
+    // A name that means nothing fails, and neither a name nor a patch does too.
+    let fails = |arguments: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "tests", "arguments": arguments } });
+        let reply = server.reply(&call.to_string()).unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(fails(json!({ "name": "no_such_rope" })).contains("no_such_rope"));
+    assert!(fails(json!({})).contains("give `name`"));
 }
 
 #[test]
