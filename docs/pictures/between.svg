@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 318" width="880" height="318" role="img" aria-label="Calls between repositories that each tool found: CodeZen 95 percent, CodeGraph 63, codebase-memory-mcp 42, GitNexus 36, Graphify 9, the middle of nine languages." font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="880" height="318" fill="#ffffff"/>
+<text x="20" y="28" font-size="16" font-weight="600" fill="#1f2328">Calls from one repository to another that each tool found</text>
+<text x="20" y="48" font-size="12.5" fill="#59636e">Bar: the middle of nine languages. Dots: each language. Right answers named by a compiler or type checker.</text>
+<line x1="190.0" y1="64" x2="190.0" y2="264" stroke="#d1d9e0" stroke-width="1"/>
+<text x="190.0" y="282" font-size="12" fill="#59636e" text-anchor="middle">0%</text>
+<line x1="335.0" y1="64" x2="335.0" y2="264" stroke="#d1d9e0" stroke-width="1"/>
+<text x="335.0" y="282" font-size="12" fill="#59636e" text-anchor="middle">25%</text>
+<line x1="480.0" y1="64" x2="480.0" y2="264" stroke="#d1d9e0" stroke-width="1"/>
+<text x="480.0" y="282" font-size="12" fill="#59636e" text-anchor="middle">50%</text>
+<line x1="625.0" y1="64" x2="625.0" y2="264" stroke="#d1d9e0" stroke-width="1"/>
+<text x="625.0" y="282" font-size="12" fill="#59636e" text-anchor="middle">75%</text>
+<line x1="770.0" y1="64" x2="770.0" y2="264" stroke="#d1d9e0" stroke-width="1"/>
+<text x="770.0" y="282" font-size="12" fill="#59636e" text-anchor="middle">100%</text>
+<text x="178" y="88.5" font-size="14" font-weight="600" fill="#1f2328" text-anchor="end">CodeZen</text>
+<path d="M190,76.0 h547.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-547.0 z" fill="#12a06b"/>
+<circle cx="692.9" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="746.8" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="767.1" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="762.5" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="561.8" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="741.0" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="743.9" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="738.7" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="704.5" cy="84.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="786" y="89.0" font-size="15" font-weight="600" fill="#1f2328">95%</text>
+<text x="178" y="128.5" font-size="14" font-weight="400" fill="#1f2328" text-anchor="end">CodeGraph</text>
+<path d="M190,116.0 h359.7 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-359.7 z" fill="#afb8c1"/>
+<circle cx="718.4" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="391.3" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="692.3" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="690.0" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="249.7" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="553.7" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="589.0" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="334.4" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="265.4" cy="124.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="786" y="129.0" font-size="15" font-weight="600" fill="#1f2328">63%</text>
+<text x="178" y="168.5" font-size="14" font-weight="400" fill="#1f2328" text-anchor="end">codebase-memory-mcp</text>
+<path d="M190,156.0 h237.9 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-237.9 z" fill="#afb8c1"/>
+<circle cx="254.4" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="344.9" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="691.7" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="643.6" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="316.4" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="463.8" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="366.9" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="463.2" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="431.9" cy="164.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="786" y="169.0" font-size="15" font-weight="600" fill="#1f2328">42%</text>
+<text x="178" y="208.5" font-size="14" font-weight="400" fill="#1f2328" text-anchor="end">GitNexus</text>
+<path d="M190,196.0 h202.5 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-202.5 z" fill="#afb8c1"/>
+<circle cx="602.4" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="190.0" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="396.5" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="500.9" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="308.9" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="384.3" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="567.0" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="232.3" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="527.6" cy="204.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="786" y="209.0" font-size="15" font-weight="600" fill="#1f2328">36%</text>
+<text x="178" y="248.5" font-size="14" font-weight="400" fill="#1f2328" text-anchor="end">Graphify</text>
+<path d="M190,236.0 h47.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-47.0 z" fill="#afb8c1"/>
+<circle cx="202.8" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="195.8" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="321.7" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="565.3" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="190.0" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="230.0" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="466.1" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="241.0" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="296.1" cy="244.0" r="3.5" fill="#1f2328" fill-opacity="0.8" stroke="#ffffff" stroke-width="1.5"/>
+<text x="786" y="249.0" font-size="15" font-weight="600" fill="#1f2328">9%</text>
+<text x="20" y="308" font-size="11.5" fill="#59636e">C, C#, Go, Java, JavaScript, Kotlin, PHP, Ruby and TypeScript, on the same public repositories, December 2026.</text>
+</svg>
