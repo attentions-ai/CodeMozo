@@ -1,0 +1,8 @@
+# The front door on one machine. The same file names a service and holds an address.
+services:
+  front-door:
+    build: .
+    ports:
+      - "8300:8000"
+    environment:
+      LOOKOUT_URL: "http://lookout.internal:8080"
