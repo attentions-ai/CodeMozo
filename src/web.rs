@@ -691,8 +691,12 @@ impl<'a> Matcher<'a> {
         for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && a.routes.iter().any(Route::is_forward)) {
             let mut list = Vec::new();
             for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
-                let file = first + files.len();
-                files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
+                // Two apps of a repository can send calls on with the same list: its file is in the map once.
+                let known = files.iter().position(|f| f.repo == yaml.repo && f.path == yaml.path);
+                let file = first + known.unwrap_or(files.len());
+                if known.is_none() {
+                    files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
+                }
                 list.extend(yaml.entries.iter().map(|e| Behind {
                     name: e.name.clone(),
                     address: plain_address(&e.address),
