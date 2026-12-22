@@ -238,6 +238,8 @@ fn read_address(text: &Text) -> (Address, Path) {
 enum Seg {
     Known(String),
     Param,
+    /// `{name:int}`: only digits, as Flask's `<int:name>`
+    Number,
     /// `{name:path}`: everything that is left
     Rest,
 }
@@ -276,7 +278,8 @@ impl Route {
             match (seg, path.get(i)) {
                 (Seg::Rest, _) => return fit,
                 (_, None) => return Fit::No,
-                (Seg::Param, _) => {}
+                (Seg::Param, _) | (Seg::Number, Some(Part::Any)) => {}
+                (Seg::Number, Some(Part::Known(b))) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {}
                 (Seg::Known(a), Some(Part::Known(b))) if a == b => {}
                 (Seg::Known(_), Some(Part::Any)) => fit = Fit::Maybe,
                 _ => return Fit::No,
@@ -309,6 +312,7 @@ fn segs(path: &str) -> Vec<Seg> {
     let seg = |p: &str| match p {
         _ if !p.contains('{') => Seg::Known(p.to_string()),
         _ if p.contains(":path}") => Seg::Rest,
+        _ if p.starts_with('{') && p.ends_with(":int}") && p.matches('{').count() == 1 => Seg::Number,
         _ => Seg::Param,
     };
     path.split('/').filter(|p| !p.is_empty()).map(seg).collect()
@@ -335,6 +339,8 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
     seen.push(site);
     let no_prefix = vec![Text::default()];
     let own = traffic.routers.get(&site).filter(|_| !bare).map_or(&no_prefix, |(_, prefixes)| prefixes);
+    // Flask puts one slash between a prefix and a path that starts without one.
+    let slash = |start: &str, path: &str| traffic.flask.contains(&site) && !start.is_empty() && !path.is_empty() && !start.ends_with('/') && !path.starts_with('/');
     for own in own.iter().filter_map(|t| known_path(t, set)) {
         let start = format!("{start}{own}");
         let mut why = why.to_vec();
@@ -347,7 +353,7 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
                     for path in r.paths.iter().filter_map(|t| known_path(t, set)) {
                         let mut why = why.clone();
                         why.push(Step { file: r.file, line: r.line, what: "route set here" });
-                        let path = segs(&format!("{start}{path}"));
+                        let path = segs(&format!("{start}{}{path}", if slash(&start, &path) { "/" } else { "" }));
                         out.push(Route { methods: r.methods.clone(), path, handler: r.handler, why, only_in: None });
                     }
                 }
@@ -542,6 +548,7 @@ fn same_path(contract: &[Seg], route: &[Seg]) -> bool {
     contract.len() == route.len()
         && contract.iter().zip(route).enumerate().all(|(i, pair)| match pair {
             (Seg::Param, Seg::Rest) => i == last,
+            (Seg::Param, Seg::Number) => true,
             (c, r) => c == r,
         })
 }

@@ -64,7 +64,7 @@ fn is_flask_class(name: &str) -> bool {
 pub(super) const FLASK_CLIENT: &str = "flask.testing.FlaskClient";
 
 /// A path as Flask writes it, as `/slips/<int:slip_id>`, in the way the routes are kept: `/slips/{slip_id}`.
-/// `<path:name>` takes all that is left of the path.
+/// `<path:name>` takes all that is left of the path, and `<int:name>` only digits.
 fn flask_path(text: &Text) -> Text {
     let mut out = Text::default();
     for piece in &text.0 {
@@ -80,7 +80,10 @@ fn flask_path(text: &Text) -> Text {
             let inside = &rest[open + 1..open + close];
             let (kind, name) = inside.rsplit_once(':').unwrap_or(("", inside));
             known.push_str(&rest[..open]);
-            known.push_str(&if kind == "path" { format!("{{{name}:path}}") } else { format!("{{{name}}}") });
+            known.push_str(&match kind {
+                "path" | "int" => format!("{{{name}:{kind}}}"),
+                _ => format!("{{{name}}}"),
+            });
             rest = &rest[open + close + 1..];
         }
         known.push_str(rest);
