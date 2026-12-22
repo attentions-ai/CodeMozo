@@ -42,7 +42,8 @@ fn read(source: &str) -> Config {
     }
     // The package itself, and each package that it asks for with the version it asks for
     let own = |key: &str| pairs(package, source).into_iter().find(|(k, _, value)| k == key && value.kind() == "string");
-    let about = own("name").map(|(_, line, name)| Package { name: text(name, source), version: own("version").map(|(.., v)| text(v, source)), line });
+    let private = pairs(package, source).into_iter().any(|(k, _, value)| k == "private" && value.kind() == "true");
+    let about = own("name").map(|(_, line, name)| Package { name: text(name, source), version: own("version").map(|(.., v)| text(v, source)), line, private });
     let mut needs = Vec::new();
     for (_, _, list) in pairs(package, source).into_iter().filter(|(key, ..)| NEEDS.contains(&key.as_str())) {
         needs.extend(texts(list, source).into_iter().map(|(name, line, version)| Need { name, version, line, locked: false }));
@@ -132,7 +133,7 @@ mod tests {
     fn the_package_and_what_it_asks_for() {
         let text = "{\n  \"name\": \"@harbor/deck\",\n  \"version\": \"2.1.0\",\n  \"dependencies\": {\n    \"@harbor/kit\": \"^1.2.0\",\n    \"// note\": \"no package\"\n  },\n  \"devDependencies\": { \"knot\": \"workspace:*\" }\n}\n";
         let config = read(text);
-        assert_eq!(config.package, Some(Package { name: "@harbor/deck".into(), version: Some("2.1.0".into()), line: 2 }));
+        assert_eq!(config.package, Some(Package { name: "@harbor/deck".into(), version: Some("2.1.0".into()), line: 2, private: false }));
         let got: Vec<(String, String, Line)> = config.needs.into_iter().map(|n| (n.name, n.version, n.line)).collect();
         assert_eq!(got, [("@harbor/kit".to_string(), "^1.2.0".to_string(), 5), ("knot".to_string(), "workspace:*".to_string(), 8)]);
     }

@@ -55,7 +55,10 @@ the method and path of a web call that stayed unclear, and the name of the setti
   the kind `package` goes from the line that asks to the manifest that names the package, so
   `codezen breaks "harbor-kit 1.4.0"` lists every file that asks for the package, each with its
   version. A name is the same package only among the files of one tool, and Python compares names
-  without case and with `-`, `_` and `.` as one. When two manifests name the package, the line is
+  without case and with `-`, `_` and `.` as one. A manifest is never the package that it asks for
+  itself. A `package.json` with `"private": true` is never published, as a sample named after the
+  package it shows, so it is meant only by a file of its own repository that takes it from there,
+  with `workspace:`, `file:`, `link:` or `portal:`. When two manifests name the package, the line is
   reported as unresolved. A package that no manifest of the code names is not kept. Versions are
   kept as text and are not compared: the map does not say whether `^1.2` takes `1.4.0`. Not read
   yet: `go.mod`, `Cargo.toml`, Maven, Gradle, `Gemfile`, `yarn.lock`, `pnpm-lock.yaml`, and a

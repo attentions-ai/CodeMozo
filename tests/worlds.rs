@@ -203,10 +203,14 @@ fn the_map_says_which_file_asks_for_which_version_of_a_package() {
             format!("latch-app:uv.lock::latch-kit 1.2.0 -> {kit}"),
             format!("latch-spare:pyproject.toml::latch-kit ^1.4 -> {kit}"),
             format!("latch-ui:package-lock.json::@harbor/pier-kit 1.0.0 -> {pier}"),
+            // A private package is meant by its own repository, which takes it from the workspace.
+            "latch-ui:package.json::@harbor/hinge workspace:* -> latch-ui:packages/hinge/package.json::@harbor/hinge 0.1.0".to_string(),
             format!("latch-ui:package.json::@harbor/pier-kit ^1.0.0 -> {pier}"),
             format!("pier-web:package.json::@harbor/pier-kit 1.0.0 -> {pier}"),
         ]
     );
+    // A private sample named after a package is not that package: nothing asks for it.
+    assert!(!asked.iter().any(|link| link.contains("@harbor/bolt")), "{asked:?}");
     // Two manifests name `latch-twin`, so the line that asks for it is reported, with both.
     let twins: Vec<_> = map.unresolved.iter().filter(|u| u.why == "more than one manifest names this package").collect();
     assert_eq!(twins.len(), 1);

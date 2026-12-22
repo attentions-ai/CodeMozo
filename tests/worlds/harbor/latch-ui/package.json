@@ -4,6 +4,10 @@
   "dependencies": {
     "//kit => package pier-kit:package.json::@harbor/pier-kit 1.0.0": "the kit of the pier",
     "@harbor/pier-kit": "^1.0.0",
+    "//hinge => package packages/hinge/package.json::@harbor/hinge 0.1.0": "a private package is meant by its own repository, which takes it from the workspace",
+    "@harbor/hinge": "workspace:*",
+    "//bolt": "the bolt comes from the registry: the private sample of that name is not meant",
+    "@harbor/bolt": "^3.0.0",
     "left-pad": "1.3.0"
   }
 }

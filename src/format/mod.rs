@@ -158,6 +158,9 @@ pub struct Package {
     pub version: Option<String>,
     /// The line of its name
     pub line: Line,
+    /// `"private": true` of npm: the package is never published, so only its own repository
+    /// can ask for it
+    pub private: bool,
 }
 
 /// A package that a file asks for, as `harbor-kit==1.2.0`

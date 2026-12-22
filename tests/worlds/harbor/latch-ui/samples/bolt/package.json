@@ -1,0 +1,9 @@
+{
+  "name": "@harbor/bolt",
+  "version": "0.0.1",
+  "private": true,
+  "dependencies": {
+    "//bolt": "a sample named after the package it shows is private: it is not that package, and never what it asks for itself",
+    "@harbor/bolt": "^3.0.0"
+  }
+}

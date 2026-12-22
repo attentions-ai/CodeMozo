@@ -10,8 +10,11 @@
 //! goes from the line that asks to the manifest that names the package.
 //!
 //! A name is the same package only among files of one tool: a package of npm and one of Python
-//! can share a name. When two manifests name the same package, nothing says which one is meant,
-//! and the line is reported as unresolved. A package that no manifest of the code names is not
+//! can share a name. A manifest is never the package that it asks for itself. A manifest of npm
+//! with `"private": true` is never published, as a sample that is named after the package it
+//! shows: it is meant only by a file of its own repository that takes it from there, with
+//! `workspace:`, `file:`, `link:` or `portal:`. When two manifests name the same package, nothing
+//! says which one is meant, and the line is reported as unresolved. A package that no manifest of the code names is not
 //! kept: the map is about the code that was read.
 
 use crate::facts::Line;
@@ -70,7 +73,7 @@ pub fn follow(n: &Names, files: usize, symbols: usize) -> Followed {
         symbols + out.symbols.len() - 1
     };
     // Each package that a manifest names, by its tool and its name
-    let mut named: HashMap<(&str, String), Vec<(SymId, Step)>> = HashMap::default();
+    let mut named: HashMap<(&str, String), Vec<(SymId, Step, bool)>> = HashMap::default();
     for (at, config) in configs.iter().enumerate() {
         let (Some(tool), Some(package)) = (tool(config.format), &config.config.package) else { continue };
         let qual = match &package.version {
@@ -78,12 +81,20 @@ pub fn follow(n: &Names, files: usize, symbols: usize) -> Followed {
             None => package.name.clone(),
         };
         let symbol = add(&mut out, files + at, qual, package.line);
-        named.entry((tool, same_name(tool, &package.name))).or_default().push((symbol, Step { file: files + at, line: package.line, what: NAMED }));
+        named.entry((tool, same_name(tool, &package.name))).or_default().push((symbol, Step { file: files + at, line: package.line, what: NAMED }, package.private));
     }
     for (at, config) in configs.iter().enumerate() {
         let Some(tool) = tool(config.format) else { continue };
         for need in &config.config.needs {
             let Some(makers) = named.get(&(tool, same_name(tool, &need.name))) else { continue };
+            let local = ["workspace:", "file:", "link:", "portal:"].iter().any(|way| need.version.starts_with(way));
+            let makers: Vec<&(SymId, Step, bool)> = makers
+                .iter()
+                .filter(|(_, named, private)| named.file != files + at && (!private || (local && configs[named.file - files].repo == config.repo)))
+                .collect();
+            if makers.is_empty() {
+                continue;
+            }
             let qual = match need.version.is_empty() {
                 true => need.name.clone(),
                 false => format!("{} {}", need.name, need.version),
@@ -91,8 +102,8 @@ pub fn follow(n: &Names, files: usize, symbols: usize) -> Followed {
             let from = add(&mut out, files + at, qual, need.line);
             let asked = Step { file: files + at, line: need.line, what: if need.locked { PICKED } else { ASKED } };
             match &makers[..] {
-                [(to, at)] => out.links.push(Link { from, to: *to, kind: LinkKind::Package, line: need.line, likely: false, proof: vec![asked, at.clone()] }),
-                _ => out.unresolved.push(Unresolved { from, line: need.line, name: need.name.clone(), why: SEVERAL.into(), maybe: makers.iter().map(|(s, _)| *s).collect() }),
+                [(to, at, _)] => out.links.push(Link { from, to: *to, kind: LinkKind::Package, line: need.line, likely: false, proof: vec![asked, at.clone()] }),
+                _ => out.unresolved.push(Unresolved { from, line: need.line, name: need.name.clone(), why: SEVERAL.into(), maybe: makers.iter().map(|(s, ..)| *s).collect() }),
             }
         }
     }

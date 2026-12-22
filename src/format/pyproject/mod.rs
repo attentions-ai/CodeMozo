@@ -63,7 +63,7 @@ fn read(source: &str) -> Config {
     let package = [table(&["project"]), table(&["tool", "poetry"])].into_iter().flatten().find_map(|about| {
         let (key, name) = about.get_key_value("name")?;
         let version = about.get("version").and_then(|v| v.get_ref().as_str()).map(str::to_string);
-        Some(Package { name: name.get_ref().as_str()?.to_string(), version, line: line(key.span().start) })
+        Some(Package { name: name.get_ref().as_str()?.to_string(), version, line: line(key.span().start), private: false })
     });
     needs.sort_by_key(|n| n.line);
     Config { package, needs, ..Config::default() }
@@ -77,7 +77,7 @@ mod tests {
     fn the_package_and_what_it_asks_for() {
         let text = "[project]\nname = \"rope-app\"\nversion = \"0.3.0\"\ndependencies = [\n    \"harbor-kit>=1.2\",\n    \"requests\",\n]\n\n[project.optional-dependencies]\ndev = [\"knot==2.0\"]\n\n[dependency-groups]\ntest = [\"tide~=1.1\"]\n";
         let config = read(text);
-        assert_eq!(config.package, Some(Package { name: "rope-app".into(), version: Some("0.3.0".into()), line: 2 }));
+        assert_eq!(config.package, Some(Package { name: "rope-app".into(), version: Some("0.3.0".into()), line: 2, private: false }));
         let got: Vec<(String, String, Line)> = config.needs.into_iter().map(|n| (n.name, n.version, n.line)).collect();
         let one = |name: &str, version: &str, line| (name.to_string(), version.to_string(), line);
         assert_eq!(got, [one("harbor-kit", ">=1.2", 5), one("requests", "", 6), one("knot", "==2.0", 10), one("tide", "~=1.1", 13)]);
