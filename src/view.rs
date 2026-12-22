@@ -34,6 +34,14 @@ pub fn data(db: &Connection) -> Result<Value> {
         .prepare("SELECT unresolved, symbol FROM unresolved_target ORDER BY 1, 2")?
         .query_map([], |r| Ok([r.get(0)?, r.get(1)?]))?
         .collect::<rusqlite::Result<Vec<[i64; 2]>>>()?;
+    let aliases = db
+        .prepare("SELECT symbol, name FROM alias ORDER BY 1, 2")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    // What each file was read as, as `Python` or `Docker Compose`: a short list, and a number for each file
+    let file_kinds = texts("SELECT DISTINCT kind FROM file ORDER BY 1")?;
+    let file_kind: Vec<usize> =
+        texts("SELECT kind FROM file ORDER BY id")?.iter().map(|k| file_kinds.binary_search(k).unwrap_or_default()).collect();
     let mut questions = Vec::new();
     let mut read = db.prepare(
         "SELECT q.id, q.repository, q.name, (SELECT COUNT(*) FROM question_use u WHERE u.question = q.id)
@@ -51,7 +59,10 @@ pub fn data(db: &Connection) -> Result<Value> {
             "repo": numbers("SELECT repository FROM file ORDER BY id")?,
             "path": texts("SELECT path FROM file ORDER BY id")?,
             "test": numbers("SELECT is_test FROM file ORDER BY id")?,
+            "kind": file_kind,
         },
+        "fileKinds": file_kinds,
+        "aliases": aliases,
         "symbols": {
             "file": numbers("SELECT file FROM symbol ORDER BY id")?,
             "name": texts("SELECT name FROM symbol ORDER BY id")?,

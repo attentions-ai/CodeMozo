@@ -14,11 +14,34 @@ function groupBy(count, keys) {
 
 const lastName = (name) => name.slice(name.lastIndexOf(".") + 1);
 
+/**
+ * Every kind of link is in one family. The page gives each family one name, one colour and one switch.
+ * A kind that is not here yet is shown as a use of code, so that a new kind is never lost.
+ */
+const FAMILY_OF = {
+  import: "code", call: "code", ref: "code", field: "code", inherits: "code", overrides: "code",
+  web: "web",
+  table: "data", column: "data", relation: "data",
+  contract: "contract",
+  setting: "setting",
+  runs: "runs",
+  queue: "queue",
+  package: "package",
+};
+/** The families, in the order that the page shows them */
+const FAMILIES = ["code", "web", "data", "contract", "setting", "runs", "queue", "package"];
+const familyOf = (kind) => FAMILY_OF[kind] ?? "code";
+
+/** Kinds of symbol whose name has dots between its parts, as `Ship.sail` or `ships.name` */
+const DOTTED = new Set(["module", "class", "function", "method", "variable", "column"]);
+
 class CodeMap {
   constructor(data) {
     const { repos, files, symbols, links, proof, unclear } = data;
     Object.assign(this, { repos, files, symbols, links, proof, unclear, reasons: data.reasons });
     this.questions = data.questions;
+    this.aliases = data.aliases ?? [];
+    this.fileKinds = data.fileKinds ?? [];
     const count = symbols.name.length;
     this.into = groupBy(count, links.to);
     this.out = groupBy(count, links.from);
@@ -49,6 +72,16 @@ class CodeMap {
       }
     });
     this.shortNames = shorten(repos);
+  }
+
+  /** The last part of a name. The name of a package or of an operation has no parts. */
+  shortName(symbol) {
+    const name = this.symbols.name[symbol];
+    return DOTTED.has(this.symbols.kind[symbol]) ? lastName(name) : name;
+  }
+
+  familyOf(link) {
+    return familyOf(this.links.kind[link]);
   }
 
   /** The proof of a link */
@@ -196,7 +229,39 @@ class CodeMap {
   }
 
   /**
-   * Which repository uses which. A web call that a shared package makes for its users counts for
+   * The numbers of an answer, counted as `codezen breaks` prints them: uses and places in code,
+   * tests apart, and what is not proven.
+   */
+  totals({ direct, indirect, notProven }) {
+    const { links, symbols } = this;
+    const user = (u) => links.from[u.link];
+    const repos = (all) => new Set(all.map((s) => this.repoOf(s))).size;
+    const uses = direct.filter((u) => !this.isTest(user(u)));
+    const places = indirect.filter((i) => !this.isTest(user(i.way[0])));
+    // A test counts once, by its file and its name, and as direct when it uses the change itself.
+    const tests = new Map();
+    const add = (s, isDirect) => {
+      const key = `${this.fileOf(s)}:${symbols.name[s]}`;
+      if (this.isTest(s) && symbols.name[s] !== "" && !tests.has(key)) tests.set(key, isDirect);
+    };
+    direct.forEach((u) => add(user(u), true));
+    indirect.forEach((i) => add(user(i.way[0]), false));
+    const testsDirect = [...tests.values()].filter(Boolean).length;
+    return {
+      uses: uses.length,
+      likelyUses: uses.filter((u) => this.isLikely(u)).length,
+      useRepos: repos(uses.map(user)),
+      places: places.length,
+      likelyPlaces: places.filter((i) => i.likely).length,
+      placeRepos: repos(places.map((i) => user(i.way[0]))),
+      testsDirect,
+      testsIndirect: tests.size - testsDirect,
+      notProven: notProven.length,
+    };
+  }
+
+  /**
+   * Which repository uses which. `by` holds the links of each family. A web call that a shared package makes for its users counts for
    * them: `through` holds each call with the uses of the package that lead to it.
    */
   pairs(withTests) {
@@ -204,7 +269,7 @@ class CodeMap {
     const all = new Map();
     const pair = (user, used) => {
       const key = `${user}>${used}`;
-      if (!all.has(key)) all.set(key, { user, used, code: [], web: [], through: [] });
+      if (!all.has(key)) all.set(key, { user, used, by: {}, through: [] });
       return all.get(key);
     };
     const skip = (link) => !withTests && this.isTest(links.from[link]);
@@ -212,7 +277,10 @@ class CodeMap {
       const [user, used] = [this.repoOf(from), this.repoOf(links.to[link])];
       if (skip(link)) return;
       const isWeb = links.kind[link] === "web";
-      if (user !== used) pair(user, used)[isWeb ? "web" : "code"].push(link);
+      if (user !== used) {
+        const { by } = pair(user, used);
+        (by[this.familyOf(link)] ??= []).push(link);
+      }
       if (!isWeb || this.isTest(from)) return;
       const seen = new Set([from]);
       const next = [{ link, uses: links.to[link], parent: -1, after: null }];
@@ -240,25 +308,35 @@ class CodeMap {
   search(text, most) {
     const wanted = text.trim().toLowerCase();
     if (wanted === "") return [];
-    const found = [];
-    const add = (kind, id, name, extra) => {
+    const found = new Map();
+    const add = (kind, id, name, extra, last) => {
       const full = name.toLowerCase();
       if (!full.includes(wanted)) return;
-      const last = kind === "symbol" ? lastName(full) : full.slice(full.lastIndexOf("/") + 1);
-      const fit = last === wanted || full === wanted ? 0 : last.startsWith(wanted) ? 1 : last.includes(wanted) ? 2 : 3;
-      found.push({ kind, id, rank: fit * 1000 + extra + Math.min(full.length, 400) });
+      const end = last === undefined ? full.slice(full.lastIndexOf("/") + 1) : last.toLowerCase();
+      const fit = end === wanted || full === wanted ? 0 : end.startsWith(wanted) || full.startsWith(wanted) ? 1 : end.includes(wanted) ? 2 : 3;
+      // With the same letters, the name that is written as it was typed comes first.
+      const rank = fit * 1000 + extra + Math.min(full.length, 400) + (name.includes(text.trim()) ? 0 : 1);
+      const key = `${kind}:${id}`;
+      // Something with two names is listed once, under the name that fits best.
+      if (!found.has(key) || found.get(key).rank > rank) found.set(key, { kind, id, rank, as: name });
     };
     this.repos.forEach((name, id) => add("repo", id, name, -400));
     this.files.path.forEach((path, f) => {
-      // A file that is not code, such as a list of services, has no page.
-      if (this.moduleOf[f] === undefined) return;
+      // A file with nothing in it that can be used, such as a list of services, has no page.
+      if (this.inFile[f].length === 0) return;
       const full = `${this.repos[this.files.repo[f]]}/${path}`;
-      add("symbol", this.moduleOf[f], wanted.includes("/") ? full : path.slice(path.lastIndexOf("/") + 1), this.files.test[f] * 500);
+      const name = wanted.includes("/") ? full : path.slice(path.lastIndexOf("/") + 1);
+      const module = this.moduleOf[f];
+      // A file that is not code has no symbol of its own. Its page lists what is in it.
+      if (module === undefined) add("file", f, name, this.files.test[f] * 500);
+      else add("symbol", module, name, this.files.test[f] * 500);
     });
     this.symbols.name.forEach((name, s) => {
-      if (name !== "") add("symbol", s, name, this.isTest(s) ? 500 : 0);
+      if (name !== "") add("symbol", s, name, this.isTest(s) ? 500 : 0, this.shortName(s));
     });
-    return found.sort((a, b) => a.rank - b.rank || a.id - b.id).slice(0, most);
+    // The name of a table finds the class that is the table.
+    for (const [s, name] of this.aliases) add("symbol", s, name, (this.isTest(s) ? 500 : 0) + 50, name);
+    return [...found.values()].sort((a, b) => a.rank - b.rank || a.id - b.id).slice(0, most);
   }
 }
 

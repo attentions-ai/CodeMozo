@@ -11,7 +11,8 @@ const tests = document.getElementById("tests");
 const FIRST = 12;
 /** Rows that are open when a page is shown */
 const OPEN = 30;
-const LIKELY = "One step depends on something the code states but does not guarantee, such as a type hint or an address.";
+const LIKELY = "Likely means that one step of the proof depends on something the code states but does not guarantee, such as a type hint or an address.";
+const SVG = "http://www.w3.org/2000/svg";
 
 /** Makes an element. Text from the map only ever goes in as text. */
 function h(tag, props, ...children) {
@@ -22,6 +23,14 @@ function h(tag, props, ...children) {
     else el.setAttribute(name, value === true ? "" : value);
   }
   el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+/** Makes a part of a drawing */
+function svg(tag, props, ...children) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(props ?? {})) el.setAttribute(name, value);
+  el.append(...children);
   return el;
 }
 
@@ -36,8 +45,9 @@ const shown = (symbol) => tests.checked || !map.isTest(symbol);
 const fileName = (f) => `${repos[files.repo[f]]}/${files.path[f]}`;
 const fileIds = new Map(files.path.map((_, f) => [fileName(f), f]));
 
-function address({ repo, symbol, breaks }) {
+function address({ repo, file, symbol, links: isLinks }) {
   let text = repo === undefined ? "" : repos[repo];
+  if (file !== undefined) text = fileName(file);
   if (symbol !== undefined) {
     const name = symbols.name[symbol];
     const file = map.fileOf(symbol);
@@ -49,7 +59,7 @@ function address({ repo, symbol, breaks }) {
     }
   }
   const safe = text.split("/").map((part) => encodeURIComponent(part).replaceAll("%3A", ":")).join("/");
-  const options = [breaks && "breaks", tests.checked && "tests"].filter(Boolean);
+  const options = [isLinks && "links", tests.checked && "tests"].filter(Boolean);
   return `#${safe}${options.length > 0 ? `?${options.join("&")}` : ""}`;
 }
 
@@ -62,23 +72,56 @@ function parse(hash) {
     return { wrong: path };
   }
   const on = options.split("&");
-  const at = { breaks: on.includes("breaks"), tests: on.includes("tests") };
+  const at = { links: on.includes("links"), tests: on.includes("tests") };
   if (text === "") return at;
   const repo = repos.indexOf(text);
   if (repo >= 0) return { ...at, repo };
-  const [place, name = ""] = text.split("::");
-  const inside = map.inFile[fileIds.get(place)] ?? [];
+  const cut = text.indexOf("::");
+  const [place, name] = cut < 0 ? [text, ""] : [text.slice(0, cut), text.slice(cut + 2)];
+  const file = fileIds.get(place);
+  const inside = map.inFile[file] ?? [];
   const symbol = inside.find((s) => symbols.name[s] === name || `${symbols.name[s]}:${symbols.line[s]}` === name);
-  return symbol === undefined ? { ...at, wrong: text } : { ...at, symbol };
+  if (symbol !== undefined) return { ...at, symbol };
+  // A file that is not code has no symbol of its own. Its page lists what is in it.
+  return name === "" && inside.length > 0 ? { ...at, file } : { ...at, wrong: text };
 }
 
 // ---------- words ----------
 
+/** What is done to the thing that is used, and the word before the one that does it */
 const PASSIVE = {
-  import: "imported", call: "called", ref: "used", inherits: "built on", overrides: "replaced", web: "called over the web",
-  relation: "named as a related table", table: "used as a table", column: "used as a column", contract: "served",
-  runs: "started by a command", queue: "sent work through a queue", package: "asked for as a package",
+  import: ["imported"], call: ["called"], ref: ["used"], field: ["used as a field"], inherits: ["built on"], overrides: ["replaced"],
+  web: ["called over the web"], relation: ["named as a related table"], table: ["used as a table"], column: ["used as a column"],
+  setting: ["read as a setting"], contract: ["served"], runs: ["started"], queue: ["gets work through a queue", " from "],
+  package: ["asked for as a package"],
 };
+
+/**
+ * The words for each family of links. `line` says what the one at the end of a line does to the one at its
+ * start. `count` says how many links two repositories have, with `its` for the repository that is used.
+ */
+const FAMILY = {
+  code: { name: "Code", line: "uses its code", count: (n, its) => `${many(n, "use")} of ${its} code` },
+  web: { name: "Web calls", line: "calls it over the web", count: (n) => `${many(n, "call")} over the web` },
+  data: { name: "Tables and columns", line: "reads or writes its tables", count: (n, its) => `${many(n, "use")} of ${its} tables and columns` },
+  contract: { name: "Contracts", line: "serves its contract", count: (n, its) => `${many(n, "route")} that ${n === 1 ? "serves" : "serve"} ${its} contract` },
+  setting: { name: "Settings", line: "reads a setting that it sets", count: (n, its) => `${many(n, "read")} of ${its} settings` },
+  runs: { name: "Programs that a config line starts", line: "starts its program", count: (n, its) => `${many(n, "config line")} that ${n === 1 ? "starts" : "start"} ${its} code` },
+  queue: { name: "Queues and topics", line: "sends work that it handles", count: (n, its) => `${many(n, "place")} that ${n === 1 ? "sends" : "send"} work to ${its} handlers` },
+  package: { name: "Packages", line: "asks for its package", count: (n, its) => `${many(n, "line")} that ${n === 1 ? "asks" : "ask"} for ${its} package` },
+};
+
+/** The plain name of each kind of thing */
+const KIND = {
+  module: "File", class: "Class", function: "Function", method: "Method", variable: "Variable", table: "Database table",
+  column: "Column of a table", setting: "Setting", service: "Service in a config file", operation: "Operation of a contract",
+  command: "Config line that starts a program", package: "Package",
+};
+const kindOf = (symbol) => KIND[symbols.kind[symbol]] ?? symbols.kind[symbol];
+
+/** The families that somebody chose to hide */
+const off = new Set();
+const isOn = (link) => !off.has(map.familyOf(link));
 
 function active(kind, what) {
   switch (kind) {
@@ -91,6 +134,7 @@ function active(kind, what) {
     case "relation": return ["is a table that belongs with ", ...what];
     case "table": return ["uses the table ", ...what];
     case "column": return ["uses the column ", ...what];
+    case "setting": return ["reads the setting ", ...what];
     case "contract": return ["serves ", ...what];
     case "runs": return ["starts ", ...what];
     case "queue": return ["sends work to ", ...what, " through a queue"];
@@ -110,10 +154,11 @@ function listed(names) {
 const title = (symbol) => symbols.name[symbol] || files.path[map.fileOf(symbol)].split("/").pop();
 const user = (symbol) => symbols.name[symbol] || `top of ${title(symbol)}`;
 
-const symbolLink = (symbol, text = title(symbol), breaks = false) =>
-  h("a", { class: "name", href: address({ symbol, breaks }) }, code(text));
+const symbolLink = (symbol, text = title(symbol)) => h("a", { class: "name", href: address({ symbol }) }, code(text));
 
 const isLikely = () => h("span", { class: "sure", title: LIKELY }, "(likely)");
+/** The name of another repository, on a row of a list that is not sorted by repository */
+const inRepo = (symbol, own) => (map.repoOf(symbol) === own ? "" : h("span", { class: "in" }, `in ${map.shortNames[map.repoOf(symbol)]}`));
 
 /** A file and line. A click copies it, because a page cannot open an editor. */
 function place(file, line, more = 0) {
@@ -182,12 +227,12 @@ const isSeen = (el) => el.getClientRects().length > 0;
 const seenAs = (el) => (isSeen(el) ? el : el.closest(".group")?.firstElementChild ?? el);
 
 function draw() {
-  const svg = main.querySelector(".stage > svg");
-  if (!svg || !isSeen(svg)) return;
-  const base = svg.getBoundingClientRect();
-  const box = (el) => {
+  const picture = main.querySelector(".stage > svg");
+  if (!picture || !isSeen(picture)) return;
+  const base = picture.getBoundingClientRect();
+  const box = (el, shift) => {
     const r = el.getBoundingClientRect();
-    const middle = r.top + Math.min(r.height / 2, 19) - base.top;
+    const middle = r.top + Math.min(r.height / 2, 19) - base.top + shift;
     return { left: r.left - base.left, right: r.right - base.left, y: middle };
   };
   const drawn = new Set();
@@ -198,10 +243,12 @@ function draw() {
     const from = typeof line.from === "function" ? line.from() : line.from;
     if (!from || !isSeen(line.to) || !isSeen(seenAs(from))) continue;
     line.seen = { from: seenAs(from), to: line.to };
-    const [a, b] = [box(line.seen.from), box(line.to)];
+    // Lines of two kinds between the same two things run side by side.
+    const shift = line.shift ?? 0;
+    const [a, b] = [box(line.seen.from, shift), box(line.to, shift)];
     let path;
     let turns = "";
-    const tip = line.look.includes("web") ? "url(#tip-web)" : "url(#tip)";
+    const tip = `url(#tip-${line.family ?? ""})`;
     if (b.left > a.right) {
       const bend = (b.left - a.right) / 2;
       path = `M${a.right} ${a.y}C${a.right + bend} ${a.y} ${b.left - bend} ${b.y} ${b.left} ${b.y}`;
@@ -218,23 +265,20 @@ function draw() {
     }
     if (drawn.has(path + line.look)) continue;
     drawn.add(path + line.look);
-    const el = document.createElementNS(svg.namespaceURI, "path");
-    el.setAttribute("d", path);
-    el.setAttribute("class", `edge ${line.look}`);
+    const el = svg("path", { d: path, class: `edge ${line.look}` });
     if (line.width) el.style.setProperty("--width", line.width);
     if (turns) el.setAttribute("marker-end", turns);
     line.path = el;
     paths.push(el);
   }
-  svg.querySelector("g").replaceChildren(...paths);
+  picture.querySelector("g").replaceChildren(...paths);
 }
 
 function stage(look, ...columns) {
-  const template = document.createElement("template");
-  const tip = (id, look) => `<marker id="${id}" viewBox="0 0 8 8" refX="5" refY="4" markerWidth="8" markerHeight="8"
-    markerUnits="userSpaceOnUse" orient="auto"><path class="tip ${look}" d="M0 0L8 4L0 8z"/></marker>`;
-  template.innerHTML = `<svg aria-hidden="true"><defs>${tip("tip", "")}${tip("tip-web", "web")}</defs><g></g></svg>`;
-  const el = h("div", { class: `stage ${look}` }, template.content, columns);
+  const tip = (family) => svg("marker", { id: `tip-${family}`, viewBox: "0 0 8 8", refX: 5, refY: 4, markerWidth: 8, markerHeight: 8,
+    markerUnits: "userSpaceOnUse", orient: "auto" }, svg("path", { class: `tip f-${family}`, d: "M0 0L8 4L0 8z" }));
+  const picture = svg("svg", { "aria-hidden": "true" }, svg("defs", null, ...["", ...FAMILIES].map(tip)), svg("g"));
+  const el = h("div", { class: `stage ${look}` }, picture, columns);
   el.addEventListener("toggle", draw, true);
   const point = (e) => light(el, e.target.closest?.(".node, .row, .group > summary"));
   for (const name of ["pointerover", "focusin"]) el.addEventListener(name, point);
@@ -268,8 +312,27 @@ function light(stage, here) {
   }
 }
 
-const key = (...extra) => h("p", { class: "key" },
-  h("span", null, h("i"), "uses its code"), h("span", null, h("i", { class: "web" }), "calls it over the web"), extra);
+/** A short piece of the line of one family, as the lines of the page draw it */
+const sample = (family) => svg("svg", { class: "sample", viewBox: "0 0 26 6", "aria-hidden": "true" },
+  svg("path", { class: `edge f-${family}`, d: "M0 3H26" }));
+
+/**
+ * What each line means, with a switch for each family that hides it. Only the families that this
+ * page has are listed.
+ */
+function key(present, ...extra) {
+  const change = (family) => (e) => {
+    if (e.target.checked) off.delete(family);
+    else off.add(family);
+    show();
+    main.querySelector(`.key input[value="${family}"]`)?.focus({ preventScroll: true });
+  };
+  const all = FAMILIES.filter((f) => present.has(f));
+  if (all.length === 0) return "";
+  return h("div", { class: "key", role: "group", "aria-label": "Kinds of line. Untick one to hide it" }, h("b", null, "Lines. Untick one to hide it:"),
+    all.map((f) => h("label", null, h("input", { type: "checkbox", value: f, checked: !off.has(f), onchange: change(f) }), sample(f), FAMILY[f].line)),
+    extra);
+}
 
 // ---------- lists ----------
 
@@ -279,7 +342,7 @@ function list(rows, make, most = FIRST) {
   const box = h("div", null, ul);
   let next = 0;
   const show = (count) => {
-    ul.append(...rows.slice(next, next + count).map(make));
+    ul.append(...rows.slice(next, next + count).flatMap((row) => make(row)));
     next += count;
     box.querySelector(".more")?.remove();
     const rest = rows.length - next;
@@ -290,48 +353,74 @@ function list(rows, make, most = FIRST) {
   return box;
 }
 
-/** One group for each repository. `rows` are `{symbol, ...}`, and `line` says how to join a closed group. */
-function groups(rows, own, make, line) {
-  const byRepo = new Map();
-  for (const row of rows) {
-    const repo = map.repoOf(row.symbol);
-    if (!byRepo.has(repo)) byRepo.set(repo, []);
-    byRepo.get(repo).push(row);
-  }
-  // Other repositories first: what they do is the hardest to know.
-  const sorted = [...byRepo].sort(([a, x], [b, y]) => (a === own) - (b === own) || y.length - x.length || a - b);
+/**
+ * One group that opens and closes for each `[head, rows, count]`. The first groups are open, until
+ * the page holds enough rows. `line` says how to join a closed group.
+ */
+function grouped(all, make, line, isClosed = false) {
   let left = OPEN;
-  return sorted.map(([repo, all]) => {
-    const size = Math.min(all.length, FIRST);
-    const open = size <= left || left === OPEN;
+  return all.map(([head, rows, count = rows.length]) => {
+    const size = Math.min(rows.length, FIRST);
+    const open = !isClosed && (size <= left || left === OPEN);
     if (open) left -= size;
-    const box = h("details", { class: "group" },
-      h("summary", { title: repos[repo] }, map.shortNames[repo], h("span", { class: "count" }, all.length.toLocaleString("en"))));
-    const fill = () => box.append(list(all, make));
+    const box = h("details", { class: "group" }, h("summary", null, head, h("span", { class: "count" }, count.toLocaleString("en"))));
+    const fill = () => box.append(list(rows, make));
     if (open) {
       fill();
       box.open = true;
     } else {
       box.addEventListener("toggle", fill, { once: true });
     }
-    line(box, all);
+    line(box, rows);
     return box;
   });
 }
 
-/** Uses of the same thing in one row */
-function merged(uses, by) {
+/**
+ * One group for each repository, as `codezen breaks` lists them. `rows` are `{symbol, likely, ...}`.
+ * In each group the certain rows come first, and a small heading starts the likely ones.
+ */
+function byRepo(rows, own, make, line, { isClosed = false, count = (all) => all.length } = {}) {
+  const repo = new Map();
+  for (const row of rows) {
+    const r = map.repoOf(row.symbol);
+    if (!repo.has(r)) repo.set(r, []);
+    repo.get(r).push(row);
+  }
+  // Other repositories first: what they do is the hardest to know.
+  const sorted = [...repo].sort(([a, x], [b, y]) => (a === own) - (b === own) || y.length - x.length || a - b);
+  const starts = new Set();
+  for (const [, all] of sorted) {
+    all.sort((a, b) => Boolean(a.likely) - Boolean(b.likely));
+    const first = all.findIndex((row) => row.likely);
+    if (first > 0) starts.add(all[first]);
+  }
+  const row = (r) => (starts.has(r) ? [h("li", { class: "split" }, "Likely"), make(r)] : [make(r)]);
+  return grouped(sorted.map(([r, all]) => [h("span", { title: repos[r] }, map.shortNames[r]), all, count(all)]), row, line, isClosed);
+}
+
+/** One group for each family of links, with its name as a heading. `rows` are `{family, symbol, ...}`. */
+function byFamily(rows, own, make, line) {
+  const sorted = FAMILIES.filter((f) => !off.has(f)).map((f) => [f, rows.filter((row) => row.family === f)]).filter(([, all]) => all.length > 0);
+  // Other repositories first: what they do is the hardest to know.
+  for (const [, all] of sorted) all.sort((a, b) => (map.repoOf(a.symbol) === own) - (map.repoOf(b.symbol) === own));
+  return grouped(sorted.map(([f, all]) => [h("span", { class: "family" }, sample(f), FAMILY[f].name), all]), (row) => [make(row)],
+    (box, all) => line(box, all, sorted.find(([, x]) => x === all)[0]));
+}
+
+/** Uses of the same thing in one row. With `withFamily`, a thing has one row for each family of links. */
+function merged(uses, by, withFamily = false) {
   const rows = new Map();
   for (const use of uses) {
     const symbol = by(use);
-    if (!rows.has(symbol)) rows.set(symbol, { symbol, uses: [] });
-    rows.get(symbol).uses.push(use);
+    const family = withFamily ? map.familyOf(use.link) : "";
+    const key = `${family}:${symbol}`;
+    if (!rows.has(key)) rows.set(key, { symbol, family, uses: [] });
+    rows.get(key).uses.push(use);
   }
+  for (const row of rows.values()) row.likely = row.uses.every((u) => map.isLikely(u));
   return [...rows.values()];
 }
-
-const look = (uses) =>
-  [uses.some((u) => links.kind[u.link] === "web") ? "web" : "", uses.every((u) => map.isLikely(u)) ? "likely" : ""].join(" ");
 
 /** `calls Ship.sail and uses Ship`, with one part for each kind of use */
 function said(uses, isOne) {
@@ -349,25 +438,25 @@ function said(uses, isOne) {
   });
 }
 
-/** Someone who uses it */
-function userRow({ symbol, uses }, isOne) {
+/** Someone who uses it. With `own`, the row names its repository when that is another one. */
+function userRow({ symbol, uses, likely }, isOne, own) {
   const at = [...new Set(uses.map((u) => links.line[u.link]))].sort((a, b) => a - b);
   return h("li", { class: "row" }, symbolLink(symbol, user(symbol)),
-    h("p", null, said(uses, isOne), uses.every((u) => map.isLikely(u)) ? [" ", isLikely()] : ""),
+    h("p", null, said(uses, isOne), likely ? [" ", isLikely()] : "", own === undefined ? "" : [" ", inRepo(symbol, own)]),
     place(map.fileOf(symbol), at[0], at.length - 1), why(() => uses.slice(0, 20).map(proof)));
 }
 
 /** Something that it uses */
-function usedRow({ symbol, uses }, isOne) {
-  const kinds = [...new Set(uses.map((u) => PASSIVE[links.kind[u.link]]))].join(", ");
-  const by = isOne ? "" : [" by ", ...listed(uses.map((u) => user(links.from[u.link])))];
+function usedRow({ symbol, uses, likely }, isOne, own) {
+  const words = new Map(uses.map((u) => PASSIVE[links.kind[u.link]] ?? ["used"]));
+  const by = isOne ? "" : [[...words.values()][0] ?? " by ", ...listed(uses.map((u) => user(links.from[u.link])))];
   return h("li", { class: "row" }, symbolLink(symbol),
-    h("p", null, kinds, by, uses.every((u) => map.isLikely(u)) ? [" ", isLikely()] : ""),
+    h("p", null, [...words.keys()].join(", "), by, likely ? [" ", isLikely()] : "", " ", inRepo(symbol, own)),
     place(map.fileOf(symbol), symbols.line[symbol]), why(() => uses.slice(0, 20).map(proof)));
 }
 
 function column(heading, text, look, ...children) {
-  const empty = children.flat(Infinity).length === 0 ? h("p", { class: "empty" }, "Nothing that was read.") : "";
+  const empty = children.flat(Infinity).filter(Boolean).length === 0 ? h("p", { class: "empty" }, "Nothing that was read.") : "";
   return h("div", { class: `column ${look}` }, h("h2", null, heading), h("p", null, text), children, empty);
 }
 
@@ -378,24 +467,58 @@ function usedCount(count, most) {
     h("i", { style: `transform:scaleX(${most > 0 ? Math.sqrt(count / most) : 0})` }));
 }
 
-// ---------- level 1: all repositories ----------
+/** One line of the numbers at the top of an answer */
+const total = (look, count, ...text) => h("div", null, h("i", { class: look }), h("dt", null, text), h("dd", null, count.toLocaleString("en")));
+const inRepos = (count) => (count === 1 ? "in 1 repository" : `in ${count} repositories`);
+/** `, in 2 repositories` after a number that is not zero */
+const where = (count, repos) => (count === 0 ? "" : `, ${inRepos(repos)}`);
+/** `8 certain, 2 likely`, when some are likely */
+const sureness = (all, likely) => (likely === 0 ? "" : h("small", null, `${all - likely} certain, ${likely} likely`));
+
+// ---------- level 1: the question, and all repositories ----------
+
+/** The big box that the page opens with */
+function question() {
+  const input = h("input", { id: "ask", type: "search", placeholder: "A name, or a part of it", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-labelledby": "question", "aria-expanded": "false", "aria-controls": "ask-found", "aria-autocomplete": "list" });
+  const fits = h("div", { id: "ask-found", class: "found", role: "listbox", "aria-label": "What fits", hidden: true });
+  searchBox(input, fits);
+  // The things that the most other repositories use are good first questions.
+  const users = new Map();
+  links.to.forEach((to, link) => {
+    const from = links.from[link];
+    if (symbols.name[to] === "" || map.isTest(from) || map.isTest(to) || map.repoOf(from) === map.repoOf(to)) return;
+    if (!users.has(to)) users.set(to, new Set());
+    users.get(to).add(map.repoOf(from));
+  });
+  const most = [...users].sort(([a, x], [b, y]) => y.size - x.size || a - b).slice(0, 3);
+  const examples = most.length === 0 ? "" : h("p", { class: "try" }, "For example: ", most.map(([s], i) => [i === 0 ? "" : ", ", symbolLink(s)]));
+  return h("section", { class: "ask" }, h("h1", { id: "question", tabindex: "-1" }, "What do you want to change?"),
+    h("p", null, "Type the name of a function, class, file, table, setting, route or repository. ",
+      "This page shows what breaks, in every repository, and why."),
+    h("div", { class: "search" }, input, fits), examples);
+}
 
 function home() {
   const pairs = map.pairs(tests.checked);
-  const shared = new Set(pairs.filter((p) => p.code.length > 0).map((p) => p.used));
-  const called = new Set(pairs.filter((p) => p.web.length + p.through.length > 0 && !shared.has(p.used)).map((p) => p.used));
+  const count = (p, family) => p.by[family]?.length ?? 0;
+  const isShared = (p) => FAMILIES.some((f) => f !== "web" && count(p, f) > 0);
+  const shared = new Set(pairs.filter(isShared).map((p) => p.used));
+  const called = new Set(pairs.filter((p) => count(p, "web") + p.through.length > 0 && !shared.has(p.used)).map((p) => p.used));
   const linked = new Set(pairs.flatMap((p) => [p.user, p.used]));
   const only = [...linked].filter((r) => !shared.has(r) && !called.has(r));
   const alone = repos.map((_, r) => r).filter((r) => !linked.has(r));
 
   const reached = new Set(pairs.filter((p) => p.through.length > 0).map((p) => p.used));
-  const edges = [];
+  const all = [];
   for (const p of pairs) {
-    if (p.code.length > 0) edges.push({ from: p.used, to: p.user, look: "", count: p.code.length });
-    // A call that a shared package makes for others is drawn to them, not to the package.
-    const web = p.through.length + (shared.has(p.user) && reached.has(p.used) ? 0 : p.web.length);
-    if (web > 0) edges.push({ from: p.used, to: p.user, look: "web", count: web });
+    for (const family of FAMILIES) {
+      // A call that a shared package makes for others is drawn to them, not to the package.
+      const made = family === "web" ? p.through.length + (shared.has(p.user) && reached.has(p.used) ? 0 : count(p, "web")) : count(p, family);
+      if (made > 0) all.push({ from: p.used, to: p.user, family, count: made });
+    }
   }
+  const edges = all.filter((e) => !off.has(e.family));
 
   // Puts repositories that belong together at the same height, so that fewer lines cross.
   const columns = [[...shared], [...called], only].filter((c) => c.length > 0);
@@ -406,7 +529,7 @@ function home() {
     const want = new Map();
     for (const c of columns) {
       for (const r of c) {
-        const near = edges.filter((e) => e.from === r || e.to === r).map((e) => height.get(e.from === r ? e.to : e.from));
+        const near = all.filter((e) => e.from === r || e.to === r).map((e) => height.get(e.from === r ? e.to : e.from));
         want.set(r, near.reduce((a, b) => a + b, height.get(r)) / (near.length + 1));
       }
       c.sort((a, b) => want.get(a) - want.get(b));
@@ -415,65 +538,136 @@ function home() {
   }
 
   const nodes = new Map();
+  /** The links of one repository as words, for a window that is too narrow for lines */
+  const near = (r, side, other, text) => {
+    const by = new Map();
+    for (const e of edges.filter((e) => e[side] === r)) by.set(e[other], [...(by.get(e[other]) ?? []), FAMILY[e.family].name.toLowerCase()]);
+    if (by.size === 0) return "";
+    return [h("h3", null, text), h("ul", null, [...by].map(([o, words]) =>
+      h("li", null, h("a", { class: "name", href: address({ repo: o }), title: repos[o] }, map.shortNames[o]), ` (${words.join(", ")})`)))];
+  };
   const node = (r) => {
     const users = new Set(edges.filter((e) => e.from === r).map((e) => e.to)).size;
     const uses = new Set(edges.filter((e) => e.to === r).map((e) => e.from)).size;
-    const count = users > 0 ? `used by ${users}` : uses > 0 ? `uses ${uses}` : "";
-    const el = h("a", { class: "node", href: address({ repo: r }), title: repos[r] },
-      h("span", { class: "name" }, map.shortNames[r]), h("span", { class: "count" }, count));
+    const said = [users > 0 && `used by ${users}`, uses > 0 && `uses ${uses}`].filter(Boolean).join(", ");
+    const words = h("details", { class: "near" }, h("summary", null, said));
+    words.addEventListener("toggle", () => words.append(...[near(r, "from", "to", "Used by"), near(r, "to", "from", "It uses")].flat()), { once: true });
+    const el = h("div", { class: "node", title: repos[r] },
+      h("a", { class: "name", href: address({ repo: r }) }, map.shortNames[r]), h("span", { class: "count" }, said), said === "" ? "" : words);
     nodes.set(r, el);
     return el;
   };
   const texts = new Map([
-    [columns.find((c) => shared.has(c[0])), ["Shared code", "Other repositories import it."]],
+    [columns.find((c) => shared.has(c[0])), ["Shared", "Other repositories use what is in them."]],
     [columns.find((c) => called.has(c[0])), ["Services", "Other repositories call them over the web."]],
     [only, ["Only use others", "No other repository uses them."]],
   ]);
   const boxes = columns.map((c) => column(...texts.get(c), "", h("div", { class: "nodes" }, c.map(node))));
   const el = stage(["", "one", "two", "three"][columns.length], ...boxes);
+  // With many lines, each one is faint until somebody points at a repository.
+  el.classList.toggle("busy", edges.length > 30);
   // Lines inside the last column need room on their right.
   el.classList.toggle("room", edges.some((e) => columns.at(-1).includes(e.from) && columns.at(-1).includes(e.to)));
-  for (const { from, to, look, count } of edges) {
+  for (const edge of edges) {
+    const { from, to, family } = edge;
+    const same = edges.filter((e) => e.from === from && e.to === to);
+    const shift = (same.indexOf(edge) - (same.length - 1) / 2) * 5;
     // Nearly everybody uses the shared code, so those lines stay faint until somebody points at them.
-    join(nodes.get(from), nodes.get(to), look === "web" ? { look, width: 1 + Math.min(3, Math.log10(count)) } : { look: "faint" });
+    const look = family === "code" ? { look: "f-code faint" } : { look: `f-${family}`, width: family === "web" ? 1 + Math.min(3, Math.log10(edge.count)) : 1.5 };
+    join(nodes.get(from), nodes.get(to), { ...look, family, shift });
   }
 
-  const intro = h("div", { class: "intro" }, h("h1", { tabindex: "-1" }, many(repos.length, "repository", "repositories")),
-    h("p", null, "A change travels from left to right: a repository can break the ones that its lines go to."), key());
+  const intro = h("div", { class: "intro" }, h("h2", null, many(repos.length, "repository", "repositories")),
+    h("p", null,
+      h("span", { class: "wide" }, "A change travels from left to right: a repository can break the ones that its lines go to. Point at a repository to see only its lines."),
+      h("span", { class: "narrow" }, "A repository can break the ones that use it. Open the line under a name to read its links.")),
+    key(new Set(all.map((e) => e.family))));
   const rest = alone.length === 0 ? "" : h("section", { class: "alone" }, h("h2", null, "On their own"),
     h("p", null, "No link with another repository was found."), h("div", { class: "nodes" }, alone.map(node)));
-  return [intro, columns.length > 0 ? el : "", rest];
+  return [question(), intro, columns.length > 0 ? el : "", rest];
 }
 
 // ---------- level 2: one repository ----------
 
-/** Another repository, with every use between the two */
-function pairRow(pair, other, card, isUser, forOthers) {
+/** Every use between two repositories, as ways. A way is one link, or a web call with the uses that lead to it. */
+function waysOf(pair) {
   const one = (link) => [{ link, uses: links.to[link], parent: -1, after: null }];
-  const all = [...pair.through, ...pair.web.map(one), ...pair.code.map(one)];
-  const middle = new Set(pair.through.flatMap((way) => way.slice(1).map((s) => map.repoOf(links.from[s.link]))));
+  return [...pair.through, ...FAMILIES.flatMap((f) => (pair.by[f] ?? []).map(one))];
+}
+const familyOfWay = (way) => map.familyOf(way.at(-1).link);
+const isTestWay = (way) => map.isTest(links.from[way[0].link]);
+
+/** Another repository, with every use between the two. `isUser` says that the other one is the user. */
+function pairRow(pair, card, isUser, forOthers, withTests) {
+  const other = isUser ? pair.user : pair.used;
+  const all = waysOf(pair).filter((way) => isOn(way.at(-1).link));
+  const inCode = withTests ? all.filter((way) => !isTestWay(way)) : all;
+  const inTests = withTests ? all.filter(isTestWay) : [];
+  if (all.length === 0) return null;
+  const direct = inCode.filter((way) => way.length === 1);
+  const through = inCode.filter((way) => way.length > 1);
+  const middle = new Set(through.flatMap((way) => way.slice(1).map((s) => map.repoOf(links.from[s.link]))));
+  const families = FAMILIES.filter((f) => direct.some((way) => familyOfWay(way) === f));
   const texts = [
-    pair.web.length > 0 && `${many(pair.web.length, "call")} over the web${forOthers ? ", made for the repositories that use it" : ""}`,
-    pair.through.length > 0 && `${many(pair.through.length, "use")} over the web through ${[...middle].map((r) => map.shortNames[r]).join(", ")}`,
-    pair.code.length > 0 && `${many(pair.code.length, "use")} of ${isUser ? "this" : "its"} code`,
+    ...families.map((f) => {
+      const count = direct.filter((way) => familyOfWay(way) === f).length;
+      const made = f === "web" && forOthers ? ", made for the repositories that use it" : "";
+      return [sample(f), `${FAMILY[f].count(count, isUser ? "this repository's" : "its")}${made}`];
+    }),
+    through.length > 0 && [sample("web"), `${many(through.length, "use")} over the web through ${[...middle].map((r) => map.shortNames[r]).join(", ")}`],
+    inTests.length > 0 && [`${inCode.length > 0 ? "and " : ""}${many(inTests.length, "use")} in its tests`],
   ].filter(Boolean);
   const wayRow = (way) => {
     const [from, to] = [links.from[way[0].link], links.to[way.at(-1).link]];
-    return h("li", { class: "row" }, symbolLink(from, user(from)),
+    return [h("li", { class: "row" }, symbolLink(from, user(from)),
       h("p", null, active(links.kind[way.at(-1).link], [symbolLink(to)]), way.some((s) => map.isLikely(s)) ? [" ", isLikely()] : ""),
-      place(map.fileOf(from), links.line[way[0].link]), why(() => [way.length === 1 ? proof(way[0]) : travel(way)]));
+      place(map.fileOf(from), links.line[way[0].link]), why(() => [way.length === 1 ? proof(way[0]) : travel(way)]))];
   };
+  const likely = (way) => way.some((s) => map.isLikely(s));
+  const sorted = [...inCode].sort((a, b) => likely(a) - likely(b));
+  const shown = () => [inCode.length > 0 ? list(sorted, wayRow) : "", inTests.length > 0 ? [h("h3", null, "In its tests"), list(inTests, wayRow)] : ""].flat();
   const el = h("li", { class: "row" }, h("a", { class: "name", href: address({ repo: other }), title: repos[other] }, map.shortNames[other]),
-    texts.map((t) => h("p", null, t)), why(() => [list(all, wayRow)], "Show them"));
-  const look = pair.web.length + pair.through.length > 0 ? "web" : "";
-  if (isUser) join(card, el, { look });
-  else join(el, card, { look });
+    texts.map((t) => h("p", { class: "kind-line" }, t)), why(shown, "Show them"));
+  const drawn = [...new Set([...families, ...(through.length > 0 ? ["web"] : [])])];
+  drawn.forEach((family, i) => {
+    const look = { look: `f-${family}`, family, shift: (i - (drawn.length - 1) / 2) * 5 };
+    if (isUser) join(card, el, look);
+    else join(el, card, look);
+  });
   return el;
 }
 
+/** A shared package that calls a service, with others that call it through the package */
+const helps = (pairs, p) => pairs.some((q) => q.used === p.used && q.through.some((way) => way.slice(1).some((s) => map.repoOf(links.from[s.link]) === p.user)));
+const weight = (p) => p.through.length + Object.values(p.by).reduce((sum, all) => sum + all.length, 0);
+
+/** What breaks when something in a repository changes: the direct uses in other repositories */
+function repoBreaks(repo) {
+  const pairs = map.pairs(true);
+  const users = pairs.filter((p) => p.used === repo).sort((a, b) => weight(b) - weight(a));
+  const ways = users.flatMap(waysOf);
+  const inCode = ways.filter((way) => !isTestWay(way));
+  const likely = inCode.filter((way) => way.some((s) => map.isLikely(s))).length;
+  const using = new Set(inCode.map((way) => map.repoOf(links.from[way[0].link]))).size;
+  const families = FAMILIES.map((f) => [f, inCode.filter((way) => familyOfWay(way) === f).length]).filter(([, count]) => count > 0);
+  const card = h("article", { class: "card" },
+    h("header", null, h("h1", { tabindex: "-1" }, map.shortNames[repo]), h("p", null, `Repository with ${many(map.filesOf[repo].length, "file")}`)),
+    h("section", null, h("h2", null, "If something in it changes"), h("dl", { class: "totals" },
+      total("direct", inCode.length, `${inCode.length === 1 ? "use" : "uses"} in other repositories can break${where(inCode.length, using)}`, sureness(inCode.length, likely)),
+      total("tests", ways.length - inCode.length, "more in the tests of other repositories")),
+      likely > 0 ? h("p", { class: "what" }, LIKELY) : "",
+      h("p", { class: "what" }, "Only uses from other repositories are counted here. To follow a change further, open the file or the function that changes: ",
+        h("a", { href: address({ repo, links: true }) }, "see its files"), ".")),
+    families.length === 0 ? "" : h("section", null, h("h2", null, "By kind of link"),
+      h("ul", { class: "kinds" }, families.map(([f, count]) => h("li", null, sample(f), FAMILY[f].count(count, "its"))))));
+  const rows = users.map((p) => pairRow(p, card, true, (p.by.web?.length ?? 0) > 0 && helps(pairs, p), true)).filter(Boolean);
+  return [stage("two breaks", h("div", { class: "column middle" }, card),
+    column("Can break", "These repositories use it. A change here can reach each of them.", "direct", rows.length > 0 ? h("ul", null, rows) : []))];
+}
+
+/** A repository with its files, what it uses and who uses it */
 function repoPage(repo) {
   const pairs = map.pairs(tests.checked);
-  const weight = (p) => p.web.length + p.through.length + p.code.length;
   const of = (side) => pairs.filter((p) => p[side] === repo).sort((a, b) => weight(b) - weight(a));
   const own = map.filesOf[repo].filter((f) => tests.checked || !files.test[f]);
   const used = new Map(own.map((f) => {
@@ -492,8 +686,10 @@ function repoPage(repo) {
     if (open) left -= all.length;
     const row = (f) => {
       const module = map.moduleOf[f];
-      // A list of services is only part of a proof, so there is nothing to open.
-      const name = module === undefined ? h("span", { class: "name" }, code(files.path[f].split("/").pop())) : symbolLink(module);
+      const last = files.path[f].split("/").pop();
+      // A file with nothing in it that can be used is only part of a proof, so there is nothing to open.
+      const name = module !== undefined ? symbolLink(module)
+        : map.inFile[f].length > 0 ? h("a", { class: "name", href: address({ file: f }) }, code(last)) : h("span", { class: "name" }, code(last));
       return h("li", null, name, usedCount(used.get(f), most));
     };
     return h("details", { class: "folder", open }, h("summary", null, h("span", { class: "name" }, folder || "top folder"),
@@ -509,53 +705,73 @@ function repoPage(repo) {
     h("p", null, `${many(q.uses, "call")} ${q.uses === 1 ? "uses" : "use"} it. `, q.choices.length > 0 ? ["May be ", h("code", null, q.choices[0])] : "Nothing that was read fits."));
   const questions = asked.length === 0 ? [] : [h("h2", null, "Addresses that are not in the code"),
     h("p", null, "If you know where they go, run ", h("code", null, "codezen ask"), "."), h("ul", null, asked.map(question))];
-  // A shared package that calls this service, with others that call it through the package
-  const helps = (p) => pairs.some((q) => q.used === p.used && q.through.some((way) => way.slice(1).some((s) => map.repoOf(links.from[s.link]) === p.user)));
-  const side = (all, isUser) => (all.length === 0 ? [h("p", { class: "empty" }, "No other repository that was read.")]
-    : [h("ul", null, all.map((p) => pairRow(p, isUser ? p.user : p.used, card, isUser, p.web.length > 0 && helps(p))))]);
-  return [h("div", { class: "intro" }, key()), stage("three",
+  const side = (all, isUser) => {
+    const rows = all.map((p) => pairRow(p, card, isUser, (p.by.web?.length ?? 0) > 0 && helps(pairs, p), false)).filter(Boolean);
+    return rows.length === 0 ? [h("p", { class: "empty" }, "No other repository that was read.")] : [h("ul", null, rows)];
+  };
+  const present = new Set([...of("user"), ...of("used")].flatMap((p) => [...Object.keys(p.by), ...(p.through.length > 0 ? ["web"] : [])]));
+  return [h("div", { class: "intro" }, key(present)), stage("three",
     column("It uses", "A change there can reach this repository.", "", side(of("user"), false), questions),
     h("div", { class: "column middle" }, card),
     column("Used by", "A change here can reach these repositories.", "", side(of("used"), true)))];
 }
 
-// ---------- level 3: one file, class or function ----------
+// ---------- level 3: one file, class, function, table, setting and so on ----------
 
 function cardOf(symbol, ...sections) {
-  const kind = symbols.kind[symbol] === "module" ? "File" : symbols.kind[symbol].replace(/^./, (c) => c.toUpperCase());
   return h("article", { class: "card" }, h("header", null, h("h1", { tabindex: "-1" }, code(title(symbol))),
-    h("p", null, `${kind} in ${map.shortNames[map.repoOf(symbol)]}`, h("br"), place(map.fileOf(symbol), symbols.line[symbol]))), sections);
+    h("p", null, `${kindOf(symbol)} in ${map.shortNames[map.repoOf(symbol)]}`, h("br"), place(map.fileOf(symbol), symbols.line[symbol]))), sections);
 }
 
-function insideOf(symbol) {
-  const isFile = symbols.kind[symbol] === "module";
+/** How many other places use a thing, with all that is in it */
+function usersOf(s) {
+  const all = map.whole(s);
+  return new Set([...all].flatMap((x) => map.into[x].map((l) => links.from[l])).filter((u) => !all.has(u) && shown(u))).size;
+}
+
+/** The things in a file or in a class, each with the number of other places that use it */
+function insideRows(top, isFile) {
   const rows = [];
-  const usersOf = (s) => {
-    const all = map.whole(s);
-    return new Set([...all].flatMap((x) => map.into[x].map((l) => links.from[l])).filter((u) => !all.has(u) && shown(u))).size;
-  };
   const add = (s, depth) => {
     rows.push({ s, depth, count: usersOf(s) });
     map.children[s].forEach((c) => add(c, depth + 1));
   };
-  const top = isFile ? map.inFile[map.fileOf(symbol)].filter((s) => s !== symbol && !map.inFile[map.fileOf(symbol)].includes(symbols.parent[s]) || symbols.parent[s] === symbol) : map.children[symbol];
   top.forEach((s) => add(s, 0));
-  if (rows.length === 0) return "";
   const most = Math.max(0, ...rows.map((r) => r.count));
-  const row = ({ s, depth, count }) => h("li", { style: `padding-left:${depth * 18}px` },
-    h("span", null, symbolLink(s, depth === 0 && isFile ? title(s) : lastName(symbols.name[s])), " ", h("span", { class: "kind" }, symbols.kind[s])), usedCount(count, most));
+  const row = ({ s, depth, count }) => [h("li", { style: `padding-left:${depth * 18}px` },
+    h("span", null, symbolLink(s, depth === 0 && isFile ? title(s) : map.shortName(s)), " ", h("span", { class: "kind" }, kindOf(s).toLowerCase())), usedCount(count, most))];
   const box = list(rows, row, 60);
   box.firstElementChild.className = "inside";
-  return h("section", null, h("h2", null, "Inside it, and how many other places use it"), box);
+  return rows.length === 0 ? null : box;
+}
+
+function insideOf(symbol) {
+  const isFile = symbols.kind[symbol] === "module";
+  const inFile = map.inFile[map.fileOf(symbol)];
+  const top = isFile ? inFile.filter((s) => s !== symbol && !inFile.includes(symbols.parent[s]) || symbols.parent[s] === symbol) : map.children[symbol];
+  const box = insideRows(top, isFile);
+  return box === null ? "" : h("section", null, h("h2", null, "Inside it, and how many other places use it"), box);
+}
+
+/** A file that is not code, as a list of settings: it has no answer of its own, only the things in it */
+function filePage(file) {
+  const inFile = map.inFile[file];
+  const top = inFile.filter((s) => !inFile.includes(symbols.parent[s]));
+  const card = h("article", { class: "card" }, h("header", null, h("h1", { tabindex: "-1" }, code(files.path[file].split("/").pop())),
+    h("p", null, `${map.fileKinds[files.kind[file]] ?? "Config"} file in ${map.shortNames[files.repo[file]]}`, h("br"), place(file, 1))),
+    h("section", null, h("p", { class: "what" }, "This file is not code, so nothing uses the file as a whole. Choose the thing in it that you want to change.")));
+  return [stage("two", h("div", { class: "column middle" }, card),
+    column("In this file", "Each one with the number of other places that use it.", "", insideRows(top, true) ?? []))];
 }
 
 function unclearRows(uses, heading, text) {
   const row = ({ symbol, use }) => h("li", { class: "row" }, symbolLink(symbol, user(symbol)),
     h("p", null, "uses ", h("span", { class: "name" }, unclear.name[use]), `: ${map.reasons[unclear.reason[use]]}`), place(map.fileOf(symbol), unclear.line[use]));
   const rows = uses.map((use) => ({ symbol: unclear.from[use], use }));
-  return rows.length === 0 ? [] : [h("h2", null, heading), h("p", null, text), h("div", { class: "maybe" }, groups(rows, -1, row, () => {}))];
+  return rows.length === 0 ? [] : [h("h2", null, heading), h("p", null, text), h("div", { class: "maybe" }, byRepo(rows, -1, row, () => {}))];
 }
 
+/** The second tab: what it uses and who uses it, under a heading for each family of links */
 function connections(symbol) {
   const all = map.whole(symbol);
   const isOne = all.size === 1;
@@ -565,40 +781,52 @@ function connections(symbol) {
   const into = members.flatMap((s) => map.into[s]).filter((l) => !all.has(links.from[l]) && shown(links.from[l])).map(use);
   const out = members.flatMap((s) => map.out[s]).filter((l) => !all.has(links.to[l])).map(use);
   const card = cardOf(symbol, insideOf(symbol));
-  const used = groups(merged(out, (u) => links.to[u.link]), own, (row) => {
-    const el = usedRow(row, isOne);
-    join(el, card, { look: look(row.uses) });
+  const look = (row) => ({ look: `f-${row.family}${row.likely ? " likely" : ""}`, family: row.family });
+  const group = (rows, family) => ({ look: `f-${family}${rows.every((r) => r.likely) ? " likely" : ""}`, family });
+  const used = byFamily(merged(out, (u) => links.to[u.link], true), own, (row) => {
+    const el = usedRow(row, isOne, own);
+    join(el, card, look(row));
     return el;
-  }, (box, rows) => join(() => (box.open ? null : box.firstElementChild), card, { look: look(rows.flatMap((r) => r.uses)) }));
-  const users = groups(merged(into, (u) => links.from[u.link]), own, (row) => {
-    const el = userRow(row, isOne);
-    join(card, el, { look: look(row.uses) });
+  }, (box, rows, family) => join(() => (box.open ? null : box.firstElementChild), card, group(rows, family)));
+  const users = byFamily(merged(into, (u) => links.from[u.link], true), own, (row) => {
+    const el = userRow(row, isOne, own);
+    join(card, el, look(row));
     return el;
-  }, (box, rows) => join(card, box.firstElementChild, { look: look(rows.flatMap((r) => r.uses)), closed: box }));
+  }, (box, rows, family) => join(card, box.firstElementChild, { ...group(rows, family), closed: box }));
   const open = unclearRows(members.flatMap((s) => map.unclearFrom[s]), "Not settled", "It uses these too, but there is no proof of what they are.");
-  return [h("div", { class: "intro" }, key(h("span", null, h("i", { class: "likely" }), "likely"))), stage("three",
-    column("It uses", "A change there can reach it.", "", used.length > 0 ? used : [h("p", { class: "empty" }, "Nothing that was read.")], open),
+  const present = new Set([...into, ...out].map((u) => map.familyOf(u.link)));
+  const someLikely = [...into, ...out].some((u) => map.isLikely(u));
+  return [h("div", { class: "intro" }, key(present, someLikely ? h("span", { class: "pale" }, sample("code likely"), "a pale line is likely") : ""),
+    someLikely ? h("p", { class: "what" }, LIKELY) : ""), stage("three",
+    column("It uses", "A change there can reach it.", "", used, open),
     h("div", { class: "column middle" }, card),
     column("Used by", "A change in it can reach these.", "", users))];
 }
 
 // ---------- what breaks ----------
 
+/** The first tab: the answer of `codezen breaks`, with the same lists and the same numbers */
 function breaksPage(symbol) {
-  const { direct, indirect, notProven } = map.breaks(symbol);
+  const answer = map.breaks(symbol);
+  const { direct, indirect, notProven } = answer;
+  const sum = map.totals(answer);
   const isOne = map.whole(symbol).size === 1;
   const own = map.repoOf(symbol);
   const from = (u) => links.from[u.link];
-  const near = merged(direct.filter((u) => shown(from(u))), from);
-  const far = indirect.filter((i) => shown(from(i.way[0]))).map((i) => ({ symbol: from(i.way[0]), ...i }));
-  const maybe = notProven.filter((use) => shown(unclear.from[use]));
-  const reached = new Set([...direct.map(from), ...indirect.map((i) => from(i.way[0]))]);
-  const inTests = [...reached].filter((s) => map.isTest(s) && symbols.name[s] !== "").length;
+  const inTest = (row) => map.isTest(row.symbol);
+  const near = merged(direct, from);
+  const far = indirect.map((i) => ({ symbol: from(i.way[0]), ...i }));
+  const allTests = sum.testsDirect + sum.testsIndirect;
+  const nothing = sum.uses + sum.places + allTests + sum.notProven === 0;
 
-  const total = (look, count, text) => h("div", null, h("i", { class: look }), h("dt", null, text), h("dd", null, count.toLocaleString("en")));
-  const card = cardOf(symbol, h("section", null, h("dl", { class: "totals" },
-    total("direct", near.length, "can break"), total("indirect", far.length, "may behave differently"),
-    total("maybe", maybe.length, "not proven"), total("tests", inTests, `${inTests === 1 ? "test reaches" : "tests reach"} it, ${tests.checked ? "shown here too" : "not shown"}`))));
+  const card = cardOf(symbol, h("section", null, h("h2", null, "If you change it"),
+    nothing ? h("p", null, "Nothing that was read uses it.") : h("dl", { class: "totals" },
+      total("direct", sum.uses, `${sum.uses === 1 ? "use" : "uses"} can break${where(sum.uses, sum.useRepos)}`, sureness(sum.uses, sum.likelyUses)),
+      total("indirect", sum.places, `${sum.places === 1 ? "place" : "places"} may behave differently${where(sum.places, sum.placeRepos)}`, sureness(sum.places, sum.likelyPlaces)),
+      total("tests", allTests, `${allTests === 1 ? "test reaches" : "tests reach"} it`,
+        allTests === 0 ? "" : h("small", null, `${sum.testsDirect} directly, ${sum.testsIndirect} through something else`)),
+      total("maybe", sum.notProven, `${sum.notProven === 1 ? "use is" : "uses are"} not proven`)),
+    sum.likelyUses + sum.likelyPlaces > 0 ? h("p", { class: "what" }, LIKELY) : ""));
 
   // Each place of the last column is joined to the direct use that it comes through.
   const nearRows = new Map();
@@ -607,53 +835,66 @@ function breaksPage(symbol) {
     const through = from(far.way.at(-1));
     return () => nearRows.get(through) ?? nearGroups.get(map.repoOf(through)) ?? card;
   };
-  const first = groups(near, own, (row) => {
+  const uses = (all) => all.reduce((count, row) => count + row.uses.length, 0);
+  const first = byRepo(near.filter((r) => !inTest(r)), own, (row) => {
     const el = userRow(row, isOne);
     nearRows.set(row.symbol, el);
-    join(card, el, { look: `direct ${look(row.uses).includes("likely") ? "likely" : ""}` });
+    join(card, el, { look: `direct ${row.likely ? "likely" : ""}` });
     return el;
   }, (box, rows) => {
     nearGroups.set(map.repoOf(rows[0].symbol), box.firstElementChild);
     join(card, box.firstElementChild, { look: "direct", closed: box });
-  });
-  const second = groups(far, own, (row) => {
+  }, { count: uses });
+  const farRow = (row) => {
     const { way } = row;
     const through = [...new Set(way.slice(1).map((s) => user(from(s))))];
-    const el = h("li", { class: "row" }, symbolLink(row.symbol, user(row.symbol)),
+    return h("li", { class: "row" }, symbolLink(row.symbol, user(row.symbol)),
       h("p", null, `${way.length} steps away, through `, listed(through), row.likely ? [" ", isLikely()] : ""),
       place(map.fileOf(row.symbol), links.line[way[0].link]), why(() => [travel(way)]));
+  };
+  const second = byRepo(far.filter((r) => !inTest(r)), own, (row) => {
+    const el = farRow(row);
     join(direction(row), el, { look: `indirect ${row.likely ? "likely" : ""}` });
     return el;
   }, (box, rows) => {
     const ways = new Map(rows.map((r) => [map.repoOf(from(r.way.at(-1))), r]));
     for (const row of ways.values()) join(direction(row), box.firstElementChild, { look: "indirect", closed: box });
   });
+  // Tests are apart from code, and closed: they do not break for the people who use the code.
+  const tested = (rows, make, text) => (rows.length === 0 ? [] : [h("h3", null, text),
+    h("div", { class: "tests" }, byRepo(rows, own, make, () => {}, { isClosed: true }))]);
+  const nearTests = tested(near.filter(inTest), (row) => userRow(row, isOne), "Tests that use it");
+  const farTests = tested(far.filter(inTest), farRow, "Tests that reach it through something else");
   return [stage("three breaks",
-    h("div", { class: "column middle" }, card, unclearRows(maybe, "Not proven", "These may use it, so look at them yourself.")),
-    column("Can break", "They use it, so a new name or new parameters can break them.", "direct", first),
-    column("May behave differently", "They reach it through something else.", "indirect", second))];
+    h("div", { class: "column middle" }, card, unclearRows(notProven, `Not proven: ${many(notProven.length, "use")}`, "These may be uses of it. Look at them yourself.")),
+    column("Can break", `They use it, so a new name or new parameters can break them.${sum.uses === 0 ? "" : ` ${many(sum.uses, "use")} ${inRepos(sum.useRepos)}.`}`, "direct", first, nearTests),
+    column("May behave differently", `They reach it through something else.${sum.places === 0 ? "" : ` ${many(sum.places, "place")} ${inRepos(sum.placeRepos)}.`}`, "indirect", second, farTests))];
 }
 
 // ---------- the page around it ----------
 
 function around(at) {
   const { symbol } = at;
-  const repo = symbol === undefined ? at.repo : map.repoOf(symbol);
+  const file = symbol === undefined ? at.file : map.fileOf(symbol);
+  const repo = file === undefined ? at.repo : files.repo[file];
   const crumbs = [h("a", { href: address({}) }, "All repositories")];
   if (repo !== undefined) crumbs.push(h("a", { href: address({ repo }), title: repos[repo] }, map.shortNames[repo]));
-  if (symbol !== undefined) {
-    const file = map.moduleOf[map.fileOf(symbol)];
-    crumbs.push(h("a", { class: "crumb", href: address({ symbol: file }) }, code(files.path[map.fileOf(symbol)])));
+  if (file !== undefined) {
+    const module = map.moduleOf[file];
+    crumbs.push(h("a", { class: "crumb", href: address(module === undefined ? { file } : { symbol: module }) }, code(files.path[file])));
     const way = [];
-    for (let s = symbol; s >= 0 && s !== file; s = symbols.parent[s]) way.unshift(s);
-    for (const s of way) crumbs.push(h("a", { class: "crumb", href: address({ symbol: s }) }, lastName(symbols.name[s])));
+    for (let s = symbol ?? -1; s >= 0 && s !== module; s = symbols.parent[s]) way.unshift(s);
+    for (const s of way) crumbs.push(h("a", { class: "crumb", href: address({ symbol: s }) }, map.shortName(s)));
   }
   crumbs.at(-1).setAttribute("aria-current", "page");
   document.getElementById("crumbs").replaceChildren(...crumbs);
-  const tab = (text, breaks) => h("a", { href: address({ symbol, breaks }), "aria-current": breaks === at.breaks && "page" }, text);
-  document.getElementById("tabs").replaceChildren(...(symbol === undefined ? [] : [tab("Connections", false), tab("What breaks", true)]));
-  const name = symbol !== undefined ? title(symbol) : repo !== undefined ? map.shortNames[repo] : "All repositories";
-  document.title = `${at.breaks && symbol !== undefined ? "What breaks: " : ""}${name} - CodeZen`;
+  const hasTabs = symbol !== undefined || (repo !== undefined && file === undefined);
+  const tab = (text, isLinks) => h("a", { href: address({ repo: at.repo, symbol, links: isLinks }), "aria-current": isLinks === at.links && "page" }, text);
+  document.getElementById("tabs").replaceChildren(...(hasTabs ? [tab("What breaks", false), tab(symbol === undefined ? "Connections and files" : "Connections", true)] : []));
+  const name = symbol !== undefined ? title(symbol) : file !== undefined ? files.path[file] : repo !== undefined ? map.shortNames[repo] : "What do you want to change?";
+  document.title = `${hasTabs && !at.links ? "What breaks: " : ""}${name} - CodeZen`;
+  // The first page has the big box, so the small one at the top is not needed there.
+  document.body.classList.toggle("first", repo === undefined && at.wrong === undefined);
 }
 
 function show() {
@@ -665,9 +906,13 @@ function show() {
   if (at.wrong !== undefined) {
     page = [h("p", { class: "note" }, "Nothing in this map is named ", h("code", null, at.wrong), ". It may have a new name. Search for it, or start from ", h("a", { href: address({}) }, "all repositories"), ".")];
   } else if (at.symbol !== undefined) {
-    page = at.breaks ? breaksPage(at.symbol) : connections(at.symbol);
+    page = at.links ? connections(at.symbol) : breaksPage(at.symbol);
+  } else if (at.file !== undefined) {
+    page = filePage(at.file);
+  } else if (at.repo !== undefined) {
+    page = at.links ? repoPage(at.repo) : repoBreaks(at.repo);
   } else {
-    page = at.repo === undefined ? home() : repoPage(at.repo);
+    page = home();
   }
   main.replaceChildren(...page.filter((p) => p !== ""));
   draw();
@@ -706,58 +951,71 @@ tests.addEventListener("change", () => {
 
 // ---------- search ----------
 
-let chosen = 0;
-
-function choose(next) {
-  const all = [...found.children];
-  chosen = Math.max(0, Math.min(next, all.length - 1));
-  all.forEach((el, i) => el.setAttribute("aria-selected", i === chosen));
-  all[chosen]?.scrollIntoView({ block: "nearest" });
-  search.setAttribute("aria-activedescendant", all[chosen]?.id ?? "");
+/** Makes a box find things as somebody types. The big box of the first page and the small one at the top work the same way. */
+function searchBox(input, fits) {
+  let chosen = 0;
+  const choose = (next) => {
+    const all = [...fits.querySelectorAll("a")];
+    chosen = Math.max(0, Math.min(next, all.length - 1));
+    all.forEach((el, i) => el.setAttribute("aria-selected", i === chosen));
+    all[chosen]?.scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-activedescendant", all[chosen]?.id ?? "");
+  };
+  const close = () => {
+    fits.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+  };
+  const lookFor = () => {
+    const text = input.value;
+    const all = map.search(text, 20);
+    fits.replaceChildren(...all.map(({ kind, id, as }, i) => {
+      const isSymbol = kind === "symbol";
+      const name = kind === "repo" ? map.shortNames[id] : isSymbol ? title(id) : files.path[id].split("/").pop();
+      const where = kind === "repo" ? "repository"
+        : isSymbol ? `${kindOf(id).toLowerCase()} in ${map.shortNames[map.repoOf(id)]}, ${files.path[map.fileOf(id)]}`
+          : `${map.fileKinds[files.kind[id]] ?? "file"} file in ${map.shortNames[files.repo[id]]}, ${files.path[id]}`;
+      // Something that was found by its other name, as a class by the name of its table, says so.
+      const other = isSymbol && as !== symbols.name[id] && symbols.name[id] !== "" ? `, also named ${as}` : "";
+      return h("a", { role: "option", id: `${fits.id}-${i}`, tabindex: "-1", href: address(kind === "repo" ? { repo: id } : isSymbol ? { symbol: id } : { file: id }) },
+        h("span", { class: "name" }, name), h("span", { class: "where" }, where, other));
+    }));
+    if (all.length === 0) fits.append(h("p", { class: "note" }, "Nothing has this in its name."));
+    fits.hidden = text.trim() === "";
+    input.setAttribute("aria-expanded", String(!fits.hidden));
+    choose(0);
+  };
+  input.addEventListener("input", lookFor);
+  input.addEventListener("focus", () => input.value && lookFor());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") choose(chosen + 1);
+    else if (e.key === "ArrowUp") choose(chosen - 1);
+    else if (e.key === "Enter") fits.querySelectorAll("a")[chosen]?.click?.();
+    else if (e.key === "Escape") close();
+    else return;
+    e.preventDefault();
+  });
+  fits.addEventListener("click", (e) => {
+    if (!e.target.closest("a")) return;
+    close();
+    input.value = "";
+    isNewPlace = true;
+  });
 }
 
-function closeSearch() {
-  found.hidden = true;
-  search.setAttribute("aria-expanded", "false");
-}
-
-function lookFor() {
-  const text = search.value;
-  const all = map.search(text, 20);
-  found.replaceChildren(...all.map(({ kind, id }, i) => {
-    const isRepo = kind === "repo";
-    const where = isRepo ? "repository" : `${symbols.kind[id] === "module" ? "file" : symbols.kind[id]} in ${map.shortNames[map.repoOf(id)]}, ${files.path[map.fileOf(id)]}`;
-    const name = isRepo ? map.shortNames[id] : title(id);
-    return h("a", { role: "option", id: `found-${i}`, tabindex: "-1", href: address(isRepo ? { repo: id } : { symbol: id, breaks: parse(location.hash).breaks }) },
-      h("span", { class: "name" }, name), h("span", { class: "where" }, where));
-  }));
-  if (all.length === 0) found.append(h("p", { class: "note" }, "Nothing has this in its name."));
-  found.hidden = text.trim() === "";
-  search.setAttribute("aria-expanded", String(!found.hidden));
-  choose(0);
-}
-
-search.addEventListener("input", lookFor);
-search.addEventListener("focus", () => search.value && lookFor());
-search.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowDown") choose(chosen + 1);
-  else if (e.key === "ArrowUp") choose(chosen - 1);
-  else if (e.key === "Enter") found.children[chosen]?.click?.();
-  else if (e.key === "Escape") closeSearch();
-  else return;
-  e.preventDefault();
+/** A click outside a box closes its list. */
+document.addEventListener("pointerdown", (e) => {
+  for (const fits of document.querySelectorAll(".found")) {
+    if (fits.hidden || e.target.closest(".search")?.contains(fits)) continue;
+    fits.hidden = true;
+    fits.previousElementSibling?.setAttribute("aria-expanded", "false");
+  }
 });
-found.addEventListener("click", (e) => {
-  if (!e.target.closest("a")) return;
-  closeSearch();
-  search.value = "";
-  isNewPlace = true;
-});
-document.addEventListener("pointerdown", (e) => e.target.closest(".search") || closeSearch());
+
+searchBox(search, found);
 addEventListener("keydown", (e) => {
   if (e.key !== "/" || e.target.closest("input")) return;
   e.preventDefault();
-  search.focus();
+  (document.getElementById("ask") ?? search).focus();
 });
 
 new ResizeObserver(draw).observe(main);
