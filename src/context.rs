@@ -1,5 +1,9 @@
 //! One answer with what an assistant needs before it edits, inside a limit of size.
 //!
+//! The short form names each place as file and line and shows no code. An assistant reads every
+//! answer again on each turn after it, so the short form is what an assistant gets unless it asks
+//! for the lines of code.
+//!
 //! The parts come in the order of how much they matter: the definition with its exact lines, the
 //! uses that break with the lines around each, what the code is tied to, the tests that reach
 //! it, what is not proven, and whether the map is older than the code. When the limit is
@@ -20,6 +24,9 @@ use std::path::{Path, PathBuf};
 
 /// The limit in tokens when none is given
 pub const LIMIT: usize = 4000;
+
+/// The limit in tokens of the short form, without the lines of code, when none is given
+pub const SHORT: usize = 1500;
 
 /// The smallest limit. Below it, not even the name and the count fit.
 pub const SMALLEST: usize = 200;
@@ -50,15 +57,18 @@ pub struct Ask<'a> {
     pub change: Option<Change>,
     /// What the assistant is about to do, in a few words
     pub task: Option<&'a str>,
-    /// The limit in tokens. 0 is [`LIMIT`].
+    /// The limit in tokens. 0 is [`LIMIT`], or [`SHORT`] without the lines of code.
     pub limit: usize,
+    /// Show the lines of code: the definition, and the lines around each use. Without them
+    /// each place is one line, as file and line.
+    pub code: bool,
     /// The working folder
     pub here: &'a Path,
 }
 
 impl Default for Ask<'_> {
     fn default() -> Self {
-        Ask { name: None, patch: None, repository: None, change: None, task: None, limit: 0, here: Path::new(".") }
+        Ask { name: None, patch: None, repository: None, change: None, task: None, limit: 0, code: true, here: Path::new(".") }
     }
 }
 
@@ -104,6 +114,8 @@ struct Code<'a> {
     files: HashMap<(String, String), Option<(Vec<String>, bool)>>,
     /// The lines that the answer shows already, so that none is shown twice
     shown: HashSet<(String, String, u32)>,
+    /// The short form: no line of code is shown
+    off: bool,
 }
 
 impl Code<'_> {
@@ -137,6 +149,9 @@ impl Code<'_> {
     /// Lines of a file with their numbers, without the ones that were shown before. Empty lines
     /// at both ends are left out.
     fn lines(&mut self, repository: &str, path: &str, from: u32, to: u32) -> String {
+        if self.off {
+            return String::new();
+        }
         let Some((lines, _)) = self.file(repository, path) else { return String::new() };
         let mut rows: Vec<(u32, String)> = (from.max(1)..=to).filter_map(|n| lines.get(n as usize - 1).map(|l| (n, l.trim_end().to_string()))).collect();
         rows.retain(|(n, _)| !self.shown.contains(&(repository.to_string(), path.to_string(), *n)));
@@ -298,13 +313,17 @@ fn uses(out: &mut Out, code: &mut Code, subject: &Subject, alone: bool) {
 
 /// The answer about a name or a patch, inside the limit. `again` says how to make the map again.
 pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
-    let limit = if ask.limit == 0 { LIMIT } else { ask.limit };
+    let limit = match (ask.limit, ask.code) {
+        (0, true) => LIMIT,
+        (0, false) => SHORT,
+        (limit, _) => limit,
+    };
     if limit < SMALLEST {
         bail!("the limit is {limit} tokens. The smallest answer needs {SMALLEST}");
     }
     let graph = Graph::load(db)?;
     let fresh = fresh::check(db);
-    let mut code = Code { db, roots: HashMap::new(), files: HashMap::new(), shown: HashSet::new() };
+    let mut code = Code { db, roots: HashMap::new(), files: HashMap::new(), shown: HashSet::new(), off: !ask.code };
     let task = ask.task.map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(200).collect::<String>());
     let mut notes: Vec<String> = Vec::new();
 
@@ -539,6 +558,11 @@ fn definition(out: &mut Out, code: &mut Code, t: &breaks::Target) {
     if t.kind == "module" {
         block.push_str(&format!("  the whole file, {}\n", many(all as usize, "line")));
         out.add("lines of the definition", 0, &block, Vec::new());
+        return;
+    }
+    if code.off {
+        let place = Shown { part: "definition", repository: t.repository.clone(), file: t.file.clone(), line: t.line };
+        out.add("lines of the definition", 0, &block, vec![place]);
         return;
     }
     let share = out.room * 2 / 5;

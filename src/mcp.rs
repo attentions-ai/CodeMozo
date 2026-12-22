@@ -102,10 +102,12 @@ impl Server {
         }
         let tool: fn(&Server, &Value) -> Result<String> = match name {
             "context" => Server::context,
+            "check" => Server::check,
             "status" => Server::status,
             "index" => Server::index,
             "find" => Server::find,
             "breaks" => Server::breaks,
+            "tests" => Server::tests,
             "links" => Server::links,
             "questions" => Server::questions,
             "answer" => Server::answer,
@@ -248,11 +250,19 @@ impl Server {
             repository: text(args, "repository")?,
             change: change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?,
             task: text(args, "task")?,
-            limit: number(args, "limit", context::LIMIT)?,
+            limit: number(args, "limit", 0)?,
+            code: flag(args, "code")?,
             here: &self.here,
         };
         let answer = context::context(&db, &ask, AGAIN).map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
         if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text) }
+    }
+
+    fn check(&self, args: &Value) -> Result<String> {
+        let Some(patch) = text(args, "patch")? else { bail!("give `patch`: what `git diff HEAD` prints in each repository that you changed, one after the other") };
+        let db = store::open(&self.map_to_read(args)?)?;
+        let answer = crate::check::check(&db, patch, &self.here)?;
+        if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text(flag(args, "all")?)) }
     }
 
     fn breaks(&self, args: &Value) -> Result<String> {
@@ -306,6 +316,45 @@ impl Server {
                 Ok(out)
             }
         }
+    }
+
+    /// The tests that reach one thing or a whole change, as `codezen tests` lists them. It lists them
+    /// and never runs one.
+    fn tests(&self, args: &Value) -> Result<String> {
+        let all = flag(args, "all")?;
+        let (db, head, mut tests) = if let Some(patch) = text(args, "patch")? {
+            let db = store::open(&self.map_to_read(args)?)?;
+            let review = change::review(&db, patch, text(args, "repository")?, &self.here)
+                .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+            let (head, tests) = (review.head(), review.tests());
+            (db, head, tests)
+        } else {
+            let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
+            let (db, graph) = self.graph(args)?;
+            let found = graph.find(name);
+            let target = match found[..] {
+                [] => bail!("{}", nothing(&graph, name)),
+                [target] => target,
+                _ => {
+                    let all: Vec<Target> = found.iter().map(|s| graph.target(*s)).collect();
+                    let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&db));
+                    for t in &all {
+                        out.push_str(&format!("  {}\n", asked(&all, t)));
+                    }
+                    return Ok(out);
+                }
+            };
+            let change = text(args, "change")?;
+            let change = change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
+            let answer = graph.breaks_by(&db, target, change)?;
+            (db, answer.head(), answer.tests)
+        };
+        tested::commands(&db, &mut tests);
+        if flag(args, "json")? {
+            return Ok(serde_json::to_string(&json!({ "version": breaks::VERSION, "tests": tests, "map": fresh::check(&db).json(AGAIN) }))?);
+        }
+        let listed = format!("{head}\n{}", breaks::tests_text(&tests, all)).replace("(--all shows them)", "(`all` shows them)");
+        Ok(Server::older(&db) + &listed)
     }
 
     fn links(&self, args: &Value) -> Result<String> {
@@ -475,7 +524,7 @@ fn texts(args: &Value, key: &str) -> Result<Vec<String>> {
 
 // ---------- what the assistant sees ----------
 
-const TOOLS: [&str; 9] = ["context", "status", "index", "find", "breaks", "links", "questions", "answer", "view"];
+const TOOLS: [&str; 10] = ["context", "status", "index", "find", "breaks", "tests", "links", "questions", "answer", "view"];
 
 fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
@@ -491,7 +540,12 @@ fn tools() -> Value {
         {
             "name": "context",
             "title": "Before you edit",
-            "description": "Call it first, before you edit a function, class, method, field or file that other code may                 use, or to check a change that you made. One answer, inside a limit of size, with what you would                 otherwise read many files for: the definition with its exact lines, every use that breaks in every                 repository with the lines around it, the most certain first, then the contracts, routes, tables and                 settings that it is tied to, the tests that reach it with the command that runs them, what is not                 proven, and whether the map is older than the code. Every place is `repository/file:line`. When                 the limit is reached, the rest is cut from the end and the answer says what was cut. Give `name`                 for one thing, or `patch` for a whole change. Use `breaks`, `find` or `links` after it, only when                 you need more about one part.",
+            "description": "Call it once, before you edit a function, class, method, field or file that other code may \
+                use. One short answer with every use that breaks in every repository, as file and line, the most \
+                certain first, then what it is tied to (contracts, routes, tables, settings), the tests that reach \
+                it with the command that runs them, and what is not proven. It names places in other files and other \
+                repositories that a search of this folder does not show. Read only the places that you must edit. \
+                After your edits, call `check` once: it lists the uses that your change left as they were.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -512,9 +566,15 @@ fn tools() -> Value {
                         "type": "string",
                         "description": "What you are about to do, in a few words. When it names one kind of change, such                             as `rename`, that kind is used, and the answer says so",
                     },
+                    "code": {
+                        "type": "boolean",
+                        "description": "Show the lines of code of the definition and around each use. The answer is several \
+                            times longer, so leave it out unless you would read those lines anyway",
+                    },
                     "limit": {
                         "type": "integer",
-                        "description": "The most that the answer may be, in tokens. Without it: 4000. A token is counted                             as 4 characters, which is an estimate",
+                        "description": "Leave it out. The most that the answer may be, in tokens: 1500 without it, or 4000 \
+                            with `code`. Ask for more only when the answer says that something you need was LEFT OUT",
                     },
                     "repository": {
                         "type": "string",
@@ -523,6 +583,31 @@ fn tools() -> Value {
                     "json": { "type": "boolean", "description": "Answer in JSON: the text, its size, what was left out, and every place" },
                     "map": map,
                 },
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "check",
+            "title": "After you edit",
+            "description": "Call it once after your edits, before you say that you are done. It lists the uses of what \
+                your change breaks that your change did not edit, in every repository, as file and line: a caller in \
+                another file or another repository that still has the old name or the old parameters. The answer is \
+                short, and says so when nothing is left. Give it what `git diff HEAD` prints in each repository that \
+                you changed, one after the other. With a shell, `git diff HEAD | codezen check` does the same and \
+                costs less. Do not run `index` between your edit and this check: the map must be of the code before \
+                the change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of the patches, as `git diff HEAD` prints them, one repository after the other",
+                    },
+                    "all": { "type": "boolean", "description": "List every place. Without it, the first 12" },
+                    "json": { "type": "boolean", "description": "Answer in JSON" },
+                    "map": map,
+                },
+                "required": ["patch"],
             },
             "annotations": looks,
         },
@@ -636,6 +721,44 @@ fn tools() -> Value {
                     "map": map,
                 },
                 
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "tests",
+            "title": "Tests that reach a change",
+            "description": "The tests that reach a function, class, method or file, or a whole change: first the tests \
+                that use it, then the tests that reach it through other code, each with its file and line and the \
+                command that the repository's own files give for it, as `make test`. Call it after a change, to \
+                know which tests to run. CodeZen lists them and never runs one. A test that is not listed may \
+                still reach the change by a way that the map does not prove. Give `name` for one thing, or \
+                `patch` for a whole change, as `git diff` prints it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "`Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`, with a file in any \
+                            language. A path can start with the name of its repository",
+                    },
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of a patch in the unified format, as `git diff HEAD` prints it, with \
+                            paths from the top of its repository. Use it instead of `name`",
+                    },
+                    "change": {
+                        "type": "string",
+                        "enum": ["rename", "remove", "parameters", "returns", "type", "route", "body"],
+                        "description": "With `name`: the kind of change, which the answer names. A patch says the kind by itself",
+                    },
+                    "repository": {
+                        "type": "string",
+                        "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
+                    "all": { "type": "boolean", "description": "Show every test, however many there are" },
+                    "json": { "type": "boolean", "description": "Answer in JSON, as `codezen tests --json` does" },
+                    "map": map,
+                },
             },
             "annotations": looks,
         },

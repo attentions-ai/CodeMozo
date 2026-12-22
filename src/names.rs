@@ -836,26 +836,7 @@ impl<'a> Names<'a> {
     /// root file or `mod.rs`, and in the folder named after any other file
     fn child_by_custom(&self, parent: FileId, name: &str) -> Option<FileId> {
         let f = &self.world.files[parent];
-        let file_name = f.path.rsplit('/').next().unwrap_or(&f.path);
-        let stem = file_name.trim_end_matches(".rs");
-        let dir = f.dir();
-        let mut places = Vec::new();
-        // `mod a { mod b; }` in `x.rs` is in `x/a/b.rs`.
-        if !f.within.is_empty() {
-            let own = if matches!(stem, "lib" | "main" | "mod") { dir.to_string() } else { join(dir, stem) };
-            let own = join(&own, &f.within.replace("::", "/"));
-            places.push(join(&own, &format!("{name}.rs")));
-            places.push(join(&own, &format!("{name}/mod.rs")));
-            return places.into_iter().find_map(|p| self.file_at(f.repo, &p));
-        }
-        if !matches!(stem, "lib" | "main" | "mod") {
-            let own = join(dir, stem);
-            places.push(join(&own, &format!("{name}.rs")));
-            places.push(join(&own, &format!("{name}/mod.rs")));
-        }
-        places.push(join(dir, &format!("{name}.rs")));
-        places.push(join(dir, &format!("{name}/mod.rs")));
-        places.into_iter().find_map(|p| self.file_at(f.repo, &p))
+        crate::lang::rust::module_places(&f.path, &f.within, name).into_iter().find_map(|p| self.file_at(f.repo, &p))
     }
 
     /// Rust: the root file of the crate of a file, which no file declares as a module

@@ -165,6 +165,33 @@ fn the_command_and_the_tool_list_the_same_tests() {
     let reply = server.reply(&call.to_string()).unwrap();
     let tool = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(tool.contains("BREAKS: every caller") && tool.ends_with(text.split_once("\n\n").unwrap().1), "{tool}");
+
+    // The tool `tests` gives the answer of the command, as text and as JSON, for a name and for a patch.
+    let ask = |arguments: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "tests", "arguments": arguments } });
+        let reply = server.reply(&call.to_string()).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(ask(json!({ "name": "splice", "change": "parameters" })), text);
+    assert_eq!(ask(json!({ "name": "splice" })), run(&["splice"]));
+    let from_tool: Value = serde_json::from_str(&ask(json!({ "name": "splice", "json": true }))).unwrap();
+    assert_eq!(from_tool, json);
+    let patch = "--- a/bollard_kit/ropes.py\n+++ b/bollard_kit/ropes.py\n@@ -2,2 +2,2 @@\n-def splice(rope, turns):\n+def splice(rope, turns, knots):\n     return rope * turns\n";
+    let file = at.0.join("change.patch");
+    std::fs::write(&file, patch).unwrap();
+    let of_patch = run(&["--patch", file.to_str().unwrap(), "--repository", "bollard-kit"]);
+    assert!(of_patch.contains("TESTS that reach it: 3."), "{of_patch}");
+    assert_eq!(ask(json!({ "patch": patch, "repository": "bollard-kit" })), of_patch);
+    // A name that means nothing fails, and neither a name nor a patch does too.
+    let fails = |arguments: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "tests", "arguments": arguments } });
+        let reply = server.reply(&call.to_string()).unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(fails(json!({ "name": "no_such_rope" })).contains("no_such_rope"));
+    assert!(fails(json!({})).contains("give `name`"));
 }
 
 #[test]
@@ -180,6 +207,25 @@ fn go_and_rust_keep_tests_beside_the_code() {
     assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats indirect 2 likely"]);
     let answer = at.ask("keel-kit/src/hull.rs::Hull.launch", None);
     assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats direct 1 certain"]);
+    // Rust: a module of tests in a file of its own, as `#[cfg(test)] mod tests;`, is a file of tests,
+    // and so is a file that it takes in with `mod`.
+    let answer = at.ask("keel-kit/src/knot.rs::Knot.tie", None);
+    assert!(listed(&answer).contains(&"keel-kit src/knot/tests.rs:7 a_bow_is_tied direct 1 certain".to_string()), "{:?}", listed(&answer));
+    assert!(answer.direct.iter().all(|d| d.hop.at.is_test == (d.hop.at.file == "src/knot/tests.rs")));
+    let answer = at.ask("keel-kit/src/knot/tests/ropes.rs::tied", None);
+    assert_eq!(listed(&answer), ["keel-kit src/knot/tests.rs:8 a_bow_is_tied direct 1 certain"]);
+    // Rust: a function marked `#[test]` outside a module of tests is test code, and the function
+    // after it is not.
+    let answer = at.ask("keel-kit/src/timing.rs::timed", None);
+    assert_eq!(listed(&answer), ["keel-kit src/timing.rs:17 timing_counts_one_tick direct 1 certain"]);
+    assert!(answer.direct.iter().any(|d| !d.hop.at.is_test && d.hop.at.file == "src/timing.rs"));
+    let db = store::open(&at.map()).unwrap();
+    let marked = |name: &str| -> i64 {
+        db.query_row("SELECT count(*) FROM test_symbol t JOIN symbol s ON s.id = t.symbol WHERE s.name = ?1", [name], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((marked("timing_counts_one_tick"), marked("one_tick"), marked("timed")), (1, 0, 0));
+    let is_test = |path: &str| -> i64 { db.query_row("SELECT is_test FROM file WHERE path = ?1", [path], |r| r.get(0)).unwrap() };
+    assert_eq!((is_test("src/knot/tests.rs"), is_test("src/knot/tests/ropes.rs"), is_test("src/knot.rs"), is_test("src/timing.rs")), (1, 1, 0, 0));
     // `go test` and `cargo test` are commands of such tests.
     assert!(codezen::tested::runs_test("", &["go".to_string(), "test".to_string(), "./...".to_string()], "knot/knot_test.go"));
     assert!(codezen::tested::runs_test("", &["cargo".to_string(), "test".to_string()], "src/hull.rs"));

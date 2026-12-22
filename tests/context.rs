@@ -208,5 +208,17 @@ fn the_command_and_the_tool_give_the_same_context() {
     let reply = server.reply(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string()).unwrap();
     let first = &reply["result"]["tools"][0];
     assert_eq!(first["name"], "context");
-    assert!(first["description"].as_str().unwrap().contains("Call it first, before you edit"));
+    assert!(first["description"].as_str().unwrap().contains("Call it once, before you edit"));
+    // The check after the edit comes next.
+    assert_eq!(reply["result"]["tools"][1]["name"], "check");
+
+    // Without the lines of code each place is one line, and that is what an assistant gets.
+    let (short, long) = (run(&["splice"]), run(&["splice", "--code"]));
+    assert!(long.contains("def splice(") && !short.contains("def splice("), "{short}");
+    assert!(short.contains("\nDEFINITION  bollard-kit/bollard_kit/ropes.py:2-3\n") && short.contains("The limit is 1500.") && long.contains("The limit is 4000."), "{short}");
+    assert!(short.len() < long.len(), "{} and {}", short.len(), long.len());
+    let (tool, _) = call(json!({ "name": "splice" }));
+    assert_eq!(tool, short.replace("Run `codezen index` again", "Run the `index` tool again"));
+    let (tool, _) = call(json!({ "name": "splice", "code": true }));
+    assert_eq!(tool, long.replace("Run `codezen index` again", "Run the `index` tool again"));
 }

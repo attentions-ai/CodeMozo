@@ -64,7 +64,10 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
          Ask the `breaks` tool for every use of one thing. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
          `path/file`. \
          DIRECT uses can break when the name or the parameters change, INDIRECT places may behave differently, \
-         and NOT PROVEN uses must be checked by hand. Run `index` again after the code changes.{older}",
+         and NOT PROVEN uses must be checked by hand. After your edits, before you say that you are done, \
+         run `git diff HEAD | codezen check` once (for several repositories, the diff of each one after the \
+         other): it lists the uses that your change left as they were. Run `index` again only after that \
+         check.{older}",
         map.display(),
         c.repositories,
         c.files,

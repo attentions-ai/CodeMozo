@@ -145,6 +145,35 @@ the method and path of a web call that stayed unclear, and the name of the setti
   more. When a repository keeps its own copy of a contract, all copies that say the same count as one,
   and the links go to the copy highest in its repository. Java and JavaScript are not linked yet:
   their written code is not kept in the repository, or is made while the program runs.
+- **Jobs, queues and topics.** Code that puts a job in a queue or sends a message is linked to the
+  code that handles it, with the kind `queue`. Three ways of naming the handler are read.
+  By the function or the class: `haul.delay(...)`, `haul.apply_async(...)` and `haul.s(...)` of a
+  function marked as a task of Celery (`@shared_task`, `@app.task`), `sound.send(...)` of an actor of
+  dramatiq, `weigh.delay(...)` of a function marked `@job` of RQ, and in Ruby
+  `RigWorker.perform_async(...)`, `perform_in`, `perform_at` and `PaintJob.perform_later(...)`, also
+  after `.set(...)` and as `self.class.perform_async(...)`, of a class that includes
+  `Sidekiq::Worker`, `Sidekiq::Job` or `Sidekiq::IterableJob` or is built on `ActiveJob::Base` or
+  `ApplicationJob`: the link goes to its `perform`, or to `each_iteration` when it has none.
+  By the name of a task: Celery's `app.send_task("tow.release")` names the task whose mark gives that
+  name, or else the function at that path, as `tow.tasks.haul`. By the name of a topic or a queue:
+  Spring's `kafkaTemplate.send("gong.rung", ...)` reaches each function marked
+  `@KafkaListener(topics = "gong.rung")`, and `rabbitTemplate.convertAndSend("gong.polish", ...)` each
+  one marked `@RabbitListener(queues = "gong.polish")`. With the exchange `""` RabbitMQ takes the key
+  as the name of the queue, so `convertAndSend("", "gong.polish", ...)` is read the same way.
+  A name counts when the code says it, as text or as a constant. The rest is reported as unresolved,
+  with the reason: a name that is made when the code runs, one that a setting gives, as
+  `"${gong.topic}"`, a message sent through a named exchange of RabbitMQ, a send that names no topic
+  because the message or the template holds it, a listener whose mark gives no name, and a job whose
+  class is chosen when the code runs, as `kind.perform_async(...)`. Between repositories a name is
+  not enough, because each can have a broker of its own: a handler in the same repository is
+  certain, one in another repository is only likely, and its proof says so. A task has one handler,
+  the one of the same repository or else the only one of the others, and with two the use stays
+  unresolved. A topic can have many listeners, and each is linked. Code outside the tests is never
+  linked to a handler of the tests. A function that is no task, and a class that is no job or has a
+  method of that name of its own, get no such link. Not read yet: a task that a wrapper of the
+  project's own marks, one found with `getattr` or kept in an attribute, the job classes of a gem,
+  the clients of Kafka and RabbitMQ outside Spring, Kafka Streams, SQS and SNS, Redis, BullMQ, NATS,
+  Spring Cloud Stream, and what a queue is bound to in RabbitMQ.
 - **GraphQL.** A `.graphql`, `.graphqls` or `.gql` file is a schema, a document, or both. The types and
   fields of a schema are symbols, and so is each query, mutation, subscription and fragment of a
   document. A function answers a field when the framework's own mark says so: `@QueryMapping`,
@@ -343,15 +372,18 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
 
 ## The tests that reach a change
 
-`codezen tests NAME`, `codezen tests --patch`, and `tests` of the `breaks` tool list the tests that
-reach a change. CodeZen lists them and never runs one.
+`codezen tests NAME`, `codezen tests --patch`, the `tests` tool, which gives the same answer, and
+`tests` of the `breaks` tool list the tests that reach a change. CodeZen lists them and never runs one.
 
 - A test is code in a file that the map marks as a test: a folder named `tests`, `test`, `__tests__`,
   `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
   `x.test.js`. In Go, `x_test.go` next to the code is a file of tests. In Rust, a module written under
   `#[cfg(test)]` is test code and the rest of its file is not: the map keeps these symbols in
-  `test_symbol`. A module that `#[cfg(test)] mod tests;` takes from another file, and a `#[test]`
-  function outside such a module, are not marked yet.
+  `test_symbol`. A file that the code takes in only for the tests, as `tests.rs` for
+  `#[cfg(test)] mod tests;`, is a file of tests, and so is each file that it takes in with `mod`. A
+  file that code outside the tests names too is not. A function marked `#[test]`, or the same of a
+  runtime, as `#[tokio::test]`, or `#[rstest]`, is test code wherever it is written, and is kept in
+  `test_symbol` too. A test that a macro of the project's own writes is not marked.
 - Tests that use the thing come first. Then tests that reach it through other code, the shortest way
   first, with the whole way. Each is certain only when every step is.
 - With a kind of change, a direct test is listed whether or not the kind breaks it. A test that
@@ -366,7 +398,13 @@ reach a change. CodeZen lists them and never runs one.
 ## Before an edit: one answer inside a limit
 
 `codezen context NAME` or `--patch`, and the `context` tool, give one answer for an assistant that is
-about to edit. It is the first tool in the list, and its description says to call it first.
+about to edit. It is the first tool in the list, and its description says to call it once, before
+the edit.
+
+- **Short, unless asked.** An assistant reads every answer again on each turn after it, so a long
+  answer costs many times its size. Without `--code` (the tool: `code`) the answer names each place
+  as file and line and shows no code. With it, the definition and the lines around each use are
+  shown too.
 
 - **The order.** The name, the kind of change and the task. The definition with its exact lines. The
   uses that break, the certain ones first, each with the line before and after it. The first three
@@ -374,7 +412,7 @@ about to edit. It is the first tool in the list, and its description says to cal
   to: the operation of a contract, tables, columns, settings and web calls. The twelve nearest
   tests that reach it, the rest counted by file, and their command. What is not proven, and what the code uses that the map could not resolve.
   Whether the map is older than the code.
-- **The limit.** It is given in tokens, and 4000 without one. A token is counted as 4 characters.
+- **The limit.** It is given in tokens. Without one it is 1500, or 4000 with the lines of code. A token is counted as 4 characters.
   This is an estimate, not the count of any one model, and the last line of the answer says the
   characters and the tokens that it has. The answer never has more characters than 4 times the limit.
 - **What is cut.** Parts are added in order until one does not fit. Nothing after it is added, so the
@@ -388,6 +426,35 @@ about to edit. It is the first tool in the list, and its description says to cal
   change is read from them only when they name exactly one kind, such as `rename`, and the answer
   says that it was read from the task.
 - `--json` gives the text, its size, what was left out, and every place that the text shows.
+
+## After an edit: what the change left
+
+`git diff HEAD | codezen check`, and the `check` tool, answer one question after an edit: which uses
+of what the change breaks did the change not edit? An assistant often changes the callers it sees and
+leaves the ones in another file or another repository. The check is the second tool in the list.
+
+- **The change** comes as patches, as `git diff HEAD` prints them. For a change in several
+  repositories, the patch of each one follows the other in one text. A patch does not name its
+  repository: a file that only one repository has is of that one, and a path that several have, as
+  `main.go`, is of the one whose file has the lines of the patch.
+- **What counts.** Only the kinds of change that break a use: removed, a new name, parameters,
+  another type given back, and a first line whose change the text does not show. A change inside
+  is counted and not listed.
+- **Left or done.** A use is done when the change edits its line. Every other use is left. The
+  answer says whether it is in a file that the change does not touch, or in a file of the change on
+  a line that it leaves. This is counted by line, so a call whose arguments stand on the lines below
+  its name can be listed as left when only those lines changed.
+- **What may break.** For a function that gives back another type, the map proves who calls it
+  and not who reads the part that changed. Those callers are listed apart, as uses that may
+  break. One of them is looked at, and only counted, when the change edits another line of its
+  function. In tests they are only counted, because many tests call the same thing.
+- **The answer is short.** The places of one file stand on one row, as the file and its lines.
+  Code comes first and tests last. Twelve rows are listed and the rest are counted; `--all` lists
+  them. When nothing is left, the answer is one line. Uses of a name that only may mean what
+  changed are counted in one line, and `breaks` lists them.
+- **The map must be of the code before the change.** So the map is not made again between the edit
+  and the check. When the map has the change already, the answer says that it could not check.
+- CodeZen reads the patch and never runs git.
 
 ## A whole change
 
@@ -502,7 +569,7 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
+Stored procedures, gRPC in Java and JavaScript, the fields of what an
 operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
 page gives to another, linking only what a change can reach, what a caller does with the answer of a
 function, the kind of change in the page of `codezen view`, a route's new path read from a patch,

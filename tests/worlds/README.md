@@ -203,8 +203,9 @@ the model class that is the table), `column` (SQL that uses a column: the column
 a migration, or the field of the model class), `inherits`, `overrides`, `web`, `field` (a read or a write
 of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
 it for that code), `contract` (a route, to the operation of a contract that it serves), `runs` (a line of a
-config file that starts a program, to the file of the code that it starts), `package` (a line that asks
-for a package, to the manifest that names the package).
+config file that starts a program, to the file of the code that it starts), `queue` (code that puts a job
+in a queue or sends a message, to the function that handles it), `package` (a line that asks for a
+package, to the manifest that names the package).
 
 A setting of a `.env` file is `.env::LOG_LEVEL`, one of a Dockerfile `Dockerfile::LOG_LEVEL`, one of Spring
 `src/main/resources/application.yml::buoy.max-depth`, one of .NET
