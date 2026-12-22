@@ -128,11 +128,23 @@ REMOVED: every use breaks
         src/watch.ts:13  Watch.log calls read_log over the web
 ";
     assert!(text.starts_with(expected), "{text}");
-    assert!(text.contains("\nFIRST LINE CHANGED: uses break when the name or the parameters changed\n  function dim_lamp  app/lamps.py:19\n"), "{text}");
+    assert!(text.contains("\nFIRST LINE CHANGED: uses break when the name, the parameters or the value changed\n  function dim_lamp  app/lamps.py:19\n"), "{text}");
     assert!(text.contains("\nCHANGED INSIDE: uses may behave differently\n  function list_lamps  app/lamps.py:14\n"), "{text}");
     assert!(text.contains("\nNOT USED by code that was read\n  function read_shelf  app/lamps.py:24\n"), "{text}");
     let proof = review.text(codezen::breaks::Show { proof: true, all: false });
     assert!(proof.contains("route set here"), "{proof}");
+}
+
+#[test]
+fn a_line_that_sets_a_field_changes_the_field_and_its_function() {
+    let at = copy("field");
+    let path = "app/service/berth_service.py";
+    let old = at.read("berths", path);
+    assert!(old.contains("        self.repository = repository\n"));
+    let patch = at.patch("berths", path, &old.replace("        self.repository = repository\n", "        self.repository = repository or None\n"));
+    let review = at.review(&patch, Some("berths"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::FirstLine, "BerthService.repository"), (How::Inside, "BerthService.__init__")]);
 }
 
 #[test]

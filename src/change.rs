@@ -35,7 +35,7 @@ pub struct Change {
     pub how: How,
     /// The new path, when the change moves the file
     pub moved_to: Option<String>,
-    /// How many of the direct uses are on lines that this change edits too
+    /// How many of the direct uses, outside tests, are on lines that this change edits too
     pub changed_too: usize,
     pub breaks: Breaks,
 }
@@ -341,8 +341,13 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
     };
     // The symbol around each changed line, and whether the line with its name changed
     let mut found: BTreeMap<usize, bool> = BTreeMap::new();
+    // A line that sets a field is also a line of the function around it.
+    let function = |line: u32| -> Option<&(usize, Target)> {
+        let callable = |t: &Target| matches!(&*t.kind, "function" | "method");
+        inner.iter().filter(|(_, t)| callable(t) && (t.line..=t.end_line).contains(&line)).min_by_key(|(_, t)| t.end_line - t.line).copied()
+    };
     for line in &lines {
-        if let Some((symbol, t)) = smallest(*line) {
+        for (symbol, t) in smallest(*line).into_iter().chain(function(*line)) {
             *found.entry(*symbol).or_default() |= *line == t.line;
         }
     }
@@ -454,7 +459,10 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
             review.unused.push(answer.target);
             continue;
         }
-        let in_change = |d: &&breaks::Direct| d.hop.at.repository == repository && edited.get(&d.hop.at.file).is_some_and(|lines| lines.contains(&d.hop.at.line));
+        let in_change = |d: &&breaks::Direct| {
+            let at = &d.hop.at;
+            !at.is_test && at.repository == repository && edited.get(&at.file).is_some_and(|lines| lines.contains(&at.line))
+        };
         let changed_too = answer.direct.iter().filter(in_change).count();
         review.changes.push(Change { how, moved_to, changed_too, breaks: answer });
     }
@@ -506,7 +514,7 @@ impl Review {
         let mut out = format!("The change in {}: {}, {used}{unused}\n", self.repository, many(self.files, "file"));
         let titles = [
             (How::Removed, "REMOVED: every use breaks"),
-            (How::FirstLine, "FIRST LINE CHANGED: uses break when the name or the parameters changed"),
+            (How::FirstLine, "FIRST LINE CHANGED: uses break when the name, the parameters or the value changed"),
             (How::Inside, "CHANGED INSIDE: uses may behave differently"),
         ];
         for (how, title) in titles {

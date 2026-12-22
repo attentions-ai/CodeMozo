@@ -295,7 +295,8 @@ git. The `breaks` tool takes the same text as `patch`.
   lines of the file. A class that is taken out whole stands for everything in it. A deleted file, and
   a file that gets another path, is removed as a whole: whoever imports it breaks.
 - **First line changed.** The line with the name changed, so the name, the parameters or the value may
-  be different. CodeZen does not compare the old and the new parameters.
+  be different. CodeZen does not compare the old and the new parameters, so a comment added to that
+  line counts too. A line that sets a field is a change of the field and of the function around it.
 - **Changed inside.** Only other lines changed.
 - **The answer.** Each of these gets the answer of `breaks`: direct uses by repository with their
   proof, indirect places and tests counted by repository, and uses that are not proven. The worst kind
