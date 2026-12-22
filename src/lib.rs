@@ -20,6 +20,7 @@ pub mod lists;
 pub mod map;
 pub mod mcp;
 pub mod names;
+pub mod queues;
 pub mod responses;
 pub mod rpc;
 pub mod runs;
