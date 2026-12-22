@@ -62,7 +62,8 @@ the method and path of a web call that stayed unclear, and the name of the setti
   path that starts without one. `app.register_blueprint(bp, url_prefix="/crews")` adds the blueprint, in the same file or
   in another one, and the prefix given there comes in the place of the blueprint's own, as Flask does
   it. A blueprint that no app adds serves nothing. `app.test_client()` in a test sends its calls to the
-  app. An app of Flask is never read as a gateway that sends calls on. Two kinds of route get no call. A route with no fixed part that takes any path, as
+  app. An app of Flask is never read as a gateway that sends calls on. A route or a blueprint under another host name, as `subdomain="pilots"`, gets no call, and a test
+  that names another host, as `client.get("/", base_url=...)`, gives none. Two more kinds of route get no call. A route with no fixed part that takes any path, as
   `/<path:rest>`, because a route that was not read may take the call first. And a route that a test
   sets on an app it was given, for a call in another function: tests often share one app from a
   fixture, each test gets a new one, and each sets its own routes on it. Not read: blueprints that code adds in a loop or by name, flask-restful and flask-restx, and
