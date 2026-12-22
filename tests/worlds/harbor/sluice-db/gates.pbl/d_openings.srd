@@ -1,0 +1,5 @@
+$PBExportHeader$d_openings.srd
+release 12.5;
+datawindow(units=0 timer_interval=0 color=1073741824 )
+table(column=(type=long updatewhereclause=yes name=gate_id dbname="openings.gate_id" )
+ retrieve="PBSELECT( VERSION(400) TABLE(NAME=~"openings~" ) COLUMN(NAME=~"openings.gate_id~")WHERE(    EXP1 =~"~~~"openings~~~".~~~"opened_at~~~"~"   OP =~">~"    EXP2 =~":ad_day~" ) ) ARG(NAME = ~"ad_day~" TYPE = date) " arguments=(("ad_day", date)) )  // => table sql/schema.sql::openings; column sql/schema.sql::openings.gate_id

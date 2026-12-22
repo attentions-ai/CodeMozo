@@ -290,7 +290,9 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
     let apex_given = spellings.fingerprint();
     // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
     let mut powerbuilder: Vec<Vec<(String, String)>> = listed.par_iter().map(|(_, root, paths)| powerbuilder_sources(root, paths)).collect();
-    let pb_spellings = powerbuilder::spellings(powerbuilder.iter().flatten().map(|(_, s)| s.as_str()));
+    // A DataWindow holds no PowerScript, so it spells no name.
+    let scripts = powerbuilder.iter().flatten().filter(|(path, _)| !path.to_ascii_lowercase().ends_with(".srd"));
+    let pb_spellings = powerbuilder::spellings(scripts.map(|(_, s)| s.as_str()));
     let pb_given = format!("{:?}", pb_spellings.iter().collect::<BTreeMap<_, _>>());
     // C: the macros that tree-sitter must see through, from the `#define`s of all the code
     let c_files: Vec<&PathBuf> = listed
@@ -341,6 +343,10 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
                     // SQL in the strings of the code
                     if spec.finds_sql {
                         modules.iter_mut().for_each(|(_, module)| crate::lang::sql::find(module));
+                    }
+                    // The quoted keys of the rows that a query gives
+                    if lang == Lang::Python {
+                        modules.iter_mut().for_each(|(_, module)| crate::lang::sql::row_keys(module));
                     }
                     Ok(modules)
                 };
@@ -592,7 +598,7 @@ fn powerbuilder_sources(root: &Path, paths: &[PathBuf]) -> Vec<(String, String)>
             let kind = entry.name.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
             let name = entry.name.to_lowercase();
             let kept = [Some(key.clone()), None].into_iter().any(|at| exported.contains(&(at, name.clone())));
-            if powerbuilder::SCRIPT_KINDS.contains(&kind.as_str()) && !kept {
+            if (powerbuilder::SCRIPT_KINDS.contains(&kind.as_str()) || kind == powerbuilder::DATAWINDOW) && !kept {
                 out.push((format!("{inside}/{}", entry.name), entry.source));
             }
         }

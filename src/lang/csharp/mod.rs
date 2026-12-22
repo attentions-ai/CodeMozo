@@ -1370,6 +1370,14 @@ impl<'s> Reader<'s> {
                 {
                     return Expr { line, kind: Cast(Box::new(call), Box::new(self.hint(arg))) };
                 }
+                // Entity Framework's `modelBuilder.Entity<Ship>()`: the entity is kept beside the
+                // call, so that the table that `ToTable` names is known to be the one of `Ship`.
+                if let Some(g) = generic
+                    && children(g).into_iter().find(|n| n.kind() == "identifier").is_some_and(|id| self.text(id) == "Entity")
+                    && let [arg] = children(g).into_iter().filter(|n| n.kind() == "type_argument_list").flat_map(children).filter(|n| n.is_named()).collect::<Vec<_>>()[..]
+                {
+                    return Expr { line, kind: Other(vec![call, self.hint(arg)]) };
+                }
                 return call;
             }
             "object_creation_expression" => {
