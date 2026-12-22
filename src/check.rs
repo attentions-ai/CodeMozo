@@ -54,6 +54,8 @@ pub struct Check {
     pub breaking: usize,
     /// How many of their uses are on lines that the change edits
     pub edited: usize,
+    /// How many uses that may break are in a function that the change edits on other lines
+    pub looked_at: usize,
     /// Their uses that the change did not edit: code first, then tests
     pub left: Vec<Left>,
     /// Places in tests that use what changed and may break, as `left` has them for code
@@ -76,12 +78,19 @@ fn breaks_uses(how: How) -> bool {
 /// What the change left undone. `patch` is the text of the patches, and `here` the working folder.
 pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
     let reviews = change::reviews(db, patch, here)?;
+    let graph = breaks::Graph::load(db)?;
+    // The lines of the function that a place is in, when the map has one function of that name there
+    let function = |at: &Place| match graph.find(&format!("{}/{}::{}", at.repository, at.file, at.name))[..] {
+        [one] if !at.name.is_empty() => Some(graph.target(one)).map(|t| (t.line, t.end_line)),
+        _ => None,
+    };
     let by_name: BTreeMap<&str, &change::Review> = reviews.iter().map(|r| (&*r.repository, r)).collect();
     let mut check = Check {
         version: breaks::VERSION,
         repositories: reviews.iter().map(|r| r.repository.clone()).collect(),
         breaking: 0,
         edited: 0,
+        looked_at: 0,
         left: Vec::new(),
         tests_may: 0,
         not_proven: 0,
@@ -117,6 +126,12 @@ pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
                 continue;
             }
             let in_change = review.is_some_and(|r| r.paths.contains(&at.file));
+            // A use that only may break is looked at when the change edits its function.
+            let lines = review.filter(|_| why.is_some() && in_change).and_then(|r| r.edited.get(&at.file));
+            if lines.is_some_and(|lines| function(at).is_some_and(|(from, to)| lines.range(from..=to).next().is_some())) {
+                check.looked_at += 1;
+                continue;
+            }
             check.left.push(Left { target: target.clone(), how: change.how, at: at.clone(), sureness, in_change, why });
         }
     }
@@ -224,6 +239,10 @@ impl Check {
         if !self.left.is_empty() && self.edited > 0 {
             let are = if self.edited == 1 { "use is on a line" } else { "uses are on lines" };
             out.push_str(&format!("\n{} other {are} that the change edits.\n", self.edited));
+        }
+        if self.looked_at > 0 {
+            let are = if self.looked_at == 1 { "use that may break is in a function" } else { "uses that may break are in functions" };
+            out.push_str(&format!("\n{} {are} that the change edits.\n", self.looked_at));
         }
         if self.tests_may > 0 {
             out.push_str(&format!("\nTESTS that may break: {}. `codezen tests` lists them.\n", many(self.tests_may, "place")));

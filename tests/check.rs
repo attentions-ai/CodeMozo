@@ -152,6 +152,14 @@ fn a_caller_that_gets_another_type_back_may_break() {
     assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 1 use that the change did not edit may break.\n"), "{text}");
     assert!(text.contains("  may break (gets what it gives back), in files that the change does not touch\n    rope-app/main.go:35  main\n"), "{text}");
     assert!(text.ends_with("\nTESTS that may break: 1 place. `codezen tests` lists them.\n"), "{text}");
+
+    // The app now reads the knot in another way, on the line below the call. The change edits the
+    // function of the use, so the use is looked at and not listed.
+    let app = at.patch(APP.0, APP.1, "r.Pay(3)", "r.Pay(4)");
+    let both = at.check(&(at.patch(KIT.0, KIT.1, "func Bowline() Knot {", "func Bowline() *Knot {") + &app));
+    assert!(both.left.is_empty(), "{:?}", places(&both));
+    assert_eq!(both.looked_at, 1);
+    assert!(both.text(false).contains("\n1 use that may break is in a function that the change edits.\n"), "{}", both.text(false));
 }
 
 #[test]

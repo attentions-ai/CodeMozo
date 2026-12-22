@@ -381,7 +381,8 @@ leaves the ones in another file or another repository. The check is the second t
   its name can be listed as left when only those lines changed.
 - **What may break.** For a function that gives back another type, the map proves who calls it
   and not who reads the part that changed. Those callers are listed apart, as uses that may
-  break. In tests they are only counted, because many tests call the same thing.
+  break. One of them is looked at, and only counted, when the change edits another line of its
+  function. In tests they are only counted, because many tests call the same thing.
 - **The answer is short.** The places of one file stand on one row, as the file and its lines.
   Code comes first and tests last. Twelve rows are listed and the rest are counted; `--all` lists
   them. When nothing is left, the answer is one line. Uses of a name that only may mean what
