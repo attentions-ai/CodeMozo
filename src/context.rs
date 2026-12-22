@@ -81,7 +81,7 @@ pub struct LeftOut {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Shown {
-    /// definition, breaks, runs, tied, test or not_proven
+    /// definition, change, breaks, runs, tied, test or not_proven
     pub part: &'static str,
     pub repository: String,
     pub file: String,
@@ -394,7 +394,8 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
             last_how = Some(how);
             let t = &subject.answer.target;
             let named = if t.kind == "module" || t.name.is_empty() { format!("file {}/{}", t.repository, t.file) } else { format!("{} {}  {}/{}:{}", t.kind, t.name, t.repository, t.file, t.line) };
-            if !out.add("changes", 1, &format!("{title}  {named}\n"), Vec::new()) {
+            let place = Shown { part: "change", repository: t.repository.clone(), file: t.file.clone(), line: t.line };
+            if !out.add("changes", 1, &format!("{title}  {named}\n"), vec![place]) {
                 continue;
             }
         }
