@@ -2,11 +2,16 @@
 
 pub mod ask;
 pub mod breaks;
+pub mod cache;
+pub mod change;
 pub mod clients;
 pub mod facts;
+pub mod fast;
 pub mod format;
+pub mod fresh;
 pub mod graphql;
 pub mod hook;
+pub mod index;
 pub mod install;
 pub mod lang;
 pub mod link;
@@ -19,9 +24,11 @@ pub mod rpc;
 pub mod runs;
 pub mod score;
 pub mod settings;
+pub mod status;
 pub mod store;
 pub mod tables;
 pub mod text;
+pub mod timing;
 pub mod types;
 pub mod view;
 pub mod web;

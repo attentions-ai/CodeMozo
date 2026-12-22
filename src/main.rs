@@ -2,8 +2,12 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{hook, install, link, mcp, score, store, view, world};
+use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, view, world};
 use std::path::PathBuf;
+
+/// A quicker allocator: the linker makes and drops many small values.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Reads many repositories together and says what breaks when you change something.
 #[derive(Parser)]
@@ -17,18 +21,21 @@ struct Cli {
 enum Command {
     /// Read repositories and write the map
     Index {
-        /// A repository, or a folder of repositories
-        #[arg(required = true)]
+        /// A repository, or a folder of repositories. Without one: the folders that the map was made from
         folders: Vec<PathBuf>,
         /// Read only repositories whose name starts with this
-        #[arg(long, default_value = "")]
-        only: String,
+        #[arg(long)]
+        only: Option<String>,
         /// The file to write
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
         /// Your answers about addresses that are not in the code. The file does not have to exist.
         #[arg(long, default_value = "codezen.answers.toml")]
         answers: PathBuf,
+        /// Read every file again, and keep nothing for the next time. Without it, what each file
+        /// says is kept next to the map, and only files that changed are read again
+        #[arg(long)]
+        read_all: bool,
     },
     /// Show addresses that are not in the code, and ask where they go. Every answer is optional.
     Ask {
@@ -43,9 +50,23 @@ enum Command {
         json: bool,
     },
     /// Say what breaks when you change something, in every repository, and why
+    ///
+    /// Ask about one thing by its name, or about a whole change with --patch:
+    /// `git diff main...HEAD | codezen breaks --patch -` for the commits of a branch, and
+    /// `git diff HEAD | codezen breaks --patch -` for the working folder. The map must be of the
+    /// code before the change.
     Breaks {
         /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
-        name: String,
+        #[arg(required_unless_present = "patch")]
+        name: Option<String>,
+        /// A change to ask about, as a patch that `git diff` wrote: a file, or `-` for standard
+        /// input. The answer is everything that the change removes or touches, and what uses it
+        #[arg(long, conflicts_with = "name")]
+        patch: Option<PathBuf>,
+        /// The repository that the patch is of. Without it: the one that the working folder is
+        /// in, or the only one that has the files of the patch
+        #[arg(long, requires = "patch")]
+        repository: Option<String>,
         /// The map to read
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
@@ -58,6 +79,19 @@ enum Command {
         /// Show every place, however many there are
         #[arg(long)]
         all: bool,
+    },
+    /// Say how far to trust the map: when it was made, whether the code changed since, what was
+    /// read, how sure the links are, and what stayed open
+    Status {
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// The file that keeps your answers
+        #[arg(long, default_value = "codezen.answers.toml")]
+        answers: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Write one web page that shows the whole map. It works offline.
     View {
@@ -169,19 +203,22 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
     Ok(())
 }
 
-fn many<'a>(n: usize, one: &'a str, more: &'a str) -> &'a str {
-    if n == 1 { one } else { more }
-}
+/// How the command says to make the map again
+const AGAIN: &str = "Run `codezen index` again";
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Index { folders, only, map, answers } => {
-            let answers = Answers::load(&answers)?;
-            let made = link::link(&world::load(&folders, &only)?, &answers)?;
+        Command::Index { folders, only, map, answers, read_all } => {
+            // With no folder, the map is made again from the folders it was made from.
+            let (folders, only) = match (folders.is_empty(), index::asked_before(&map)) {
+                (false, _) => (folders, only.unwrap_or_default()),
+                (true, Some(before)) => (before.folders, only.unwrap_or(before.only)),
+                (true, None) => anyhow::bail!("give a repository, or a folder of repositories"),
+            };
+            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
-            store::save(&made, &map)?;
             let broken = made.files.iter().filter(|f| f.has_errors).count();
             println!(
                 "{} repositories, {} files, {} symbols, {} links, {} unresolved uses",
@@ -195,19 +232,12 @@ fn main() -> Result<()> {
                 println!("{broken} files have syntax that could not be read in full");
             }
             println!("Wrote {}", map.display());
+            if let Some(files) = files.filter(|f| f.kept > 0) {
+                println!("{} files did not change and were not read again, {} were read", files.kept, files.read);
+            }
             let databases = made.questions.iter().filter(|q| q.name == codezen::tables::DATABASE).count();
             let addresses = made.questions.len() - databases;
-            let said = match (addresses, databases) {
-                (0, 0) => None,
-                (a, 0) => Some(format!("{a} {} not in the code", if a == 1 { "address is" } else { "addresses are" })),
-                (0, d) => Some(format!("For {d} {}, which database is used is not in the code", many(d, "repository", "repositories"))),
-                (a, d) => Some(format!(
-                    "{a} {} and the database of {d} {} are not in the code",
-                    many(a, "address", "addresses"),
-                    many(d, "repository", "repositories")
-                )),
-            };
-            if let Some(said) = said {
+            if let Some(said) = status::not_in_code(addresses, databases) {
                 println!("{said}. If you know them, run `codezen ask`");
             }
         }
@@ -230,8 +260,32 @@ fn main() -> Result<()> {
                 println!("Nothing changed");
             }
         }
-        Command::Breaks { name, map, json, proof, all } => {
+        Command::Breaks { name, patch, repository, map, json, proof, all } => {
             let db = store::open(&map)?;
+            // The answer comes from the map as it is. When the code changed since, it says so first.
+            let fresh = fresh::check(&db);
+            if let Some(patch) = patch {
+                let text = if patch.as_os_str() == "-" {
+                    std::io::read_to_string(std::io::stdin().lock())?
+                } else {
+                    std::fs::read_to_string(&patch).with_context(|| format!("cannot read {}", patch.display()))?
+                };
+                let review = change::review(&db, &text, repository.as_deref(), &std::env::current_dir()?)?;
+                if json {
+                    let mut answer = serde_json::to_value(&review)?;
+                    answer["map"] = fresh.json(AGAIN);
+                    serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+                } else {
+                    // The working folder of a change that is not committed is newer than the map,
+                    // and the patch is placed all the same, so the warning comes after the answer.
+                    print!("{}", review.text(Show { all, proof }));
+                    if let Some(warning) = fresh.warning(AGAIN) {
+                        println!("\n{warning}");
+                    }
+                }
+                return Ok(());
+            }
+            let name = name.unwrap_or_default();
             let graph = Graph::load(&db)?;
             let found = graph.find(&name);
             let [target] = found[..] else {
@@ -258,9 +312,22 @@ fn main() -> Result<()> {
             };
             let answer = graph.breaks(&db, target)?;
             if json {
+                let mut answer = serde_json::to_value(&answer)?;
+                answer["map"] = fresh.json(AGAIN);
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
+                if let Some(warning) = fresh.warning(AGAIN) {
+                    println!("{warning}\n");
+                }
                 print!("{}", answer.text(Show { all, proof }));
+            }
+        }
+        Command::Status { map, answers, json } => {
+            let status = status::status(&map, &answers)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &status)?;
+            } else {
+                print!("{}", status.text(AGAIN, "If you know them, run `codezen ask`"));
             }
         }
         Command::View { map, page } => {
@@ -270,7 +337,11 @@ fn main() -> Result<()> {
             println!("It holds the names of your code, so share it only with people who may see them");
         }
         Command::Links { map, kind } => {
-            let links = store::links(&store::open(&map)?, &kind)?;
+            let db = store::open(&map)?;
+            if let Some(warning) = fresh::check(&db).warning(AGAIN) {
+                eprintln!("{warning}");
+            }
+            let links = store::links(&db, &kind)?;
             serde_json::to_writer(std::io::stdout().lock(), &links)?;
         }
         Command::Mcp { map } => {

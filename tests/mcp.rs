@@ -109,7 +109,10 @@ fn breaks_answers_like_the_command() {
     assert_eq!(harbor.ok("breaks", json!({ "name": "book_berth" })), answer.text(Show::default()));
     let proof = Show { proof: true, all: false };
     assert_eq!(harbor.ok("breaks", json!({ "name": "book_berth", "proof": true })), answer.text(proof));
-    let json: Value = serde_json::from_str(&harbor.ok("breaks", json!({ "name": "book_berth", "json": true }))).unwrap();
+    let mut json: Value = serde_json::from_str(&harbor.ok("breaks", json!({ "name": "book_berth", "json": true }))).unwrap();
+    // The answer in JSON also says whether the code changed since the map was made.
+    let map = json.as_object_mut().unwrap().remove("map").unwrap();
+    assert_eq!(map["stale"], false);
     assert_eq!(json, serde_json::to_value(&answer).unwrap());
 }
 
@@ -191,7 +194,8 @@ fn status_says_what_the_map_holds() {
     let text = harbor.ok("status", json!({}));
     let c = harbor.counts();
     assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, bell-go", c.repositories)), "{text}");
-    assert!(text.contains(&format!("{} links ({} between repositories)", c.links, c.between)), "{text}");
+    assert!(text.contains(&format!("{} symbols, {} links: ", c.symbols, c.links)), "{text}");
+    assert!(text.contains(&format!("likely, {} between repositories", c.between)), "{text}");
     // The harbor has addresses and databases that the code does not say, as `codezen index` words them.
     let asked = store::questions(&store::open(&harbor.folder.join(store::FILE)).unwrap()).unwrap();
     let databases = asked.iter().filter(|q| q.name == "database").count();
@@ -250,7 +254,11 @@ fn index_and_view_write_their_files_in_the_working_folder() {
     harbor.ok("view", json!({}));
     assert!(harbor.folder.join("codezen.html").is_file());
 
-    let (text, failed) = harbor.call("index", json!({ "folders": [] }));
+    // Without folders it reads the folders of the last time, and only what changed.
+    let text = harbor.ok("index", json!({ "folders": [] }));
+    assert!(text.starts_with("1 repositories") && text.contains("were not read again, 0 were read"), "{text}");
+    // A map that is not there yet needs them.
+    let (text, failed) = harbor.call("index", json!({ "map": "other.db" }));
     assert!(failed && text.contains("folders"), "{text}");
 
     // Its own files it makes again.

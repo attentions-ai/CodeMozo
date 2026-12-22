@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 /// The name of the map when nobody gives another
 pub const FILE: &str = "codezen.db";
@@ -36,6 +36,7 @@ CREATE TABLE file (
     path TEXT NOT NULL,
     is_test INTEGER NOT NULL,
     has_errors INTEGER NOT NULL,
+    kind TEXT NOT NULL,
     UNIQUE (repository, path)
 );
 CREATE TABLE symbol (
@@ -83,6 +84,16 @@ CREATE TABLE question_use (
 );
 CREATE TABLE question_choice (question INTEGER NOT NULL REFERENCES question, answer TEXT NOT NULL);
 CREATE TABLE alias (symbol INTEGER NOT NULL REFERENCES symbol, name TEXT NOT NULL);
+CREATE TABLE made (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE root (repository INTEGER PRIMARY KEY REFERENCES repository, path TEXT NOT NULL);
+CREATE TABLE source (
+    repository INTEGER NOT NULL REFERENCES repository,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    hash TEXT,
+    PRIMARY KEY (repository, path)
+) WITHOUT ROWID;
 ";
 
 const INDEXES: &str = "
@@ -119,10 +130,10 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         // The files are numbered from 0 with no gap. A Rust module written inside a file is no
         // file, and the map gives its symbols and links to the file.
         let mut file_number = vec![0i64; map.files.len()];
-        let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?)")?;
+        let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?, ?)")?;
         for (next, (id, f)) in map.files.iter().enumerate().filter(|(_, f)| !f.part).enumerate() {
             file_number[id] = next as i64;
-            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
+            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors, f.kind])?;
         }
         let file_number = |f: usize| file_number[f];
         // The symbols are numbered from 0 with no gap. A Go part of a type has the number of the type.
@@ -161,6 +172,26 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         let mut add = tx.prepare("INSERT INTO alias VALUES (?, ?)")?;
         for (symbol, name) in &map.aliases {
             add.execute(params![number(*symbol), name])?;
+        }
+        // When the map was made, from what, and how each file was then
+        let mut add = tx.prepare("INSERT INTO made VALUES (?, ?)")?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        add.execute(params!["at", now.to_string()])?;
+        add.execute(params!["by", env!("CARGO_PKG_VERSION")])?;
+        if let Some(asked) = &map.asked {
+            let folders: Vec<String> = asked.folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+            add.execute(params!["folders", serde_json::to_string(&folders)?])?;
+            add.execute(params!["only", asked.only])?;
+            add.execute(params!["answers", asked.answers.to_string_lossy()])?;
+            add.execute(params!["answers_hash", asked.answers_hash])?;
+        }
+        let mut add = tx.prepare("INSERT INTO root VALUES (?, ?)")?;
+        for (repo, root) in map.roots.iter().enumerate() {
+            add.execute(params![repo as i64, root.to_string_lossy()])?;
+        }
+        let mut add = tx.prepare("INSERT OR REPLACE INTO source VALUES (?, ?, ?, ?, ?)")?;
+        for s in &map.sources {
+            add.execute(params![s.repo as i64, s.path, s.size as i64, s.modified, s.hash])?;
         }
         let mut add = tx.prepare("INSERT INTO question VALUES (?, ?, ?)")?;
         let mut add_use = tx.prepare("INSERT INTO question_use VALUES (?, ?, ?, ?)")?;
@@ -286,6 +317,28 @@ pub fn questions(db: &Connection) -> Result<Vec<SavedQuestion>> {
         out.push(SavedQuestion { repository, name, uses, choices });
     }
     Ok(out)
+}
+
+/// What `index` was asked to read when it made this map
+pub fn asked(db: &Connection) -> Result<Option<crate::map::Asked>> {
+    let mut find = db.prepare("SELECT value FROM made WHERE name = ?")?;
+    let mut value = |name: &str| -> Result<Option<String>> {
+        let mut rows = find.query_map([name], |r| r.get(0))?;
+        Ok(rows.next().transpose()?)
+    };
+    let Some(folders) = value("folders")? else { return Ok(None) };
+    let folders: Vec<String> = serde_json::from_str(&folders)?;
+    Ok(Some(crate::map::Asked {
+        folders: folders.into_iter().map(PathBuf::from).collect(),
+        only: value("only")?.unwrap_or_default(),
+        answers: value("answers")?.map(PathBuf::from).unwrap_or_default(),
+        answers_hash: value("answers_hash")?.unwrap_or_default(),
+    }))
+}
+
+/// When the map was made, in seconds since 1970
+pub fn made_at(db: &Connection) -> Option<u64> {
+    db.query_row("SELECT value FROM made WHERE name = 'at'", [], |r| r.get::<_, String>(0)).ok()?.parse().ok()
 }
 
 pub fn repositories(db: &Connection) -> Result<Vec<String>> {

@@ -221,6 +221,25 @@ impl Graph {
         }
     }
 
+    pub fn repositories(&self) -> &[String] {
+        &self.repos
+    }
+
+    /// The file at this path of a repository
+    pub fn file_in(&self, repository: &str, path: &str) -> Option<usize> {
+        (0..self.files.len()).find(|f| self.files[*f].path == path && self.repos[self.files[*f].repo] == repository)
+    }
+
+    /// Everything that a file defines, and the file itself
+    pub fn symbols_in(&self, file: usize) -> Vec<usize> {
+        (0..self.symbols.len()).filter(|s| self.symbols[*s].file == file).collect()
+    }
+
+    /// The class or the like that a symbol is in
+    pub fn parent(&self, symbol: usize) -> Option<usize> {
+        self.symbols[symbol].parent
+    }
+
     /// Everything that `text` can mean: a name, `file.py::name`, `file.py:line` or `file.py`, with
     /// a file in any language that the map reads. A path of a file that the map does not hold is a
     /// name, as `Ship.go` for the method `go`.
@@ -592,7 +611,7 @@ const MOST: usize = 6;
 /// Names in one line. Leaving out just one saves nothing, so a way of this many is shown whole.
 const LONGEST: usize = 4;
 
-fn said(how: &Hop) -> String {
+pub(crate) fn said(how: &Hop) -> String {
     let name = &how.uses;
     match &*how.how {
         _ if how.through_parent => format!("uses {name} through its parent class"),
@@ -612,7 +631,7 @@ fn said(how: &Hop) -> String {
     }
 }
 
-fn who(p: &Place) -> String {
+pub(crate) fn who(p: &Place) -> String {
     if p.name.is_empty() { "the top of the file".into() } else { p.name.clone() }
 }
 

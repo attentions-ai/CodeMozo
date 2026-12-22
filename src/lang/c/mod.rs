@@ -200,6 +200,13 @@ pub struct Macros {
 }
 
 impl Macros {
+    /// The same text for the same macros, whatever order they were found in. A file's facts are
+    /// kept until this changes.
+    pub fn fingerprint(&self) -> String {
+        let all: std::collections::BTreeMap<&String, &Vec<Define>> = self.all.iter().collect();
+        format!("{all:?}")
+    }
+
     /// The macros that a file sees: those of the headers, and its own, which no other file sees
     fn with(&self, source: &str) -> Option<Macros> {
         let own = defines(source);

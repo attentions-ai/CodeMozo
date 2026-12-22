@@ -17,7 +17,7 @@ use crate::format::Image;
 use crate::map::{Link, LinkKind, MapSymbol, Unresolved};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{FileId, RepoId, clean, join};
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Followed {
@@ -300,7 +300,7 @@ pub fn follow(n: &Names, files: usize, symbols: usize, services: &HashMap<(usize
     };
     let config_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // The folders that each Dockerfile's image is built from, as the services built with it say
-    let mut contexts: HashMap<usize, Vec<(Folder, Vec<Step>)>> = HashMap::new();
+    let mut contexts: HashMap<usize, Vec<(Folder, Vec<Step>)>> = HashMap::default();
     for (at, config) in configs.iter().enumerate() {
         for service in &config.config.services {
             let (Some(context), Some(dockerfile)) = (&service.context, &service.dockerfile) else { continue };

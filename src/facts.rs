@@ -1,16 +1,18 @@
 //! What a reader finds in one source file. Nothing here says what a name means:
 //! that is the linker's job.
 
+use serde::{Deserialize, Serialize};
+
 pub type Line = u32;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Expr {
     /// The line of the part that matters: for `a.b(...)` it is the line of `b`.
     pub line: Line,
     pub kind: ExprKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ExprKind {
     Name(String),
     Attr(Box<Expr>, String),
@@ -210,25 +212,25 @@ impl Expr {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Value(Expr),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     List,
     Dict,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CompPart {
     For(Expr, Expr),
     If(Expr),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Arg {
     pub name: Option<String>,
     /// `*value` or `**value`
@@ -236,7 +238,7 @@ pub struct Arg {
     pub value: Expr,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
     pub line: Line,
@@ -246,7 +248,7 @@ pub struct Param {
     pub spread: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
     pub line: Line,
@@ -258,7 +260,7 @@ pub struct Function {
     pub doc: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Class {
     pub name: String,
     pub line: Line,
@@ -269,7 +271,7 @@ pub struct Class {
     pub doc: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Imported {
     pub name: String,
     /// The name it gets in this file
@@ -277,7 +279,7 @@ pub struct Imported {
     pub line: Line,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Stmt {
     /// `import a.b` or `import a.b as c`
     Import { dotted: String, known_as: Option<String>, line: Line },
@@ -313,14 +315,14 @@ pub const PASSES_ON: usize = 1 << 16;
 /// `part of 'ship.dart'`: this file sees all that the other one sees, its imports too.
 pub const SHARES_SCOPE: usize = (1 << 16) + 1;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catch {
     pub error: Option<Expr>,
     pub known_as: Option<String>,
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Module {
     pub body: Vec<Stmt>,
     pub doc: Option<String>,
@@ -361,13 +363,14 @@ pub struct Module {
     /// Columns that SQL in the file names
     pub columns: Vec<ColumnUse>,
     /// The tool that wrote the file, as its first lines say, when CodeZen reads that tool's code its own way
+    #[serde(skip)]
     pub made_by: Option<&'static str>,
     /// The contract that a tool wrote the file from, as its first lines say: `// source: harbor/ship.proto`
     pub made_from: Option<String>,
 }
 
 /// A database table or view that a file defines
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableDef {
     /// As written, with its schema if it has one, as `harbor.berths`
     pub name: String,
@@ -376,7 +379,7 @@ pub struct TableDef {
 }
 
 /// A database table that SQL names
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableUse {
     /// As written, with its schema if it has one
     pub name: String,
@@ -385,7 +388,7 @@ pub struct TableUse {
 }
 
 /// A column of a database table that a file defines
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnDef {
     /// The table, as written
     pub table: String,
@@ -394,7 +397,7 @@ pub struct ColumnDef {
 }
 
 /// A column that SQL names. Which table it is in depends on the tables around it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnUse {
     pub name: String,
     /// The tables it can be in, as written: those of the innermost query first, then those of the
@@ -409,7 +412,7 @@ pub struct ColumnUse {
     pub how: TableHow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TableHow {
     Read,
     /// `INSERT`, `UPDATE` or `DELETE`
@@ -421,7 +424,7 @@ pub enum TableHow {
 }
 
 /// The shallow tier: a name that a file uses or binds
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Use {
     pub name: String,
     pub line: Line,
@@ -430,7 +433,7 @@ pub struct Use {
     pub args: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum How {
     /// `name(...)`
     Call,

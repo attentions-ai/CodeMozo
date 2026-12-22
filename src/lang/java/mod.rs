@@ -104,6 +104,19 @@ pub struct Spellings {
     exact: HashSet<String>,
 }
 
+impl Spellings {
+    /// The same text for the same spellings, whatever order they were found in. A file's facts
+    /// are kept until this changes.
+    pub fn fingerprint(&self) -> String {
+        use std::collections::{BTreeMap, BTreeSet};
+        fn sorted(names: &HashMap<String, String>) -> BTreeMap<&String, &String> {
+            names.iter().collect()
+        }
+        let exact: BTreeSet<&String> = self.exact.iter().collect();
+        format!("{:?} {:?} {:?} {exact:?}", sorted(&self.classes), sorted(&self.methods), sorted(&self.fields))
+    }
+}
+
 /// The classes of Apex itself, written as Salesforce writes them: no name in the code changes them.
 const APEX_TYPES: &[&str] = &[
     "List", "Map", "Set", "String", "Integer", "Long", "Decimal", "Double", "Boolean", "Date", "Datetime", "Time", "Id",

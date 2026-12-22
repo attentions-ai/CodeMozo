@@ -24,7 +24,8 @@ use crate::map::{Link, LinkKind};
 use crate::names::{Def, Kind, Names, Step, SymId, Target};
 use crate::settings::{AskAt, ShapeAt};
 use crate::world::{FileId, RepoId};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use crate::fast::HashMap;
 
 const MARKED: &str = "this mark says that the function answers the field";
 const ASKS: &str = "the document asks for the field";
@@ -242,7 +243,7 @@ fn answered(n: &Names, schemas: &Schemas, file: FileId, f: &Function, class: &[M
 
 pub fn follow(n: &Names, shapes: &[ShapeAt], asks: &[AskAt]) -> Followed {
     let configs = &n.world.configs;
-    let mut schemas = Schemas { n, shapes, fields: HashMap::new(), homes: BTreeSet::new() };
+    let mut schemas = Schemas { n, shapes, fields: HashMap::default(), homes: BTreeSet::new() };
     for (at, shape) in shapes.iter().enumerate().filter(|(_, s)| configs[s.config].format == Format::GraphQl) {
         schemas.homes.insert(configs[shape.config].repo);
         for (i, field) in shape.shape.fields.iter().enumerate() {
@@ -254,7 +255,7 @@ pub fn follow(n: &Names, shapes: &[ShapeAt], asks: &[AskAt]) -> Followed {
         return out;
     }
     // The functions that answer each field
-    let mut answers: HashMap<SymId, Vec<(SymId, Step)>> = HashMap::new();
+    let mut answers: HashMap<SymId, Vec<(SymId, Step)>> = HashMap::default();
     for (id, s) in n.symbols.iter().enumerate().filter(|(_, s)| matches!(s.kind, Kind::Function | Kind::Method)) {
         let of_class = |p: SymId| n.symbols[p].defs.iter().find_map(|d| match d {
             Def::Class(c) => Some(c.decorators.iter().filter_map(mark).collect::<Vec<_>>()),

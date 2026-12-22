@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Answers};
 use crate::breaks::{Graph, Show, Target};
 use crate::map::LinkKind;
-use crate::{link, store, tables, view, world};
+use crate::{change, fresh, index, status, store, tables, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -20,11 +20,15 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "CodeZen reads many repositories together, in many languages, and makes one map of them. \
 It answers: if I change this function, class, method or file, what breaks, in every repository, and why? \
 Call `status` first. Without a map, make one with `index`. Then call `breaks` before you change something \
-that other code may use. DIRECT uses can break when the name or the parameters change, INDIRECT places \
+that other code may use. When an answer starts with \"The map is older than the code\", run `index` again: \
+it reads only the files that changed. DIRECT uses can break when the name or the parameters change, INDIRECT places \
 may behave differently, and NOT PROVEN uses could be this one, so look at them yourself. Every link keeps \
 the lines that prove it, and says whether it is certain or likely. CodeZen never guesses by name alone.";
 
 const ANSWERS: &str = "codezen.answers.toml";
+
+/// How a tool says to make the map again
+const AGAIN: &str = "Run the `index` tool again";
 const PAGE: &str = "codezen.html";
 
 /// What `map` means in every tool that reads the map
@@ -162,36 +166,30 @@ impl Server {
                 }
             },
         };
-        let db = store::open(&map)?;
-        let c = store::counts(&db)?;
-        let repos = store::repositories(&db)?;
-        let mut out = format!("Map: {}\nMade {} ago\n", map.display(), store::age(&map));
-        out.push_str(&format!("{} repositories: {}\n", repos.len(), repos.join(", ")));
-        out.push_str(&format!(
-            "{} files, {} symbols, {} links ({} between repositories), {} unresolved uses\n",
-            c.files, c.symbols, c.links, c.between, c.unresolved
-        ));
-        if c.unreadable > 0 {
-            out.push_str(&format!("{} files have syntax that could not be read in full\n", c.unreadable));
+        let status = status::status(&map, &self.answers(args, &map)?)?;
+        if flag(args, "json")? {
+            return Ok(serde_json::to_string(&status)?);
         }
-        let open = self.open_questions(&db, &self.answers(args, &map)?)?;
-        out.push_str(&not_in_code(open.iter().map(|q| q.name.as_str())));
-        out.push_str("Run `index` again after the code changes, or the answers are about the old code\n");
-        Ok(out)
+        Ok(status.text(AGAIN, "The `questions` tool lists them"))
+    }
+
+    /// The warning that goes before an answer in text when the code changed since the map was made
+    fn older(db: &rusqlite::Connection) -> String {
+        fresh::check(db).warning(AGAIN).map(|w| format!("{w}\n\n")).unwrap_or_default()
     }
 
     fn index(&self, args: &Value) -> Result<String> {
         let folders: Vec<PathBuf> = texts(args, "folders")?.iter().map(|f| self.path(f)).collect();
-        if folders.is_empty() {
-            bail!("`folders` needs a repository, or a folder of repositories");
-        }
-        let only = text(args, "only")?.unwrap_or("");
         // A new map goes into the working folder. It never replaces a map further up by surprise.
         let map = self.named_map(args)?.unwrap_or_else(|| self.here.join(store::FILE));
         may_write(&map, ".db", store::is_map)?;
-        let answers = Answers::load(&self.answers(args, &map)?)?;
-        let made = link::link(&world::load(&folders, only)?, &answers)?;
-        store::save(&made, &map)?;
+        // With no folder, the map is made again from the folders it was made from.
+        let (folders, only) = match (folders.is_empty(), index::asked_before(&map)) {
+            (false, _) => (folders, text(args, "only")?.unwrap_or("").to_string()),
+            (true, Some(before)) => (before.folders, text(args, "only")?.map_or(before.only, str::to_string)),
+            (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
+        };
+        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true)?;
         let mut out = String::new();
         for repo in answers.not_read(&made.repos) {
             out.push_str(&format!("An answer names {repo}, but no repository with that name was read\n"));
@@ -209,18 +207,21 @@ impl Server {
             out.push_str(&format!("{broken} files have syntax that could not be read in full\n"));
         }
         out.push_str(&format!("Wrote {}\n", map.display()));
+        if let Some(files) = files.filter(|f| f.kept > 0) {
+            out.push_str(&format!("{} files did not change and were not read again, {} were read\n", files.kept, files.read));
+        }
         out.push_str(&not_in_code(made.questions.iter().map(|q| q.name.as_str())));
         Ok(out)
     }
 
     fn find(&self, args: &Value) -> Result<String> {
         let name = needed(args, "name")?;
-        let (_, graph) = self.graph(args)?;
+        let (db, graph) = self.graph(args)?;
         let found: Vec<Target> = graph.find(name).into_iter().map(|s| graph.target(s)).collect();
+        let mut out = Server::older(&db);
         if found.is_empty() {
-            return Ok(format!("{}\n", nothing(&graph, name)));
+            return Ok(format!("{out}{}\n", nothing(&graph, name)));
         }
-        let mut out = String::new();
         for t in &found {
             let what = if t.name.is_empty() { "the whole file" } else { &t.name };
             out.push_str(&format!(
@@ -237,8 +238,20 @@ impl Server {
     }
 
     fn breaks(&self, args: &Value) -> Result<String> {
-        let name = needed(args, "name")?;
         let show = Show { all: flag(args, "all")?, proof: flag(args, "proof")? };
+        if let Some(patch) = text(args, "patch")? {
+            let db = store::open(&self.map_to_read(args)?)?;
+            let review = change::review(&db, patch, text(args, "repository")?, &self.here)
+                .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+            if flag(args, "json")? {
+                let mut answer = serde_json::to_value(&review)?;
+                answer["map"] = fresh::check(&db).json(AGAIN);
+                return Ok(serde_json::to_string(&answer)?);
+            }
+            let older = fresh::check(&db).warning(AGAIN).map(|w| format!("\n{w}\n")).unwrap_or_default();
+            return Ok(review.text(show).replace("(--all shows them)", "(`all` shows them)") + &older);
+        }
+        let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
         let (db, graph) = self.graph(args)?;
         let found = graph.find(name);
         match found[..] {
@@ -246,14 +259,16 @@ impl Server {
             [target] => {
                 let answer = graph.breaks(&db, target)?;
                 if flag(args, "json")? {
+                    let mut answer = serde_json::to_value(&answer)?;
+                    answer["map"] = fresh::check(&db).json(AGAIN);
                     Ok(serde_json::to_string(&answer)?)
                 } else {
-                    Ok(answer.text(show).replace("(--all shows them)", "(`all` shows them)"))
+                    Ok(Server::older(&db) + &answer.text(show).replace("(--all shows them)", "(`all` shows them)"))
                 }
             }
             _ => {
                 let all: Vec<Target> = found.iter().map(|s| graph.target(*s)).collect();
-                let mut out = format!("{name} can be any of these. Ask again with one of them:\n");
+                let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&db));
                 for t in &all {
                     out.push_str(&format!("  {}\n", asked(&all, t)));
                 }
@@ -270,14 +285,16 @@ impl Server {
         }
         let limit = number(args, "limit", 100)?;
         let offset = number(args, "offset", 0)?;
-        let mut links = store::links(&store::open(&self.map_to_read(args)?)?, &kinds)?;
+        let db = store::open(&self.map_to_read(args)?)?;
+        let mut links = store::links(&db, &kinds)?;
         if let Some(path) = text(args, "path")? {
             links.retain(|l| l.from.contains(path) || l.to.contains(path));
         }
         let total = links.len();
         let page: Vec<_> = links.into_iter().skip(offset).take(limit).collect();
         let next = (offset + page.len() < total).then_some(offset + page.len());
-        Ok(serde_json::to_string(&json!({ "total": total, "offset": offset, "next_offset": next, "links": page }))?)
+        let map = fresh::check(&db).json(AGAIN);
+        Ok(serde_json::to_string(&json!({ "total": total, "offset": offset, "next_offset": next, "links": page, "map": map }))?)
     }
 
     fn open_questions(&self, db: &rusqlite::Connection, answers: &Path) -> Result<Vec<store::SavedQuestion>> {
@@ -290,11 +307,13 @@ impl Server {
     fn questions(&self, args: &Value) -> Result<String> {
         let map = self.map_to_read(args)?;
         let answers = self.answers(args, &map)?;
-        let questions = self.open_questions(&store::open(&map)?, &answers)?;
+        let db = store::open(&map)?;
+        let questions = self.open_questions(&db, &answers)?;
         if questions.is_empty() {
-            return Ok("Every address and every database that the code uses is in the code, or has an answer\n".into());
+            let older = Server::older(&db);
+            return Ok(format!("{older}Every address and every database that the code uses is in the code, or has an answer\n"));
         }
-        Ok(serde_json::to_string(&json!({ "answers": answers, "questions": questions }))?)
+        Ok(serde_json::to_string(&json!({ "answers": answers, "questions": questions, "map": fresh::check(&db).json(AGAIN) }))?)
     }
 
     fn answer(&self, args: &Value) -> Result<String> {
@@ -345,18 +364,7 @@ fn may_write(path: &Path, ending: &str, made_by_codezen: impl Fn(&Path) -> bool)
 /// web calls, and the database of a repository's SQL. Nothing when there is none.
 fn not_in_code<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let (databases, addresses): (Vec<&str>, Vec<&str>) = names.partition(|n| *n == tables::DATABASE);
-    let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
-    let said = match (addresses.len(), databases.len()) {
-        (0, 0) => return String::new(),
-        (a, 0) => format!("{} not in the code", many(a, "address is", "addresses are")),
-        (0, d) => format!("For {}, which database is used is not in the code", many(d, "repository", "repositories")),
-        (a, d) => format!(
-            "{} and the database of {} are not in the code",
-            many(a, "address", "addresses"),
-            many(d, "repository", "repositories")
-        ),
-    };
-    format!("{said}. The `questions` tool lists them\n")
+    status::not_in_code(addresses.len(), databases.len()).map(|said| format!("{said}. The `questions` tool lists them\n")).unwrap_or_default()
 }
 
 /// How to ask for one of the things that a name can mean
@@ -452,30 +460,39 @@ fn tools() -> Value {
         {
             "name": "status",
             "title": "Where the map is",
-            "description": "Where the map is, how old it is, and what it holds: repositories, files, symbols and links. \
+            "description": "How far to trust the map: where it is, when it was made, whether the code changed since \
+                and in which repositories, the files read in each language and format, how many links are certain \
+                and how many likely, the main reasons of unresolved uses, and the questions that wait for an answer. \
                 Call it first. It says how to make a map when there is none.",
-            "inputSchema": { "type": "object", "properties": { "map": map, "answers": answers } },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "map": map,
+                    "answers": answers,
+                    "json": { "type": "boolean", "description": "Answer in JSON, with the same numbers" },
+                },
+            },
             "annotations": looks,
         },
         {
             "name": "index",
             "title": "Make the map",
             "description": "Reads the code of repositories, in every language that CodeZen knows, and writes the map, codezen.db. A folder that holds .git is one \
-                repository, and any other folder is a folder of repositories. Run it again after the code changes. \
-                It reads the code and never runs or changes it.",
+                repository, and any other folder is a folder of repositories. Run it again after the code changes: \
+                without `folders` it reads the folders of the last time, and only the files that changed are read \
+                again. It reads the code and never runs or changes it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "folders": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Repositories, or folders of repositories",
+                        "description": "Repositories, or folders of repositories. Without it: the folders that the map was made from",
                     },
                     "only": { "type": "string", "description": "Read only repositories whose name starts with this" },
                     "map": { "type": "string", "description": "The file to write. Without it: codezen.db in the working folder" },
                     "answers": answers,
                 },
-                "required": ["folders"],
             },
             "annotations": writes,
         },
@@ -504,7 +521,10 @@ fn tools() -> Value {
                 DIRECT uses can break when the name or the parameters change. INDIRECT places reach it through \
                 something else and may behave differently. TESTS that reach it are listed apart. NOT PROVEN uses \
                 may be this one, so look at them yourself. Each use is certain or likely. When a name can mean \
-                several things, it lists them, and you ask again with one.",
+                several things, it lists them, and you ask again with one. With `patch` instead of `name`, it \
+                answers about a whole change, for a review: everything that the patch removes, changes on its \
+                first line or changes inside, each with its uses in every repository. Give it what \
+                `git diff` prints. The map must be of the code before the change.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -514,6 +534,15 @@ fn tools() -> Value {
                             language. A path can start with the name of its repository, such as \
                             `berths/app/ship.py::Ship.sail`",
                     },
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of a patch in the unified format, as `git diff main...HEAD` or `git diff HEAD` \
+                            prints it, with paths from the top of its repository. Use it instead of `name`",
+                    },
+                    "repository": {
+                        "type": "string",
+                        "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
                     "proof": { "type": "boolean", "description": "Show the files and lines that prove each direct use" },
                     "all": { "type": "boolean", "description": "Show every place, however many there are" },
                     "json": {
@@ -522,7 +551,7 @@ fn tools() -> Value {
                     },
                     "map": map,
                 },
-                "required": ["name"],
+                
             },
             "annotations": looks,
         },

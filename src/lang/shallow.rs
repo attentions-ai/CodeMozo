@@ -15,7 +15,7 @@ use crate::map::{Link, LinkKind, Unresolved};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{FileId, Lang};
 use anyhow::{Result, anyhow};
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub struct Spec {
@@ -296,7 +296,7 @@ fn nest(defs: &[Def]) -> Vec<Stmt> {
 fn statements(ids: &[usize], defs: &[Def], inside: &[Vec<usize>]) -> Vec<Stmt> {
     let mut out = Vec::new();
     // The classes that members of a named thing go into, by that name
-    let mut owners: HashMap<&str, usize> = HashMap::new();
+    let mut owners: HashMap<&str, usize> = HashMap::default();
     for &i in ids {
         let d = &defs[i];
         let body = statements(&inside[i], defs, inside);
@@ -369,7 +369,7 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     if shallow.is_empty() {
         return (links, unclear);
     }
-    let mut in_file: HashMap<FileId, Vec<SymId>> = HashMap::new();
+    let mut in_file: HashMap<FileId, Vec<SymId>> = HashMap::default();
     for (id, s) in n.symbols.iter().enumerate() {
         if spec_of(s.file).is_some() && n.modules[s.file] != id {
             in_file.entry(s.file).or_default().push(id);
@@ -385,7 +385,7 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         .flat_map(|name| [name.to_string(), name.to_lowercase()])
         .collect();
     // The files by name, for imports
-    let mut by_name: HashMap<&str, Vec<FileId>> = HashMap::new();
+    let mut by_name: HashMap<&str, Vec<FileId>> = HashMap::default();
     for (id, f) in world.files.iter().enumerate() {
         by_name.entry(f.path.rsplit('/').next().unwrap_or(&f.path)).or_default().push(id);
     }
@@ -406,9 +406,9 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
         let s = &n.symbols[id];
         world.files[s.file].module.scoped.iter().find(|(at, ..)| *at == s.line).map(|&(_, first, last)| (first, last))
     };
-    let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::new();
-    let mut classes: HashMap<(Lang, String), Vec<SymId>> = HashMap::new();
-    let mut tops: HashMap<(Lang, String), Vec<SymId>> = HashMap::new();
+    let mut members: HashMap<(SymId, String), Vec<SymId>> = HashMap::default();
+    let mut classes: HashMap<(Lang, String), Vec<SymId>> = HashMap::default();
+    let mut tops: HashMap<(Lang, String), Vec<SymId>> = HashMap::default();
     for &file in &shallow {
         let Some((lang, _)) = spec_of(file) else { continue };
         let extensions = &world.files[file].module.extensions;
@@ -439,8 +439,8 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     // The classes of the JVM languages by name, and the members of those of Java and Kotlin, for
     // the shallow languages that run on the JVM
     let jvm = |f: FileId| world.files[f].lang.spec().jvm || spec_of(f).is_some_and(|(_, s)| s.jvm);
-    let mut jvm_classes: HashMap<&str, Vec<SymId>> = HashMap::new();
-    let mut jvm_members: HashMap<(SymId, &str), Vec<SymId>> = HashMap::new();
+    let mut jvm_classes: HashMap<&str, Vec<SymId>> = HashMap::default();
+    let mut jvm_members: HashMap<(SymId, &str), Vec<SymId>> = HashMap::default();
     if shallow.iter().any(|&f| spec_of(f).is_some_and(|(_, s)| s.jvm)) {
         for (id, s) in n.symbols.iter().enumerate() {
             if !jvm(s.file) {
@@ -564,10 +564,10 @@ pub fn link(n: &Names) -> (Vec<Link>, Vec<Unresolved>) {
     };
     // What each file names and opens: its names for imports and modules, and the modules whose
     // names it uses bare
-    let mut aliases: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::new();
-    let mut exposed: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::new();
-    let mut opens: HashMap<FileId, Vec<SymId>> = HashMap::new();
-    let mut included_by: HashMap<FileId, Vec<FileId>> = HashMap::new();
+    let mut aliases: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::default();
+    let mut exposed: HashMap<FileId, HashMap<String, Vec<SymId>>> = HashMap::default();
+    let mut opens: HashMap<FileId, Vec<SymId>> = HashMap::default();
+    let mut included_by: HashMap<FileId, Vec<FileId>> = HashMap::default();
     for &file in &shallow {
         for u in &world.files[file].module.uses {
             match &u.how {

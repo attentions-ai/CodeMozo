@@ -78,6 +78,24 @@ pub struct Map {
     /// Other names a symbol goes by: the table that a model class is, and the column, as
     /// `berths.name`, that a field of it is
     pub aliases: Vec<(SymId, String)>,
+    /// Where each repository is on the disk
+    pub roots: Vec<std::path::PathBuf>,
+    /// Every file that the map can depend on, as it was when it was read
+    pub sources: Vec<crate::world::Source>,
+    /// What `index` was asked to read, so that it can be read again and checked for changes
+    pub asked: Option<Asked>,
+}
+
+/// What `index` was asked to read
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Asked {
+    /// The folders, as full paths
+    pub folders: Vec<std::path::PathBuf>,
+    /// Only repositories whose name starts with this were read
+    pub only: String,
+    /// The file with the answers of the user, and the hash of its text when it was read
+    pub answers: std::path::PathBuf,
+    pub answers_hash: String,
 }
 
 /// An address that is not in the code. Somebody who knows where it goes can say so.
@@ -106,6 +124,8 @@ pub struct MapFile {
     pub has_errors: bool,
     /// Rust: a module written inside a file, which the map keeps as part of that file
     pub part: bool,
+    /// The language or the format that the file was read as, as `Python` or `Docker Compose`
+    pub kind: &'static str,
 }
 
 pub struct MapSymbol {

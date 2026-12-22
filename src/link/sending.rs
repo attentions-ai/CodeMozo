@@ -464,7 +464,7 @@ impl<'a> Linker<'a> {
                     _ => {}
                 }
             }
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for (field, line) in fields.into_iter().filter(|(f, _)| seen.insert(f.as_str())) {
                 let from = n.member(class, field).unwrap_or(class);
                 let name = if prefix.is_empty() { field.clone() } else { format!("{prefix}.{field}") };
@@ -569,10 +569,10 @@ impl<'a> Linker<'a> {
     fn bound(&self, call: &Passing<'_>, env: &Env<'a>) -> HashMap<String, Vec<Text>> {
         let n = self.n;
         let symbol = &n.symbols[call.function];
-        let Some(Def::Function(f)) = symbol.defs.last() else { return HashMap::new() };
+        let Some(Def::Function(f)) = symbol.defs.last() else { return HashMap::default() };
         let is_method = call.object.is_some() && symbol.kind == Kind::Method;
         let skip = usize::from(is_method && !has_decorator(f, "staticmethod"));
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for p in f.params.iter().skip(skip) {
             let text = p.default.as_ref().and_then(|d| if let ExprKind::Text(t) = &d.kind { Some(Text::known(t)) } else { None });
             let text = text.unwrap_or_else(|| Text::unknown(n.world.files[env.file].repo, &p.name));

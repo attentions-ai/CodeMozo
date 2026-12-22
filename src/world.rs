@@ -1,5 +1,6 @@
 //! Finds the repositories and reads every file in them. Never runs or changes anything.
 
+use crate::cache::Cache;
 use crate::facts::{Expr, ExprKind, Module, Stmt};
 use crate::format::{Config, Format};
 use crate::lists::{self, Entry};
@@ -32,6 +33,94 @@ pub struct World {
     pub lists: Vec<List>,
     /// Files of the formats that say how code runs, as `.env` and Docker Compose
     pub configs: Vec<ConfigFile>,
+    /// Where each repository is on the disk
+    pub roots: Vec<PathBuf>,
+    /// Every file that the map can depend on, as it was when it was read
+    pub sources: Vec<Source>,
+}
+
+/// A file as it was when the world was read, to see later whether it changed
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub repo: RepoId,
+    /// Path inside the repository, with `/`
+    pub path: String,
+    pub size: u64,
+    /// When it was last written, in nanoseconds
+    pub modified: i64,
+    /// The hash of its text, for a file of code. Other files are told apart by size and time.
+    pub hash: Option<String>,
+}
+
+/// The size of a file and when it was last written, in nanoseconds
+pub fn stamp(path: &Path) -> Option<(u64, i64)> {
+    let meta = path.metadata().ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), modified.as_nanos() as i64))
+}
+
+/// Whether the map can depend on a file, by its path in the repository: code, a format that is
+/// read, a list of addresses, or a file that says what a project is and asks for
+pub fn matters(inside: &str) -> bool {
+    let name = inside.rsplit('/').next().unwrap_or(inside);
+    let ending = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
+    Lang::of(inside).is_some()
+        || Format::claiming(inside).next().is_some()
+        || crate::lang::c::is_header(inside)
+        || crate::clients::is_settings(name)
+        || matches!(&*ending, "yaml" | "yml" | "csproj" | "pbl" | "pbt" | "pbproj")
+        || matches!(name, "go.mod" | "Cargo.toml" | "setup.cfg" | "pyproject.toml" | "package.json" | "jsconfig.json" | "packages.config")
+        || matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts" | "sfdx-project.json" | "composer.json" | "mix.exs")
+        || name.starts_with("requirements") && name.ends_with(".txt")
+        || name.starts_with("tsconfig") && name.ends_with(".json")
+}
+
+/// The files below a repository that are looked at, in the order of their paths
+pub fn walk(root: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The repositories that these folders hold, by name: each folder is one repository if it holds
+/// `.git`, else a folder of repositories. Those whose name does not start with `only` are left out.
+pub fn repositories(folders: &[PathBuf], only: &str) -> Result<BTreeMap<String, PathBuf>> {
+    let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for folder in folders {
+        let found = if folder.join(".git").exists() {
+            vec![folder.canonicalize()?]
+        } else {
+            let entries = folder.read_dir().with_context(|| format!("cannot read {}", folder.display()))?;
+            let mut found = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                // A link to a repository counts, so a folder of links can pick which ones to map.
+                if entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
+                    found.push(entry.path());
+                }
+            }
+            found
+        };
+        for root in found {
+            let name = root.file_name().context("a repository needs a folder name")?;
+            let name = name.to_string_lossy().into_owned();
+            if !name.starts_with(only) {
+                continue;
+            }
+            if let Some(old) = roots.insert(name.clone(), root.clone())
+                && old != root
+            {
+                bail!("two repositories are named {name}: {} and {}", old.display(), root.display());
+            }
+        }
+    }
+    Ok(roots)
 }
 
 /// A file of settings or services, and what it holds
@@ -154,10 +243,15 @@ impl File {
 /// Each folder is one repository if it holds `.git`, else a folder of repositories.
 /// Repositories whose name does not start with `only` are left out.
 pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
+    load_with(folders, only, None)
+}
+
+/// As [`load`]. A file whose facts the cache holds is not read again.
+pub fn load_with(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<World> {
     // Code that a program writes, as SQL built from thousands of strings, can be nested deeper
     // than a thread's usual stack allows.
     let pool = rayon::ThreadPoolBuilder::new().stack_size(READING_STACK).build()?;
-    pool.install(|| load_all(folders, only))
+    pool.install(|| load_all(folders, only, cache))
 }
 
 /// The stack of each thread that reads files
@@ -179,48 +273,13 @@ fn made_from(source: &str) -> Option<String> {
     source.lines().take(40).find_map(named).filter(|path| path.ends_with(".proto"))
 }
 
-fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
-    let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for folder in folders {
-        let found = if folder.join(".git").exists() {
-            vec![folder.canonicalize()?]
-        } else {
-            let entries = folder.read_dir().with_context(|| format!("cannot read {}", folder.display()))?;
-            let mut found = Vec::new();
-            for entry in entries {
-                let entry = entry?;
-                // A link to a repository counts, so a folder of links can pick which ones to map.
-                if entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
-                    found.push(entry.path());
-                }
-            }
-            found
-        };
-        for root in found {
-            let name = root.file_name().context("a repository needs a folder name")?;
-            let name = name.to_string_lossy().into_owned();
-            if !name.starts_with(only) {
-                continue;
-            }
-            if let Some(old) = roots.insert(name.clone(), root.clone())
-                && old != root
-            {
-                bail!("two repositories are named {name}: {} and {}", old.display(), root.display());
-            }
-        }
-    }
-    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new() };
+fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<World> {
+    let roots = repositories(folders, only)?;
+    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), roots: Vec::new(), sources: Vec::new() };
     let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
         .into_iter()
         .map(|(name, root)| {
-            let mut paths: Vec<PathBuf> = WalkDir::new(&root)
-                .into_iter()
-                .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()) && !is_vendor(e.path()))
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-                .map(|e| e.into_path())
-                .collect();
-            paths.sort();
+            let paths = walk(&root);
             (name, root, paths)
         })
         .collect();
@@ -228,9 +287,11 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let apex: Vec<&PathBuf> = listed.iter().flat_map(|(_, _, paths)| paths.iter().filter(|p| java::is_apex(p))).collect();
     let sources: Vec<String> = apex.par_iter().map(|p| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
     let spellings = java::apex_spellings(&sources);
+    let apex_given = spellings.fingerprint();
     // PowerBuilder ignores case too. Its objects are read first, from files and from libraries.
     let mut powerbuilder: Vec<Vec<(String, String)>> = listed.par_iter().map(|(_, root, paths)| powerbuilder_sources(root, paths)).collect();
     let pb_spellings = powerbuilder::spellings(powerbuilder.iter().flatten().map(|(_, s)| s.as_str()));
+    let pb_given = format!("{:?}", pb_spellings.iter().collect::<BTreeMap<_, _>>());
     // C: the macros that tree-sitter must see through, from the `#define`s of all the code
     let c_files: Vec<&PathBuf> = listed
         .iter()
@@ -242,6 +303,7 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
     let c_paths: Vec<String> = c_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let macros = crate::lang::c::macros(c_paths.iter().map(String::as_str).zip(c_sources.iter().map(String::as_str)));
     drop(c_sources);
+    let macros_given = macros.fingerprint();
     // Where each repository is, to know which one a config file names
     let homes: Vec<PathBuf> = listed.iter().map(|(_, root, _)| root.canonicalize().unwrap_or_else(|_| root.clone())).collect();
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
@@ -249,7 +311,16 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
         let swift_targets = swift_targets(&root, &paths);
         let headers = headers(&paths);
-        let files: Vec<File> = paths
+        // What a reader gets from other files. It is part of the key that a file's facts are kept under.
+        let (go_given, swift_given) = (format!("{go_mods:?}"), format!("{swift_targets:?}"));
+        let given = |lang: Lang| match lang {
+            Lang::Go => go_given.as_str(),
+            Lang::Swift => swift_given.as_str(),
+            Lang::Apex => apex_given.as_str(),
+            Lang::C | Lang::Cpp => macros_given.as_str(),
+            _ => "",
+        };
+        let read: Vec<(Vec<File>, Source)> = paths
             .par_iter()
             .filter_map(|p| {
                 let path = relative(&root, p);
@@ -257,35 +328,80 @@ fn load_all(folders: &[PathBuf], only: &str) -> Result<World> {
                 let lang = if lang == Lang::C && path.ends_with(".h") { headers } else { lang };
                 (!(lang.spec().skip)(&path, p)).then_some((p, path, lang))
             })
-            .map(|(p, path, lang)| -> Result<Vec<File>> {
+            .map(|(p, path, lang)| -> Result<(Vec<File>, Source)> {
+                let (size, modified) = stamp(p).unwrap_or_default();
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
+                let hash = crate::cache::hash(&bytes);
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source.trim_start_matches('\u{feff}');
-                let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, swift_targets: &swift_targets, macros: &macros, apex: &spellings };
                 let spec = lang.spec();
-                let modules = (spec.read)(source, &cx)?;
+                let read = || -> Result<Vec<(String, Module)>> {
+                    let cx = crate::lang::Context { path: &path, repo: &name, go_mods: &go_mods, swift_targets: &swift_targets, macros: &macros, apex: &spellings };
+                    let mut modules = (spec.read)(source, &cx)?;
+                    // SQL in the strings of the code
+                    if spec.finds_sql {
+                        modules.iter_mut().for_each(|(_, module)| crate::lang::sql::find(module));
+                    }
+                    Ok(modules)
+                };
+                let modules = match cache {
+                    Some(cache) => {
+                        let lang_name = format!("{lang:?}");
+                        let key = crate::cache::key(&[b"code", lang_name.as_bytes(), name.as_bytes(), path.as_bytes(), given(lang).as_bytes(), hash.as_bytes()]);
+                        match cache.get(&key) {
+                            Some(kept) => kept,
+                            None => {
+                                let modules = read()?;
+                                cache.put(&key, &modules);
+                                modules
+                            }
+                        }
+                    }
+                    None => read()?,
+                };
                 let made_by = made_by(source);
                 let made_from = made_from(source);
                 let file = |(within, mut module): (String, Module)| {
-                    // SQL in the strings of the code
-                    if spec.finds_sql {
-                        crate::lang::sql::find(&mut module);
-                    }
                     module.made_by = made_by;
                     module.made_from = made_from.clone();
                     File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within }
                 };
-                Ok(modules.into_iter().map(file).collect())
+                let files = modules.into_iter().map(file).collect();
+                Ok((files, Source { repo, path: path.clone(), size, modified, hash: Some(hash) }))
             })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
+        let mut hashed: BTreeSet<String> = BTreeSet::new();
+        let mut files: Vec<File> = Vec::new();
+        for (read, source) in read {
+            files.extend(read);
+            hashed.insert(source.path.clone());
+            world.sources.push(source);
+        }
+        // The other files that the map can depend on, by their size and time
+        for path in &paths {
+            let inside = relative(&root, path);
+            if matters(&inside) && !hashed.contains(&inside) {
+                let (size, modified) = stamp(path).unwrap_or_default();
+                world.sources.push(Source { repo, path: inside, size, modified, hash: None });
+            }
+        }
+        // The whole path, so that the map still finds the code from another working folder.
+        world.roots.push(root.canonicalize().or_else(|_| std::path::absolute(&root)).unwrap_or_else(|_| root.clone()));
         let files: Vec<File> = files
             .into_iter()
             .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
                 let kind = path.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
-                let module = powerbuilder::read(&source, &kind, &pb_spellings)?;
+                let key = cache.map(|_| crate::cache::key(&[b"powerbuilder", kind.as_bytes(), pb_given.as_bytes(), source.as_bytes()]));
+                let module = match cache.zip(key.as_ref()).and_then(|(cache, key)| cache.get(key)) {
+                    Some(kept) => kept,
+                    None => {
+                        let module = powerbuilder::read(&source, &kind, &pb_spellings)?;
+                        if let (Some(cache), Some(key)) = (cache, key.as_ref()) {
+                            cache.put(key, &module);
+                        }
+                        module
+                    }
+                };
                 Ok(File { repo, is_test: is_test(&path), path, module, lang: Lang::PowerBuilder, within: String::new() })
             }).collect::<Result<Vec<_>>>()?)
             .collect();
@@ -892,7 +1008,7 @@ fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String
     Some((repo, relative(home, &target)))
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub fn relative(root: &Path, path: &Path) -> String {
     let path = path.strip_prefix(root).unwrap_or(path);
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }

@@ -10,7 +10,11 @@
 | Linker | Turns facts into links: inside a repository, across repositories, then web calls, tables, settings and the commands that start a file. |
 | Questions | Lists addresses that are not in the code, with likely answers, and keeps what the user says. |
 | Store | Keeps the map in one SQLite file. |
+| Kept facts | Keeps the facts of each file next to the map, in `codezen.db.facts`, so that a file that did not change is not read again. |
+| Freshness | Says whether the code changed since the map was made, without reading the code again. |
 | Answer | Walks links backwards and prints text or JSON. |
+| Change | Reads a patch and answers for everything that the change removes or touches. |
+| Status | Says how far to trust the map: its age, what was read, how sure the links are, what stayed open. |
 | Scorer | Compares the map with a list of right answers. Runs with the tests. |
 | View | One offline web page, from all repositories down to the line that proves a link. |
 
@@ -277,6 +281,91 @@ How the lists are made:
   uses reaches those callers.
 - An unclear method call is listed only where the repository imports something of this one.
 
+## A whole change
+
+`codezen breaks --patch` answers about a change instead of one name, for the person who reviews a
+merge request. The change is a patch in the unified format: `git diff main...HEAD` for the commits of
+a branch, `git diff HEAD` for the working folder, or a file. CodeZen reads the patch and never runs
+git. The `breaks` tool takes the same text as `patch`.
+
+- **What a change touches.** The old lines of each hunk are looked up in the map. The smallest
+  function, class, field, setting, column, table, operation or command around a changed line is
+  touched. Lines outside all of them, such as imports, touch nothing.
+- **Removed.** Every line of the thing is taken out and its name is not written again in the added
+  lines of the file. A class that is taken out whole stands for everything in it. A deleted file, and
+  a file that gets another path, is removed as a whole: whoever imports it breaks.
+- **First line changed.** The line with the name changed, so the name, the parameters or the value may
+  be different. CodeZen does not compare the old and the new parameters, so a comment added to that
+  line counts too. A line that sets a field is a change of the field and of the function around it.
+- **Changed inside.** Only other lines changed.
+- **The answer.** Each of these gets the answer of `breaks`: direct uses by repository with their
+  proof, indirect places and tests counted by repository, and uses that are not proven. The worst kind
+  comes first. Things that nothing uses are only named. New files are counted: nothing can use them
+  yet.
+- **Which code the map is of.** The map must be of the code before the change. For each file the old
+  lines of the patch must be in the file that the map read, which the map knows by its hash. When the
+  working folder has the change already, the change is taken out again in memory, and the result must
+  have that hash. When the map already has the change, the new lines are used and the answer says that
+  what was removed is no longer in the map. Anything else is listed under NOT CHECKED, and its lines
+  may be off.
+- **Which repository.** The paths of a patch start at the top of one repository. It is the one named
+  with `--repository`, else the one that the working folder is in, else the only one that has files at
+  these paths.
+- A patch that Codex writes for `apply_patch` has no line numbers. Its old text is found in the file,
+  and everything it touches counts as changed inside.
+
+## Speed
+
+The linker follows names through every file up to six times, and what it learns in one file changes
+what it finds in the next. So the order of the files is part of the result: reading them in the
+opposite order changes the maps of 11 of the 41 folders of public code that the maps are checked on.
+For that reason the files are not linked at the same time on several cores, and nothing is linked
+again in part. The time comes down in ways that cannot change a link: a quicker hash for the tables
+of the linker, a quicker allocator, and names around a function that are shared until one of them
+changes, instead of copied for each function. `CODEZEN_TIMES=1 codezen index ...` prints where the
+time goes.
+
+## Reading only what changed
+
+- `codezen index` keeps the facts of each file next to the map, in `codezen.db.facts`. The key of a
+  file is the hash of its text, its path, its repository, the version of CodeZen, and everything
+  outside the file that its reader depends on: the modules of Go, the macros of C and C++, the
+  targets of Swift, the classes that Apex knows. A file with the same key is not read again. The key
+  also holds a number of the build, which changes with any change to the code of CodeZen, to a
+  grammar or to a dependency, so that a new reader never gets the facts of an old one.
+- The kept facts hold strings of the code, which the map does not. The file is for the computer that
+  made it, and `.gitignore` leaves it out.
+- The links are then all made again, from the kept facts and the new ones. Linking only what a change
+  can reach is not done, because the result of the linker depends on the order of the files, and no
+  smaller unit was found that is provably right. So an update saves the time of reading, not the time
+  of linking.
+- The rule that is tested: the map of an update is the map of a full read, row for row. A test walks
+  an invented repository through an edit, a new file, a deleted file, a new name for a file, and a
+  change of a Compose file, of `.env`, of a contract, of a C header and of `go.mod`.
+- `codezen index` with no folder reads the folders of the last time. `--read-all` reads everything and
+  keeps nothing. A kept file that cannot be read, or that another version of CodeZen wrote, is started
+  again.
+
+## An old map
+
+- The map keeps the path of each repository, the size and time of every file it depends on, and the
+  hash of every file of code. To find out whether the code changed, CodeZen walks the folders and
+  compares sizes and times. It opens a file only when its time changed and its size did not, to see
+  whether the text is really different. Nothing is parsed.
+- When something changed, `breaks`, every tool of the MCP server and the hooks say so before the
+  answer: how many files changed, are new or are deleted, in which repositories, which repositories
+  are new or gone, and whether the answers changed. Answers in JSON carry the same under `map`.
+- They only warn, and do not make the map again by themselves. An update links everything again, which
+  takes seconds on a large folder, a hook must answer at once, and writing the map while another
+  program reads it would change answers under it. The warning says how to update.
+
+## Status
+
+`codezen status`, and the `status` tool, say in a few lines how far to trust the map: when it was made
+and by which version, whether the code changed since, the repositories, the files by language and
+format, the links that are certain and likely and by kind, the unresolved uses with their five most
+common reasons, and how many questions wait for an answer. `--json` gives the same numbers.
+
 ## The view
 
 One file holds the page and the whole map, so it works offline and can be sent like a document. Its
@@ -298,7 +387,8 @@ is loaded by the user's file.
 
 Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
 operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
-page gives to another, merge request checks, and reading only what changed.
+page gives to another, linking only what a change can reach, comparing the parameters before and after
+a change, a patch over several repositories, and reading a range of commits without `git diff`.
 
 Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,
 `modelBuilder.Entity<Berth>().ToTable("berths")` in C#, a constraint written before the columns of
