@@ -49,9 +49,6 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// After an edit: the uses of what the change breaks that the change did not edit, in every
-    /// repository. `git diff HEAD | codezen check` for one repository. For several, print the
-    /// patch of each one after the other. The map must be of the code before the change
     /// The places that a few words name, as `search "remove slip"`: found in names, routes,
     /// tables and the first line of a comment. It finds words, not meaning
     Search {
@@ -67,6 +64,9 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// After an edit: the uses of what the change breaks that the change did not edit, in every
+    /// repository. `git diff HEAD | codezen check` for one repository. For several, print the
+    /// patch of each one after the other. The map must be of the code before the change
     Check {
         /// The patches, as `git diff` wrote them: a file, or `-` for standard input
         #[arg(default_value = "-")]
