@@ -812,7 +812,7 @@ impl<'a> Linker<'a> {
     }
 
     /// The value of a key of an object that a call gets, as `method` in `fetch(url, { method: "POST" })`
-    fn option(&mut self, given: Option<&'a Arg>, key: &str, env: &mut Env<'a>) -> Option<(&'a Expr, Val)> {
+    pub(super) fn option(&mut self, given: Option<&'a Arg>, key: &str, env: &mut Env<'a>) -> Option<(&'a Expr, Val)> {
         self.option_in(given.map(|a| &a.value), key, env)
     }
 
@@ -878,7 +878,11 @@ impl<'a> Linker<'a> {
 
     /// JavaScript and TypeScript: `fetch`, axios, and Angular's `HttpClient`
     fn script_call(&mut self, name: &str, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Option<Val> {
-        let result = || one(Ty::Result(name.to_string()));
+        if let Some(state) = self.page_state(name, line, args, given, env) {
+            return Some(state);
+        }
+        let response = self.response(name, line, env);
+        let result = || response.clone();
         let name = name.replace("axios.default", AXIOS);
         match name.as_str() {
             "builtins.fetch" => {

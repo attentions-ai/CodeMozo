@@ -12,7 +12,9 @@ use crate::world::{FileId, Lang, World};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+mod keeping;
 mod sending;
+use keeping::*;
 pub use sending::PAGE_ADDRESS;
 use sending::*;
 
@@ -193,6 +195,8 @@ struct Linker<'a> {
     /// `[]` for `impl ByteSlice for [u8]`, `u32` for `impl U32 for u32`, and nothing for
     /// `impl<T: Read> BufReadExt for T`, which every type of a kind has
     outside_traits: HashMap<SymId, Vec<&'a str>>,
+    /// What the pages keep of the answers of web calls, and where they read it
+    kept: crate::responses::Kept,
 }
 
 /// Whether two names of types outside the code name one type: the same name, or one of them the
@@ -232,6 +236,7 @@ impl<'a> Linker<'a> {
             traffic: Traffic::default(),
             reads: BTreeSet::new(),
             outside_traits: HashMap::new(),
+            kept: crate::responses::Kept::default(),
         };
         let methods = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"));
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
@@ -319,7 +324,7 @@ impl<'a> Linker<'a> {
         let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
-        let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved, &gives);
+        let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved, &gives, &self.kept);
         links.extend(fields);
         let tables = crate::tables::follow(n, &links, answers);
         links.extend(tables.links);
@@ -1922,7 +1927,13 @@ impl<'a> Linker<'a> {
         match &e.kind {
             // Rust: a type parameter has the type of its trait, and is no use of it.
             Index(..) if !std::ptr::eq(crate::lang::rust::unbound(e), e) => self.quiet(crate::lang::rust::unbound(e), role, env),
-            Name(name) => self.name(name, e.line, role, env),
+            Name(name) => {
+                let val = self.name(name, e.line, role, env);
+                if role == Role::Use {
+                    self.handed_on(&val, e.line, env);
+                }
+                val
+            }
             Attr(base, name) => {
                 let val = self.expr(base, Role::Base, env);
                 let objects = self.n.world.files[env.file].lang.spec().setting_objects;
@@ -2090,7 +2101,7 @@ impl<'a> Linker<'a> {
                     "+" if left.iter().all(|a| matches!(&a.ty, Ty::Text(t) if t.is_param())) => right,
                     _ => left
                         .into_iter()
-                        .filter(|a| matches!(a.ty, Ty::Each(_) | Ty::Outside(_) | Ty::Result(_) | Ty::Text(_)))
+                        .filter(|a| matches!(a.ty, Ty::Each(_) | Ty::Outside(_) | Ty::Result(_) | Ty::Answer(..) | Ty::Text(_)))
                         .collect(),
                 }
             }
@@ -2215,6 +2226,13 @@ impl<'a> Linker<'a> {
                     Lang::Rust => gives
                         .into_iter()
                         .map(|a| Alt { ty: Ty::Method(Box::new(a.ty), crate::lang::rust::CALLED.into()), ..a })
+                        .collect(),
+                    // A function of a page that gives the answer of a web call, as the one that a
+                    // query or `then` gets
+                    Lang::TypeScript => gives
+                        .into_iter()
+                        .filter(|a| matches!(a.ty, Ty::Answer(..)))
+                        .map(|a| Alt { ty: Ty::Method(Box::new(a.ty), GIVES.into()), ..a })
                         .collect(),
                     _ => Vec::new(),
                 }
@@ -3243,6 +3261,13 @@ impl<'a> Linker<'a> {
                     }
                     one(Ty::Result(from.clone()))
                 }
+                Ty::Answer(from, flow) => {
+                    if role == Role::Callee {
+                        self.unclear(env, line, name, format!("the object comes from {from}, which was not read"));
+                    }
+                    self.answer_attr(from, flow, name, line, env)
+                }
+                Ty::Setter(_) => Vec::new(),
                 // Read at the start, by `section_attr`
                 Ty::Settings(_) => Vec::new(),
                 Ty::Text(_) if is_text_method(name) => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
@@ -3405,8 +3430,12 @@ impl<'a> Linker<'a> {
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let own = self.n.world.files[env.file].lang.spec().passes_items;
         let mut given: Vec<Val> = Vec::new();
+        let answer = on_answer(&callee);
         for (i, a) in args.iter().enumerate() {
-            if (sharp || rust || own.is_some()) && matches!(a.value.kind, ExprKind::Func(_)) {
+            // A method of the answer of a web call gives the answer, or a thing of it, to its function.
+            if answer && matches!(a.value.kind, ExprKind::Func(_)) {
+                env.lambda = if i == 0 { answer_params(&callee) } else { Vec::new() };
+            } else if (sharp || rust || own.is_some()) && matches!(a.value.kind, ExprKind::Func(_)) {
                 let through = matches!(function.kind, ExprKind::Attr(..));
                 let kotlin = self.n.world.files[env.file].lang == Lang::Kotlin;
                 env.lambda = self.lambda_params(&callee, i, a, through, kotlin, own);
@@ -3522,8 +3551,9 @@ impl<'a> Linker<'a> {
                     Ty::Text(text) => self.text_call(text, name, args, &given, env),
                     Ty::Client(class, base) => {
                         self.web_call(Some((class, base)), name, e.line, args, &given, env);
-                        one(Ty::Result(format!("{class}.{name}")))
+                        self.response(&format!("{class}.{name}"), e.line, env)
                     }
+                    Ty::Answer(from, flow) => self.answer_call(from, flow, Some(name), args, &given, e.line, env),
                     // Flask: the test client of an app sends its calls to the app itself.
                     Ty::Router(site, true) if name == "test_client" => one(Ty::Client(FLASK_CLIENT.into(), Text(vec![Piece::App(*site)]))),
                     Ty::Router(site, is_app) => {
@@ -3548,6 +3578,18 @@ impl<'a> Linker<'a> {
                     None => self.outside_call(name, args, &given, env),
                 },
                 Ty::Result(name) => one(Ty::Result(name.clone())),
+                Ty::Answer(from, flow) => match flow.path.split_last() {
+                    Some((Hop::Field(method), before)) => {
+                        let of = Flow { source: flow.source.clone(), whole: false, path: before.to_vec() };
+                        self.answer_call(from, &of, Some(method), args, &given, e.line, env)
+                    }
+                    Some((Hop::Item, _)) => one(Ty::Result(from.clone())),
+                    None => self.answer_call(from, flow, None, args, &given, e.line, env),
+                },
+                Ty::Setter(site) => {
+                    self.keep(*site, args.first(), given.first().unwrap_or(&Vec::new()), e.line, env);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             };
             merge(&mut out, got.into_iter().map(|a| add_why(a, alt)).collect());
@@ -3684,6 +3726,8 @@ impl<'a> Linker<'a> {
             "run" | "wait_for" | "shield" | "create_task" | "ensure_future" if name.starts_with("asyncio.") => first,
             "copy" | "deepcopy" if name.starts_with("copy.") => first,
             "replace" if name == "dataclasses.replace" => first,
+            // Flask: the answer of a route is what `jsonify` gets.
+            "jsonify" if name == "flask.jsonify" || name == "flask.json.jsonify" => first,
             "partial" if name == "functools.partial" => first,
             "defaultdict" | "OrderedDict" => {
                 let made = first.iter().flat_map(|a| match &a.ty {
@@ -4091,7 +4135,8 @@ fn informative(val: &Val) -> bool {
         Ty::Tuple(all) => all.iter().any(informative),
         // `Callable` does not say which function it is.
         Ty::Outside(name) => !name.starts_with("builtins.") && !name.ends_with(".Callable"),
-        Ty::Result(_) | Ty::Text(_) => false,
+        Ty::Result(_) | Ty::Text(_) | Ty::Answer(..) | Ty::Setter(_) => false,
+        Ty::Method(inner, _) if matches!(**inner, Ty::Answer(..)) => false,
         _ => true,
     })
 }
