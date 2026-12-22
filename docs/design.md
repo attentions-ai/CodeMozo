@@ -381,7 +381,10 @@ change breaks. Without a kind, every use that can break is listed, as before.
 
 - **rename, remove.** Every use breaks: calls, imports, references, fields that are read, SQL that
   names a table or a column, and web calls to a route. Code that calls the method of a parent class
-  keeps working, because the parent's method stays, but it may behave differently.
+  keeps working, because the parent's method stays, but it may behave differently. One more use
+  keeps working under a new name: a web call to a route, because it names the path, and the path
+  stays. Without the function the route is gone, so removing it breaks the call. An rpc and a field
+  of GraphQL are found by the name of the function, so a new name breaks their callers.
 - **parameters.** A new parameter that must be given, or one that is taken away. Callers break. An
   import keeps working. A place that passes the function on is not proven, because whoever calls it
   there is not known. A class is asked about as its constructor, so the places that make an object
@@ -479,6 +482,11 @@ leaves the ones in another file or another repository. The check is the second t
   and not who reads the part that changed. Those callers are listed apart, as uses that may
   break. One of them is looked at, and only counted, when the change edits another line of its
   function. In tests they are only counted, because many tests call the same thing.
+- **A repository that gave no patch.** `git diff HEAD` in one repository says nothing of an edit in
+  another one. So a use in a repository with no patch is called left only when its file is as the
+  map has it. When the file changed after the map was made, the change may have edited the use.
+  It is listed apart, under NOT SEEN, with the repository whose patch is missing, and it is not
+  counted as left.
 - **The answer is short.** The places of one file stand on one row, as the file and its lines.
   Code comes first and tests last. Twelve rows are listed and the rest are counted; `--all` lists
   them. When nothing is left, the answer is one line. Uses of a name that only may mean what

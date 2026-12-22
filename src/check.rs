@@ -58,6 +58,9 @@ pub struct Check {
     pub looked_at: usize,
     /// Their uses that the change did not edit: code first, then tests
     pub left: Vec<Left>,
+    /// Uses in a file that changed after the map was made, in a repository that gave no patch.
+    /// The change may have edited them: without the patch of that repository nothing says so.
+    pub unseen: Vec<Left>,
     /// Places in tests that use what changed and may break, as `left` has them for code
     pub tests_may: usize,
     /// Uses that may be of what changed, which the map could not tie to it
@@ -85,6 +88,10 @@ pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
         _ => None,
     };
     let by_name: BTreeMap<&str, &change::Review> = reviews.iter().map(|r| (&*r.repository, r)).collect();
+    // The files that are not as the map has them. After an edit these are the files of the change,
+    // also in a repository whose patch was not given.
+    let (map, changed) = fresh::changes(db).unwrap_or_default();
+    let changed: BTreeSet<(&str, &str)> = changed.iter().filter(|c| c.how != fresh::How::New).map(|c| (&*c.repository, &*c.path)).collect();
     let mut check = Check {
         version: breaks::VERSION,
         repositories: reviews.iter().map(|r| r.repository.clone()).collect(),
@@ -92,11 +99,12 @@ pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
         edited: 0,
         looked_at: 0,
         left: Vec::new(),
+        unseen: Vec::new(),
         tests_may: 0,
         not_proven: 0,
         inside: 0,
         notes: reviews.iter().flat_map(|r| r.notes.iter().cloned()).collect(),
-        map: fresh::check(db),
+        map,
     };
     for change in reviews.iter().flat_map(|r| &r.changes) {
         if !breaks_uses(change.how) {
@@ -126,6 +134,10 @@ pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
                 continue;
             }
             let in_change = review.is_some_and(|r| r.paths.contains(&at.file));
+            if review.is_none() && changed.contains(&(&*at.repository, &*at.file)) {
+                check.unseen.push(Left { target: target.clone(), how: change.how, at: at.clone(), sureness, in_change, why });
+                continue;
+            }
             // A use that only may break is looked at when the change edits its function.
             let lines = review.filter(|_| why.is_some() && in_change).and_then(|r| r.edited.get(&at.file));
             if lines.is_some_and(|lines| function(at).is_some_and(|(from, to)| lines.range(from..=to).next().is_some())) {
@@ -138,6 +150,7 @@ pub fn check(db: &Connection, patch: &str, here: &Path) -> Result<Check> {
     // Code before tests, what breaks before what may break, other files before the files of the change
     let key = |l: &Left| (l.at.is_test, l.target.clone(), l.why.is_some(), l.in_change, l.at.repository.clone(), l.at.file.clone(), l.at.line);
     check.left.sort_by_key(key);
+    check.unseen.sort_by_key(key);
     Ok(check)
 }
 
@@ -185,7 +198,12 @@ impl Check {
                 1 => "1 more may break. ".to_string(),
                 n => format!("{n} more may break. "),
             };
+            let unseen = match self.unseen.len() {
+                0 => String::new(),
+                n => format!("{} could not be checked.", many(n, "use")),
+            };
             out.push_str(&match (sure, maybe, self.edited) {
+                (0, 0, 0) if !unseen.is_empty() => String::new(),
                 (0, 0, 0) => "No use of it that was read breaks.".to_string(),
                 (0, 0, 1) => "The use is on a line that the change edits. Nothing is left.".to_string(),
                 (0, 0, 2) => "Both uses are on lines that the change edits. Nothing is left.".to_string(),
@@ -195,6 +213,9 @@ impl Check {
                 (1, _, _) => format!("1 use is not changed. {may}").trim_end().to_string(),
                 (n, _, _) => format!("{n} uses are not changed. {may}").trim_end().to_string(),
             });
+            if !unseen.is_empty() {
+                out = format!("{} {unseen}", out.trim_end());
+            }
             out.push('\n');
         }
         // One row for each file. The rows are counted, not the places.
@@ -249,6 +270,21 @@ impl Check {
         }
         if self.not_proven > 0 {
             out.push_str(&format!("\nNOT PROVEN: {} of a name that may mean what changed. `breaks` lists them.\n", many(self.not_proven, "use")));
+        }
+        if !self.unseen.is_empty() {
+            let repositories: BTreeSet<&str> = self.unseen.iter().map(|l| &*l.at.repository).collect();
+            let repositories = repositories.into_iter().collect::<Vec<_>>().join(", ");
+            let are = if self.unseen.len() == 1 { "use is in a file" } else { "uses are in files" };
+            out.push_str(&format!("\nNOT SEEN: {} {are} that changed after the map was made, and {repositories} gave no patch. It may be done.\n", self.unseen.len()));
+            let mut rows: Vec<Vec<&Left>> = Vec::new();
+            for left in &self.unseen {
+                match rows.last_mut() {
+                    Some(row) if row[0].at.repository == left.at.repository && row[0].at.file == left.at.file => row.push(left),
+                    _ => rows.push(vec![left]),
+                }
+            }
+            rows.iter().take(if all { usize::MAX } else { MOST }).for_each(|places| out.push_str(&row(places, "")));
+            out.push_str(&format!("  Give the patch of {repositories} too, after this one.\n"));
         }
         if !self.notes.is_empty() {
             out.push_str("\nNOT CHECKED\n");
