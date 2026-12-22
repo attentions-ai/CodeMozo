@@ -5,7 +5,7 @@
 //! made. No tool runs or changes the code it reads.
 
 use crate::ask::{Answer, Answers};
-use crate::breaks::{Graph, Show, Target};
+use crate::breaks::{Change, Graph, Show, Target};
 use crate::map::LinkKind;
 use crate::{change, fresh, index, status, store, tables, view};
 use anyhow::{Context, Result, bail};
@@ -257,7 +257,9 @@ impl Server {
         match found[..] {
             [] => bail!("{}", nothing(&graph, name)),
             [target] => {
-                let answer = graph.breaks(&db, target)?;
+                let change = text(args, "change")?;
+                let change = change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
+                let answer = graph.breaks_by(&db, target, change)?;
                 if flag(args, "json")? {
                     let mut answer = serde_json::to_value(&answer)?;
                     answer["map"] = fresh::check(&db).json(AGAIN);
@@ -538,6 +540,15 @@ fn tools() -> Value {
                         "type": "string",
                         "description": "The text of a patch in the unified format, as `git diff main...HEAD` or `git diff HEAD` \
                             prints it, with paths from the top of its repository. Use it instead of `name`",
+                    },
+                    "change": {
+                        "type": "string",
+                        "enum": ["rename", "remove", "parameters", "returns", "type", "route", "body"],
+                        "description": "With `name`: the kind of change, so that only what it breaks is listed. \
+                            `rename` or `remove`: every use. `parameters`: a new parameter that must be given, so the \
+                            callers. `returns`: what a function gives back, or `type` for a field or a column. `route`: \
+                            the path or the method of a route, so the web calls. `body`: only the inside, so nothing \
+                            breaks. A patch says the kind by itself",
                     },
                     "repository": {
                         "type": "string",

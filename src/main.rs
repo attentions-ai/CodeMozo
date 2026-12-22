@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
-use codezen::breaks::{self, Graph, Show};
+use codezen::breaks::{self, Change, Graph, Show};
 use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, view, world};
 use std::path::PathBuf;
 
@@ -63,6 +63,12 @@ enum Command {
         /// input. The answer is everything that the change removes or touches, and what uses it
         #[arg(long, conflicts_with = "name")]
         patch: Option<PathBuf>,
+        /// The kind of change, to list only what it breaks: rename, remove, parameters (a new
+        /// parameter that must be given), returns (what it gives back, or `type` for the type of
+        /// a field or a column), route (the path or the method of a route), body (only its
+        /// inside). A patch says the kind by itself
+        #[arg(long, conflicts_with = "patch")]
+        change: Option<String>,
         /// The repository that the patch is of. Without it: the one that the working folder is
         /// in, or the only one that has the files of the patch
         #[arg(long, requires = "patch")]
@@ -260,7 +266,8 @@ fn main() -> Result<()> {
                 println!("Nothing changed");
             }
         }
-        Command::Breaks { name, patch, repository, map, json, proof, all } => {
+        Command::Breaks { name, patch, change, repository, map, json, proof, all } => {
+            let change = change.map(|c| Change::parse(&c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
             let db = store::open(&map)?;
             // The answer comes from the map as it is. When the code changed since, it says so first.
             let fresh = fresh::check(&db);
@@ -310,7 +317,7 @@ fn main() -> Result<()> {
                 }
                 std::process::exit(2);
             };
-            let answer = graph.breaks(&db, target)?;
+            let answer = graph.breaks_by(&db, target, change)?;
             if json {
                 let mut answer = serde_json::to_value(&answer)?;
                 answer["map"] = fresh.json(AGAIN);
