@@ -14,6 +14,7 @@ use crate::fast::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod keeping;
+mod posting;
 mod sending;
 use keeping::*;
 pub use sending::PAGE_ADDRESS;
@@ -232,6 +233,8 @@ struct Linker<'a> {
     outside_traits: HashMap<SymId, Vec<&'a str>>,
     /// What the pages keep of the answers of web calls, and where they read it
     kept: crate::responses::Kept,
+    /// The tasks, topics and queues that the code names by text
+    posts: crate::queues::Posts,
 }
 
 /// Whether two names of types outside the code name one type: the same name, or one of them the
@@ -272,6 +275,7 @@ impl<'a> Linker<'a> {
             reads: BTreeSet::new(),
             outside_traits: HashMap::default(),
             kept: crate::responses::Kept::default(),
+            posts: crate::queues::Posts::default(),
         };
         let methods = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"));
         for class in (0..n.symbols.len()).filter(|s| n.symbols[*s].kind == Kind::Class) {
@@ -371,6 +375,8 @@ impl<'a> Linker<'a> {
         links.extend(web.contracts);
         let rpcs = crate::rpc::follow(n, &links, &settings.shapes);
         links.extend(rpcs);
+        let queues = crate::queues::follow(n, &self.posts);
+        links.extend(queues.links);
         // GraphQL: the functions that answer the fields of a schema. The documents that ask for
         // the fields are no code, so their links are added after the links of the code are placed.
         let graphql = crate::graphql::follow(n, &settings.shapes, &settings.asks);
@@ -410,11 +416,19 @@ impl<'a> Linker<'a> {
             .chain(web.unresolved)
             .chain(maybe_fields)
             .chain(tables.unresolved)
+            .chain(queues.unresolved)
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
         unresolved.extend(runs.unresolved);
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         crate::timing::step("sorting");
+        // Rust: a function that a mark makes a test, as `#[test]`, and what is written inside it
+        let is_test_function = |s: SymId| {
+            let symbol = &n.symbols[s];
+            let file = &n.world.files[symbol.file];
+            file.lang == Lang::Rust && matches!(symbol.kind, Kind::Function | Kind::Method) && file.module.test_functions.contains(&symbol.line)
+        };
+        let in_test_function = |s: SymId| std::iter::successors(Some(s), |s| n.symbols[*s].parent).any(is_test_function);
         Map {
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
             files: n
@@ -437,7 +451,7 @@ impl<'a> Linker<'a> {
                     end: s.end,
                     parent: s.parent.map(real),
                     part_of: part_of.get(&id).copied(),
-                    test: n.world.files[s.file].is_test && !n.world.files[out_file(s.file)].is_test,
+                    test: !n.world.files[out_file(s.file)].is_test && (n.world.files[s.file].is_test || in_test_function(id)),
                 })
                 .chain(settings.symbols)
                 .chain(runs.symbols)
@@ -1040,6 +1054,7 @@ impl<'a> Linker<'a> {
             self.expr(e, Role::Use, env);
             self.named_fixtures(e, env);
             self.route(e, id, env);
+            self.hears(e, id, env);
         }
         for p in &f.params {
             if let Some(hint) = &p.hint {
@@ -3516,6 +3531,7 @@ impl<'a> Linker<'a> {
             self.add_to(container, Vec::new(), item.clone(), env);
         }
         self.named_in_text(function, &callee, args, &given, env);
+        self.posted(e, function, args, &given, env);
 
         // Ruby: `Class.new(Ship)` makes a new kind of ship.
         if let ExprKind::Attr(class, new) = &function.kind

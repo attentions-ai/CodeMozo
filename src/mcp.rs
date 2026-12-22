@@ -107,6 +107,7 @@ impl Server {
             "index" => Server::index,
             "find" => Server::find,
             "breaks" => Server::breaks,
+            "tests" => Server::tests,
             "links" => Server::links,
             "questions" => Server::questions,
             "answer" => Server::answer,
@@ -317,6 +318,45 @@ impl Server {
         }
     }
 
+    /// The tests that reach one thing or a whole change, as `codezen tests` lists them. It lists them
+    /// and never runs one.
+    fn tests(&self, args: &Value) -> Result<String> {
+        let all = flag(args, "all")?;
+        let (db, head, mut tests) = if let Some(patch) = text(args, "patch")? {
+            let db = store::open(&self.map_to_read(args)?)?;
+            let review = change::review(&db, patch, text(args, "repository")?, &self.here)
+                .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+            let (head, tests) = (review.head(), review.tests());
+            (db, head, tests)
+        } else {
+            let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
+            let (db, graph) = self.graph(args)?;
+            let found = graph.find(name);
+            let target = match found[..] {
+                [] => bail!("{}", nothing(&graph, name)),
+                [target] => target,
+                _ => {
+                    let all: Vec<Target> = found.iter().map(|s| graph.target(*s)).collect();
+                    let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&db));
+                    for t in &all {
+                        out.push_str(&format!("  {}\n", asked(&all, t)));
+                    }
+                    return Ok(out);
+                }
+            };
+            let change = text(args, "change")?;
+            let change = change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
+            let answer = graph.breaks_by(&db, target, change)?;
+            (db, answer.head(), answer.tests)
+        };
+        tested::commands(&db, &mut tests);
+        if flag(args, "json")? {
+            return Ok(serde_json::to_string(&json!({ "version": breaks::VERSION, "tests": tests, "map": fresh::check(&db).json(AGAIN) }))?);
+        }
+        let listed = format!("{head}\n{}", breaks::tests_text(&tests, all)).replace("(--all shows them)", "(`all` shows them)");
+        Ok(Server::older(&db) + &listed)
+    }
+
     fn links(&self, args: &Value) -> Result<String> {
         let kinds = texts(args, "kind")?;
         if let Some(wrong) = kinds.iter().find(|k| LinkKind::parse(k).is_none()) {
@@ -484,7 +524,7 @@ fn texts(args: &Value, key: &str) -> Result<Vec<String>> {
 
 // ---------- what the assistant sees ----------
 
-const TOOLS: [&str; 9] = ["context", "status", "index", "find", "breaks", "links", "questions", "answer", "view"];
+const TOOLS: [&str; 10] = ["context", "status", "index", "find", "breaks", "tests", "links", "questions", "answer", "view"];
 
 fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
@@ -681,6 +721,44 @@ fn tools() -> Value {
                     "map": map,
                 },
                 
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "tests",
+            "title": "Tests that reach a change",
+            "description": "The tests that reach a function, class, method or file, or a whole change: first the tests \
+                that use it, then the tests that reach it through other code, each with its file and line and the \
+                command that the repository's own files give for it, as `make test`. Call it after a change, to \
+                know which tests to run. CodeZen lists them and never runs one. A test that is not listed may \
+                still reach the change by a way that the map does not prove. Give `name` for one thing, or \
+                `patch` for a whole change, as `git diff` prints it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "`Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`, with a file in any \
+                            language. A path can start with the name of its repository",
+                    },
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of a patch in the unified format, as `git diff HEAD` prints it, with \
+                            paths from the top of its repository. Use it instead of `name`",
+                    },
+                    "change": {
+                        "type": "string",
+                        "enum": ["rename", "remove", "parameters", "returns", "type", "route", "body"],
+                        "description": "With `name`: the kind of change, which the answer names. A patch says the kind by itself",
+                    },
+                    "repository": {
+                        "type": "string",
+                        "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
+                    "all": { "type": "boolean", "description": "Show every test, however many there are" },
+                    "json": { "type": "boolean", "description": "Answer in JSON, as `codezen tests --json` does" },
+                    "map": map,
+                },
             },
             "annotations": looks,
         },

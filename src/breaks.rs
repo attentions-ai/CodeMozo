@@ -160,6 +160,7 @@ fn verdict(change: Change, used: &str, link: &str, through_parent: bool) -> Verd
             _ if through_parent => Verdict::Unknown("calls the method of the parent class, which this one replaces"),
             "call" => Verdict::Breaks,
             "web" => Verdict::Unknown("a web call: the map does not say whether the parameter is part of the request"),
+            "queue" => Verdict::Unknown("sends it work through a queue: the map does not say what the work is given"),
             "ref" => Verdict::Unknown(PASSED_ON),
             "overrides" => Verdict::Unknown("replaces it, with parameters of its own"),
             _ => Verdict::Works(NAMES_IT, false),
@@ -167,6 +168,7 @@ fn verdict(change: Change, used: &str, link: &str, through_parent: bool) -> Verd
         Change::Returns if callable => match link {
             "call" | "web" => Verdict::Unknown(READS),
             "ref" => Verdict::Unknown(PASSED_ON),
+            "queue" => Verdict::Works("sends it work through a queue, and does not wait for what it gives back", true),
             _ => Verdict::Works(NAMES_IT, false),
         },
         // Every use of a field, a column or a setting reads or writes it.
@@ -1007,6 +1009,7 @@ fn said_of(how: &str, name: &str) -> String {
         "contract" => format!("serves {name}"),
         "runs" if name.is_empty() => "starts the file".into(),
         "runs" => format!("starts {name}"),
+        "queue" => format!("sends work to {name} through a queue"),
         _ => format!("uses {name}"),
     }
 }

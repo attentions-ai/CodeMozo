@@ -377,6 +377,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             hashed.insert(source.path.clone());
             world.sources.push(source);
         }
+        rust_test_files(&mut files);
         // The other files that the map can depend on, by their size and time
         for path in &paths {
             let inside = relative(&root, path);
@@ -961,6 +962,47 @@ fn pubspec(text: &str, dir: &str) -> Option<DartPackage> {
         needs.extend(keys.filter_map(|k| k.as_str()).map(str::to_string));
     }
     Some(DartPackage { name, dir: dir.to_string(), needs })
+}
+
+/// Rust: a file that the code takes in only for its tests is a file of tests, as `tests.rs` for
+/// `#[cfg(test)] mod tests;`, and so is each file that such a file takes in with `mod`. A file
+/// that code outside the tests names too is no file of tests. `files` are those of one repository.
+fn rust_test_files(files: &mut [File]) {
+    let mut at: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, f) in files.iter().enumerate().filter(|(_, f)| f.lang == Lang::Rust) {
+        at.entry(f.path.clone()).or_default().push(id);
+    }
+    // Each file of a module, with every file that names it and whether it does so only for the tests
+    let mut named: BTreeMap<String, Vec<(usize, bool)>> = BTreeMap::new();
+    for (id, f) in files.iter().enumerate().filter(|(_, f)| f.lang == Lang::Rust) {
+        for stmt in &f.module.body {
+            let Stmt::Import { dotted, known_as: Some(name), line } = stmt else { continue };
+            if *line == 0 {
+                continue;
+            }
+            let places = match (dotted.strip_prefix("self."), dotted.strip_prefix(crate::lang::rust::PATH)) {
+                (Some(_), _) => crate::lang::rust::module_places(&f.path, &f.within, name),
+                (None, Some(path)) => vec![clean(&join_path(f.dir(), path))],
+                _ => continue,
+            };
+            if let Some(child) = places.into_iter().find(|p| at.contains_key(p)) {
+                named.entry(child).or_default().push((id, f.module.test_modules.contains(name)));
+            }
+        }
+    }
+    // A file of tests makes the files that it takes in files of tests, so go on until nothing changes.
+    loop {
+        let mut more: Vec<usize> = Vec::new();
+        for (child, by) in &named {
+            if by.iter().all(|(parent, for_tests)| *for_tests || files[*parent].is_test) {
+                more.extend(at[child].iter().copied().filter(|id| !files[*id].is_test));
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        more.into_iter().for_each(|id| files[id].is_test = true);
+    }
 }
 
 fn join_path(dir: &str, path: &str) -> String {

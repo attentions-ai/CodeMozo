@@ -173,3 +173,34 @@ fn the_same_code_gives_the_same_map() {
         assert!(changed.is_empty() && again == first, "a link changed: {changed:?}");
     }
 }
+
+/// A job or a message that another repository handles is found by its name alone, so the link is
+/// only likely and its proof says so. One that the same repository handles is certain. A name that
+/// the code does not say is reported with the reason.
+#[test]
+fn a_queue_link_to_another_repository_is_only_likely() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
+    let repo = |s: usize| map.repos[map.files[map.symbols[s].file].repo].as_str();
+    let queued: Vec<_> = map.links.iter().filter(|l| l.kind == LinkKind::Queue).collect();
+    assert!(queued.len() >= 18, "the queue links were not made: {}", queued.len());
+    for l in &queued {
+        let elsewhere = repo(l.from) != repo(l.to);
+        assert_eq!(l.likely, elsewhere, "{} line {}", score::place(&map, l.from), l.line);
+        let says_why = l.proof.iter().any(|s| s.what.contains("nothing says that both use one broker"));
+        assert_eq!(says_why, elsewhere, "{} line {}", score::place(&map, l.from), l.line);
+        assert!(l.proof.len() >= 2, "a queue link needs the use and what makes the handler one");
+    }
+    let why = |file: &str, line: u32| {
+        let found = map.unresolved.iter().find(|u| score::place(&map, u.from) == file && u.line == line);
+        found.map(|u| u.why.clone()).unwrap_or_default()
+    };
+    assert_eq!(why("tow-app/tow/orders.py", 31), "the name is made when the code runs");
+    assert_eq!(why("tow-desk/desk/calls.py", 13), "more than one task has this name");
+    let sender = "gong-app/src/main/java/harbor/gong/GongSender.java";
+    assert_eq!(why(sender, 20), "the name is made when the code runs");
+    assert!(why(sender, 39).contains("goes through an exchange"));
+    assert!(why(sender, 37).contains("the call gives no name"));
+    assert_eq!(why("rig-app/app/models/yard.rb", 16), "the class of the job is chosen when the code runs");
+    assert!(why("gong-app/src/main/java/harbor/gong/GongListener.java", 16).contains("a setting gives the name"));
+}
