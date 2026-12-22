@@ -1,0 +1,7 @@
+$PBExportHeader$d_gates.srd
+release 12.5;
+datawindow(units=0 timer_interval=0 color=1073741824 )
+table(column=(type=long update=yes updatewhereclause=yes key=yes name=gate_id dbname="gates.gate_id" )
+ column=(type=char(40) update=yes updatewhereclause=yes name=name dbname="gates.name" )
+ retrieve="SELECT gates.gate_id, gates.name FROM gates WHERE gates.depth > :ad_depth" update="gates" updatewhere=1 updatekeyinplace=no arguments=(("ad_depth", number)) )  // => table sql/schema.sql::gates; column sql/schema.sql::gates.gate_id; column sql/schema.sql::gates.name; column sql/schema.sql::gates.depth
+text(band=header alignment="2" text="Gate" border="0" color="33554432" x="5" y="5" height="64" width="330" name=gate_id_t )

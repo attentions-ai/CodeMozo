@@ -11,6 +11,10 @@ public partial class Initial : Migration
         migrationBuilder.AddColumn<int>(name: "Depth", table: "berthings", schema: "quay", nullable: true);  // => table src/Data/Berthing.cs::Berthing
         migrationBuilder.Sql("UPDATE bollard_register SET Id = Id");  // => table src/Data/BollardConfiguration.cs::Bollard; column src/Data/BollardConfiguration.cs::Bollard.Id
         migrationBuilder.Sql("SELECT count(*) FROM Logs");  // => table ::Logs
+        migrationBuilder.Sql("UPDATE hawser_log SET Length = 1");  // => table src/Data/Hawser.cs::Hawser; column src/Data/Hawser.cs::Hawser.Length
+        migrationBuilder.Sql("DELETE FROM quay.fender_log");  // => table src/Data/Hawser.cs::Fender
+        migrationBuilder.Sql("DELETE FROM capstan_log");  // => table src/Data/Hawser.cs::Capstan
+        migrationBuilder.Sql("DELETE FROM windlass_log");
         migrationBuilder.Sql("UPDATE quay.berthings SET berth_no = 1 WHERE Label IS NULL");  // => column src/Data/Berthing.cs::Berthing.Number; table src/Data/Berthing.cs::Berthing
     }
 }

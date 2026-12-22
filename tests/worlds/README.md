@@ -191,6 +191,10 @@ A few rules:
   Erlang and Julia. `self.f()` is a member of the class around, and `M.f()` one of the class or
   module `M` of the file. Any other call of a name that the code defines is unresolved. An import is
   the one file whose path ends with what it names, as `stats/helpers.R` for `source("stats/helpers.R")`.
+- A DataWindow of PowerBuilder (`.srd`) has its marks after the `)` that ends its `table(...)`, as a
+  `//` comment. Its SQL stands on one line there, so that the mark is on the line of what it names.
+- A procedure of a `.sql` file is named as a function, `sql/procs.sql::open_gate`, and a call of it is
+  a `call`. A table that is a part of another has a `relation` to it.
 - In PowerBuilder, a control or menu item is a class inside its object, named by the object alone,
   as `w_main.cb_ok`: `w_anc`cb_ok` is the control `cb_ok` of `w_anc`. Functions and events are methods,
   and overloads share one name, so a call of another overload is no link. `create X` calls the class
