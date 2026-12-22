@@ -86,12 +86,24 @@ pub struct Map {
     /// Other names a symbol goes by: the table that a model class is, and the column, as
     /// `berths.name`, that a field of it is
     pub aliases: Vec<(SymId, String)>,
+    /// Text that `search` reads and no link is made from: the first line of a comment of a
+    /// symbol, and the route that a function serves, as the code writes it
+    pub notes: Vec<Note>,
     /// Where each repository is on the disk
     pub roots: Vec<std::path::PathBuf>,
     /// Every file that the map can depend on, as it was when it was read
     pub sources: Vec<crate::world::Source>,
     /// What `index` was asked to read, so that it can be read again and checked for changes
     pub asked: Option<Asked>,
+}
+
+/// Text about a symbol that is kept for `search`
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    pub symbol: SymId,
+    /// `comment`, `route`, or `under` for the prefix of the router of a route
+    pub kind: &'static str,
+    pub text: String,
 }
 
 /// What `index` was asked to read

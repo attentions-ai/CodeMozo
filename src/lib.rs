@@ -27,6 +27,7 @@ pub mod responses;
 pub mod rpc;
 pub mod runs;
 pub mod score;
+pub mod search;
 pub mod settings;
 pub mod signature;
 pub mod status;

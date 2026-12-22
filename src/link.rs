@@ -431,6 +431,10 @@ impl<'a> Linker<'a> {
         unresolved.extend(packages.unresolved);
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         crate::timing::step("sorting");
+        let mut notes = crate::search::notes(n, &self.traffic);
+        notes.iter_mut().for_each(|note| note.symbol = real(note.symbol));
+        notes.sort();
+        notes.dedup();
         // Rust: a function that a mark makes a test, as `#[test]`, and what is written inside it
         let is_test_function = |s: SymId| {
             let symbol = &n.symbols[s];
@@ -470,6 +474,7 @@ impl<'a> Linker<'a> {
             unresolved,
             questions: web.questions.into_iter().chain(tables.questions).collect(),
             aliases: tables.aliases.into_iter().map(|(s, name)| (real(s), name)).collect(),
+            notes,
             roots: n.world.roots.clone(),
             sources: n.world.sources.clone(),
             asked: None,

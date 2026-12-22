@@ -106,6 +106,7 @@ impl Server {
             "status" => Server::status,
             "index" => Server::index,
             "find" => Server::find,
+            "search" => Server::search,
             "breaks" => Server::breaks,
             "tests" => Server::tests,
             "links" => Server::links,
@@ -216,6 +217,14 @@ impl Server {
         }
         out.push_str(&not_in_code(made.questions.iter().map(|q| q.name.as_str())));
         Ok(out)
+    }
+
+    fn search(&self, args: &Value) -> Result<String> {
+        let words = needed(args, "words")?;
+        let db = store::open(&self.map_to_read(args)?)?;
+        let all = flag(args, "all")?;
+        let answer = crate::search::search(&db, words, if all { 0 } else { crate::search::MOST })?;
+        if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(format!("{}{}", Server::older(&db), answer.text(all))) }
     }
 
     fn find(&self, args: &Value) -> Result<String> {
@@ -524,7 +533,7 @@ fn texts(args: &Value, key: &str) -> Result<Vec<String>> {
 
 // ---------- what the assistant sees ----------
 
-const TOOLS: [&str; 10] = ["context", "status", "index", "find", "breaks", "tests", "links", "questions", "answer", "view"];
+const TOOLS: [&str; 12] = ["context", "check", "status", "index", "find", "search", "breaks", "tests", "links", "questions", "answer", "view"];
 
 fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
@@ -665,6 +674,25 @@ fn tools() -> Value {
                     "map": map,
                 },
                 "required": ["name"],
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "search",
+            "title": "Search by words",
+            "description": "The places that a few words name, as `remove slip` or `invoice total`, when you do not \
+                know the name of the thing. The words are looked for in names, in the paths of files and routes, in the \
+                names of tables and in the first line of a comment. Places are found by their words, not by their \
+                meaning: a place that serves a route stands first, code before its tests. Then ask `context` about one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "words": { "type": "string", "description": "A few words that name the thing, as `login` or `invoice total`" },
+                    "all": { "type": "boolean", "description": "List every place, and say for each one which words it has" },
+                    "json": { "type": "boolean", "description": "Give the answer as JSON" },
+                    "map": map,
+                },
+                "required": ["words"],
             },
             "annotations": looks,
         },
