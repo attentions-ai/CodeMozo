@@ -1,0 +1,4 @@
+[project]
+name = "latch-kit"
+version = "1.4.0"
+dependencies = []

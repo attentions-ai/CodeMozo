@@ -30,3 +30,10 @@ app.include_router(lamp_router)  # => ref ::app; ref app/lamps.py::router
 app.include_router(flare_router, prefix=settings.flare_prefix)  # => ref ::app; ref app/flares.py::router; ref app/config.py::settings; field app/config.py::Settings.flare_prefix
 # A file of settings gives another prefix.
 app.include_router(horns, prefix=settings.horn_prefix)  # => ref ::app; ref app/flares.py::horns; ref app/config.py::settings; field app/config.py::Settings.horn_prefix
+
+
+# Kustomize makes the ConfigMap and the Secret that the Deployment takes.
+TIDE = os.getenv("SIGNAL_TIDE")  # => setting harbor-deploy:k8s/kustomization.yaml::signal-tide.SIGNAL_TIDE
+KEY = os.getenv("SIGNAL_KEY")  # => setting harbor-deploy:k8s/kustomization.yaml::signal-keys.SIGNAL_KEY
+# No workload takes this group.
+SPARE = os.getenv("SIGNAL_SPARE")

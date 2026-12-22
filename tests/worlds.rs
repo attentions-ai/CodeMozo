@@ -173,3 +173,44 @@ fn the_same_code_gives_the_same_map() {
         assert!(changed.is_empty() && again == first, "a link changed: {changed:?}");
     }
 }
+
+#[test]
+fn the_map_says_which_file_asks_for_which_version_of_a_package() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
+    let place = |s: usize| {
+        let symbol = &map.symbols[s];
+        format!("{}:{}::{}", map.repos[map.files[symbol.file].repo], map.files[symbol.file].path, symbol.qual)
+    };
+    let mut asked: Vec<String> = map
+        .links
+        .iter()
+        .filter(|l| l.kind == codezen::map::LinkKind::Package)
+        .map(|l| {
+            assert!(!l.likely && l.proof.len() == 2, "{}", place(l.from));
+            format!("{} -> {}", place(l.from), place(l.to))
+        })
+        .collect();
+    asked.sort();
+    let kit = "latch-kit:pyproject.toml::latch-kit 1.4.0";
+    let pier = "pier-kit:package.json::@harbor/pier-kit 1.0.0";
+    assert_eq!(
+        asked,
+        [
+            format!("latch-app:pyproject.toml::Latch_Kit ==1.3.0 -> {kit}"),
+            format!("latch-app:pyproject.toml::latch-kit >=1.2 -> {kit}"),
+            format!("latch-app:requirements.txt::latch-kit ==1.2.0 -> {kit}"),
+            format!("latch-app:uv.lock::latch-kit 1.2.0 -> {kit}"),
+            format!("latch-spare:pyproject.toml::latch-kit ^1.4 -> {kit}"),
+            format!("latch-ui:package-lock.json::@harbor/pier-kit 1.0.0 -> {pier}"),
+            format!("latch-ui:package.json::@harbor/pier-kit ^1.0.0 -> {pier}"),
+            format!("pier-web:package.json::@harbor/pier-kit 1.0.0 -> {pier}"),
+        ]
+    );
+    // Two manifests name `latch-twin`, so the line that asks for it is reported, with both.
+    let twins: Vec<_> = map.unresolved.iter().filter(|u| u.why == "more than one manifest names this package").collect();
+    assert_eq!(twins.len(), 1);
+    assert_eq!((place(twins[0].from), twins[0].line, twins[0].maybe.len()), ("latch-app:requirements.txt::latch-twin ==0.1.0".to_string(), 5, 2));
+    // A package that no manifest of the code names is not kept.
+    assert!(!map.symbols.iter().any(|s| s.qual.starts_with("requests") || s.qual.starts_with("left-pad")));
+}

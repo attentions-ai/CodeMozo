@@ -1,0 +1,9 @@
+{
+  "name": "latch-ui",
+  "version": "2.0.0",
+  "dependencies": {
+    "//kit => package pier-kit:package.json::@harbor/pier-kit 1.0.0": "the kit of the pier",
+    "@harbor/pier-kit": "^1.0.0",
+    "left-pad": "1.3.0"
+  }
+}

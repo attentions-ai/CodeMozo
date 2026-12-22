@@ -1,0 +1,7 @@
+[tool.poetry]
+name = "latch-twin"
+version = "0.1.0"
+
+[tool.poetry.dependencies]
+python = "^3.11"
+latch-kit = "^1.4"  # => package latch-kit:pyproject.toml::latch-kit 1.4.0
