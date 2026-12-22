@@ -86,6 +86,38 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Everything to know before an edit, in one answer that fits a limit of size
+    ///
+    /// In the order of what matters: the definition with its lines, the uses that break with the
+    /// lines around each, what it is tied to, the tests that reach it, what is not proven, and
+    /// whether the map is older than the code. What does not fit is cut from the end, and the
+    /// answer says what was cut. The size is counted as 4 characters to a token.
+    Context {
+        /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
+        #[arg(required_unless_present = "patch")]
+        name: Option<String>,
+        /// A change, as a patch that `git diff` wrote: a file, or `-` for standard input
+        #[arg(long, conflicts_with = "name")]
+        patch: Option<PathBuf>,
+        /// The kind of change: rename, remove, parameters, returns, route, body
+        #[arg(long, conflicts_with = "patch")]
+        change: Option<String>,
+        /// What you are about to do, in a few words. A kind of change is read from it when it names one
+        #[arg(long)]
+        task: Option<String>,
+        /// The most that the answer may be, in tokens of about 4 characters
+        #[arg(long, default_value_t = codezen::context::LIMIT)]
+        limit: usize,
+        /// The repository that the patch is of
+        #[arg(long, requires = "patch")]
+        repository: Option<String>,
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
+    },
     /// List the tests that reach a change, with the command that the repository gives for them.
     /// CodeZen lists them and never runs one
     ///
@@ -368,6 +400,26 @@ fn main() -> Result<()> {
                     println!("{warning}\n");
                 }
                 print!("{}", answer.text(Show { all, proof }));
+            }
+        }
+        Command::Context { name, patch, change, task, limit, repository, map, json } => {
+            let db = store::open(&map)?;
+            let patch = patch.map(|p| patch_text(&p)).transpose()?;
+            let here = std::env::current_dir()?;
+            let ask = codezen::context::Ask {
+                name: name.as_deref(),
+                patch: patch.as_deref(),
+                repository: repository.as_deref(),
+                change: kind_of(change)?,
+                task: task.as_deref(),
+                limit,
+                here: &here,
+            };
+            let answer = codezen::context::context(&db, &ask, AGAIN)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{}", answer.text);
             }
         }
         Command::Tests { name, patch, change, repository, map, json, all } => {

@@ -226,6 +226,17 @@ pub struct Direct {
     pub proof: Vec<Proof>,
 }
 
+/// Something that code is tied to without calling it as code, and where that is defined
+#[derive(Debug, Serialize)]
+pub struct Tied {
+    /// As `serves GET /ships/{id}` or `uses the column ships.berth`
+    pub says: String,
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    pub sureness: &'static str,
+}
+
 /// A use that the kind of change does not break
 #[derive(Debug, Serialize)]
 pub struct Spared {
@@ -617,8 +628,44 @@ impl Graph {
         all
     }
 
+    /// What the code of a symbol is tied to and does not call as code: the operation of a
+    /// contract that a route serves, the tables and columns that its SQL uses, the settings that
+    /// it reads, and the routes that it calls over the web
+    pub fn tied(&self, target: usize) -> Vec<Tied> {
+        let targets = self.whole(target);
+        let mut out: Vec<Tied> = Vec::new();
+        for l in targets.iter().flat_map(|t| &self.out[*t]).map(|l| &self.links[*l]).filter(|l| !targets.contains(&l.to)) {
+            let name = &self.symbols[l.to].name;
+            let says = match &*l.kind {
+                "setting" => format!("reads the setting {name}"),
+                "contract" | "table" | "column" | "web" | "relation" => said_of(&l.kind, name),
+                _ => continue,
+            };
+            let at = self.target(l.to);
+            if !out.iter().any(|t| t.says == says && t.repository == at.repository && t.file == at.file && t.line == at.line) {
+                out.push(Tied { says, repository: at.repository, file: at.file, line: at.line, sureness: sureness(l.likely) });
+            }
+        }
+        out.sort_by(|a, b| (a.sureness, &a.repository, &a.file, a.line).cmp(&(b.sureness, &b.repository, &b.file, b.line)));
+        out
+    }
+
+    /// What the code of a symbol uses and the map could not resolve
+    pub fn open_inside(&self, db: &Connection, target: usize) -> Result<Vec<NotProven>> {
+        let mut find = db.prepare("SELECT line, name, reason FROM unresolved WHERE from_symbol = ? ORDER BY line, name")?;
+        let mut out = Vec::new();
+        for t in self.whole(target) {
+            let rows = find.query_map([t as i64], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+            for row in rows {
+                let (line, text, reason) = row?;
+                out.push(NotProven { at: self.place(t, line), text, reason, linked: false });
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether a kind of change can be asked about a symbol, and what to ask when it cannot
-    fn fits(&self, change: Change, target: usize) -> Result<()> {
+    pub fn fits(&self, change: Change, target: usize) -> Result<()> {
         let s = &self.symbols[target];
         let (kind, name) = (&*s.kind, if s.name.is_empty() { &self.files[s.file].path } else { &s.name });
         let one = if kind == "operation" { "an" } else { "a" };
@@ -879,6 +926,16 @@ fn tests_of(mut all: Vec<Test>) -> Vec<Test> {
     all
 }
 
+impl Test {
+    /// How the test gets to the change, as `test_tie calls tie` or `test_send -> send -> book`
+    pub fn way(&self) -> String {
+        match self.distance {
+            1 => format!("{} {}", self.through[0], said_of(&self.how, &self.through[1])),
+            _ => self.through.join(" -> "),
+        }
+    }
+}
+
 /// The tests as text, by repository, with the commands that run them
 pub fn tests_text(tests: &[Test], all: bool) -> String {
     if tests.is_empty() {
@@ -894,11 +951,7 @@ pub fn tests_text(tests: &[Test], all: bool) -> String {
         let most = if all || own.len() == MOST + 1 { usize::MAX } else { MOST };
         for t in own.iter().take(most) {
             let maybe = if t.sureness == "likely" { "  (likely)" } else { "" };
-            let way = match t.distance {
-                1 => format!("{} {}", t.through[0], said_of(&t.how, &t.through[1])),
-                _ => t.through.join(" -> "),
-            };
-            out.push_str(&format!("    {}:{}  {way}{maybe}\n", t.file, t.line));
+            out.push_str(&format!("    {}:{}  {}{maybe}\n", t.file, t.line, t.way()));
         }
         if own.len() > most {
             out.push_str(&format!("    and {} more here (--all shows them)\n", own.len() - most));
@@ -1012,23 +1065,34 @@ impl Breaks {
         out
     }
 
+    /// The heading of the uses that break, by the kind of change
+    pub fn title(&self) -> &'static str {
+        let none = !self.direct.iter().any(|d| !d.hop.at.is_test);
+        // With a kind of change that only some uses break, a use that the map cannot tell is not proven.
+        let unsure = self.not_proven.iter().any(|n| !n.at.is_test);
+        match self.change {
+            None => "DIRECT: can break when the name or the parameters change",
+            Some(Change::Rename) => "BREAKS: every use names it",
+            Some(Change::Remove) => "BREAKS: every use needs it",
+            Some(Change::Parameters) => "BREAKS: every caller must pass the parameters as they are now",
+            Some(Change::Returns) if none && unsure => "BREAKS: nothing is proven. See NOT PROVEN",
+            Some(Change::Returns) => "BREAKS: every use reads or writes it",
+            Some(Change::Route) => "BREAKS: every call over the web uses its path and its method",
+            Some(Change::Body) => "BREAKS: nothing. The name and the parameters stay",
+        }
+    }
+
+    /// The heading of the uses that are not proven
+    pub fn unsure_title(&self) -> &'static str {
+        if self.change.is_some() { "NOT PROVEN: the map cannot tell, so look at these yourself" } else { "NOT PROVEN: may be this one, so look at these yourself" }
+    }
+
     pub fn text(&self, show: Show) -> String {
         let mut out = self.head();
         let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
 
         let direct: Vec<&Direct> = self.direct.iter().filter(|d| !d.hop.at.is_test).collect();
-        // With a kind of change that only some uses break, a use that the map cannot tell is not proven.
-        let unsure = self.not_proven.iter().any(|n| !n.at.is_test);
-        let title = match self.change {
-            None => "DIRECT: can break when the name or the parameters change",
-            Some(Change::Rename) => "BREAKS: every use names it",
-            Some(Change::Remove) => "BREAKS: every use needs it",
-            Some(Change::Parameters) => "BREAKS: every caller must pass the parameters as they are now",
-            Some(Change::Returns) if direct.is_empty() && unsure => "BREAKS: nothing is proven. See NOT PROVEN",
-            Some(Change::Returns) => "BREAKS: every use reads or writes it",
-            Some(Change::Route) => "BREAKS: every call over the web uses its path and its method",
-            Some(Change::Body) => "BREAKS: nothing. The name and the parameters stay",
-        };
+        let title = self.title();
         out.push_str(&format!("\n{title}\n"));
         if direct.is_empty() {
             if !title.contains("nothing") {
@@ -1100,8 +1164,7 @@ impl Breaks {
         }
 
         if !self.not_proven.is_empty() {
-            let title = if self.change.is_some() { "NOT PROVEN: the map cannot tell, so look at these yourself" } else { "NOT PROVEN: may be this one, so look at these yourself" };
-            out.push_str(&format!("\n{title}\n"));
+            out.push_str(&format!("\n{}\n", self.unsure_title()));
             out.push_str(&format!("  {}\n", many(self.not_proven.len(), "use")));
             list(&mut out, &self.not_proven, show, |n| &n.at, |n| {
                 format!("    {}:{}  {} uses `{}`: {}\n", n.at.file, n.at.line, who(&n.at), n.text, n.reason)

@@ -5,6 +5,7 @@ pub mod breaks;
 pub mod cache;
 pub mod change;
 pub mod clients;
+pub mod context;
 pub mod facts;
 pub mod fast;
 pub mod format;

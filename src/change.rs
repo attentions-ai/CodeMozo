@@ -43,6 +43,20 @@ pub enum How {
 }
 
 impl How {
+    /// The heading of the changes of this kind
+    pub fn title(self) -> &'static str {
+        match self {
+            How::Removed => "REMOVED: every use breaks",
+            How::Renamed => "NEW NAME: every use breaks",
+            How::Parameters => "PARAMETERS CHANGED: callers break",
+            How::Returns => "GIVES BACK ANOTHER TYPE: what reads it may break",
+            How::FirstLine => "FIRST LINE CHANGED: uses break when the name, the parameters or the value changed",
+            How::Optional => "NEW PARAMETER THAT MAY BE LEFT OUT: callers keep working",
+            How::Inside => "CHANGED INSIDE: uses may behave differently",
+            How::NoEffect => "NOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword",
+        }
+    }
+
     /// The kind of change to ask `breaks` about. None when the text does not show it.
     fn change(self) -> Option<breaks::Change> {
         match self {
@@ -617,7 +631,7 @@ fn repositories(count: usize) -> String {
     if count == 1 { "1 repository".into() } else { format!("{count} repositories") }
 }
 
-fn named(t: &Target) -> String {
+pub(crate) fn named(t: &Target) -> String {
     if t.kind == "module" || t.name.is_empty() { format!("file {}", t.file) } else { format!("{} {}  {}:{}", t.kind, t.name, t.file, t.line) }
 }
 
@@ -658,15 +672,7 @@ impl Review {
 
     pub fn text(&self, show: Show) -> String {
         let mut out = self.head();
-        let titles = [
-            (How::Removed, "REMOVED: every use breaks"),
-            (How::Renamed, "NEW NAME: every use breaks"),
-            (How::Parameters, "PARAMETERS CHANGED: callers break"),
-            (How::Returns, "GIVES BACK ANOTHER TYPE: what reads it may break"),
-            (How::FirstLine, "FIRST LINE CHANGED: uses break when the name, the parameters or the value changed"),
-            (How::Optional, "NEW PARAMETER THAT MAY BE LEFT OUT: callers keep working"),
-            (How::Inside, "CHANGED INSIDE: uses may behave differently"),
-        ];
+        let titles = [How::Removed, How::Renamed, How::Parameters, How::Returns, How::FirstLine, How::Optional, How::Inside].map(|how| (how, how.title()));
         for (how, title) in titles {
             let changes: Vec<&Change> = self.changes.iter().filter(|c| c.how == how).collect();
             if changes.is_empty() {
@@ -688,7 +694,7 @@ impl Review {
             }
         }
         if !self.no_effect.is_empty() {
-            out.push_str("\nNOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword\n");
+            out.push_str(&format!("\n{}\n", How::NoEffect.title()));
             let most = if show.all || self.no_effect.len() == MOST + 1 { usize::MAX } else { MOST };
             self.no_effect.iter().take(most).for_each(|t| out.push_str(&format!("  {}\n", named(t))));
             if self.no_effect.len() > most {

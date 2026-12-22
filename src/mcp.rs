@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Answers};
 use crate::breaks::{self, Change, Graph, Show, Target};
 use crate::map::LinkKind;
-use crate::{change, fresh, index, status, store, tables, tested, view};
+use crate::{change, context, fresh, index, status, store, tables, tested, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -19,8 +19,9 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "CodeZen reads many repositories together, in many languages, and makes one map of them. \
 It answers: if I change this function, class, method or file, what breaks, in every repository, and why? \
-Call `status` first. Without a map, make one with `index`. Then call `breaks` before you change something \
-that other code may use. When an answer starts with \"The map is older than the code\", run `index` again: \
+Call `status` first. Without a map, make one with `index`. Then call `context` before you change something \
+that other code may use: it gives the definition, what breaks, the tests and what is not proven in one answer \
+that fits a limit of size. Call `breaks` when you need every use of one thing. When an answer starts with \"The map is older than the code\", run `index` again: \
 it reads only the files that changed. DIRECT uses can break when the name or the parameters change, INDIRECT places \
 may behave differently, and NOT PROVEN uses could be this one, so look at them yourself. Every link keeps \
 the lines that prove it, and says whether it is certain or likely. CodeZen never guesses by name alone.";
@@ -100,6 +101,7 @@ impl Server {
             bail!("the arguments of {name} must be one JSON object");
         }
         let tool: fn(&Server, &Value) -> Result<String> = match name {
+            "context" => Server::context,
             "status" => Server::status,
             "index" => Server::index,
             "find" => Server::find,
@@ -235,6 +237,22 @@ impl Server {
             ));
         }
         Ok(out)
+    }
+
+    fn context(&self, args: &Value) -> Result<String> {
+        let db = store::open(&self.map_to_read(args)?)?;
+        let change = text(args, "change")?;
+        let ask = context::Ask {
+            name: text(args, "name")?,
+            patch: text(args, "patch")?,
+            repository: text(args, "repository")?,
+            change: change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?,
+            task: text(args, "task")?,
+            limit: number(args, "limit", context::LIMIT)?,
+            here: &self.here,
+        };
+        let answer = context::context(&db, &ask, AGAIN).map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+        if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text) }
     }
 
     fn breaks(&self, args: &Value) -> Result<String> {
@@ -457,7 +475,7 @@ fn texts(args: &Value, key: &str) -> Result<Vec<String>> {
 
 // ---------- what the assistant sees ----------
 
-const TOOLS: [&str; 8] = ["status", "index", "find", "breaks", "links", "questions", "answer", "view"];
+const TOOLS: [&str; 9] = ["context", "status", "index", "find", "breaks", "links", "questions", "answer", "view"];
 
 fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
@@ -470,6 +488,44 @@ fn tools() -> Value {
     let kinds: Vec<&str> = LinkKind::ALL.iter().map(|k| k.as_str()).collect();
     let writes = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false });
     json!([
+        {
+            "name": "context",
+            "title": "Before you edit",
+            "description": "Call it first, before you edit a function, class, method, field or file that other code may                 use, or to check a change that you made. One answer, inside a limit of size, with what you would                 otherwise read many files for: the definition with its exact lines, every use that breaks in every                 repository with the lines around it, the most certain first, then the contracts, routes, tables and                 settings that it is tied to, the tests that reach it with the command that runs them, what is not                 proven, and whether the map is older than the code. Every place is `repository/file:line`. When                 the limit is reached, the rest is cut from the end and the answer says what was cut. Give `name`                 for one thing, or `patch` for a whole change. Use `breaks`, `find` or `links` after it, only when                 you need more about one part.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "`Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`, with a file in any                             language. A path can start with the name of its repository",
+                    },
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of a patch, as `git diff` prints it. Use it instead of `name`. The map must                             be of the code before the change",
+                    },
+                    "change": {
+                        "type": "string",
+                        "enum": ["rename", "remove", "parameters", "returns", "type", "route", "body"],
+                        "description": "With `name`: the kind of change, so that only what it breaks is listed. Without                             it, every use that can break is listed",
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "What you are about to do, in a few words. When it names one kind of change, such                             as `rename`, that kind is used, and the answer says so",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "The most that the answer may be, in tokens. Without it: 4000. A token is counted                             as 4 characters, which is an estimate",
+                    },
+                    "repository": {
+                        "type": "string",
+                        "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
+                    "json": { "type": "boolean", "description": "Answer in JSON: the text, its size, what was left out, and every place" },
+                    "map": map,
+                },
+            },
+            "annotations": looks,
+        },
         {
             "name": "status",
             "title": "Where the map is",
