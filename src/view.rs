@@ -58,6 +58,7 @@ pub fn data(db: &Connection) -> Result<Value> {
             "kind": texts("SELECT kind FROM symbol ORDER BY id")?,
             "line": numbers("SELECT line FROM symbol ORDER BY id")?,
             "parent": numbers("SELECT IFNULL(parent, -1) FROM symbol ORDER BY id")?,
+            "test": numbers("SELECT symbol FROM test_symbol ORDER BY symbol")?,
         },
         "links": {
             "from": numbers("SELECT from_symbol FROM link ORDER BY id")?,

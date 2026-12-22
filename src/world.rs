@@ -364,7 +364,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
                 let file = |(within, mut module): (String, Module)| {
                     module.made_by = made_by;
                     module.made_from = made_from.clone();
-                    File { repo, is_test: is_test(&path), path: path.clone(), module, lang, within }
+                    File { repo, is_test: is_test(&path) || module.test, path: path.clone(), module, lang, within }
                 };
                 let files = modules.into_iter().map(file).collect();
                 Ok((files, Source { repo, path: path.clone(), size, modified, hash: Some(hash) }))
@@ -1036,6 +1036,7 @@ fn is_test(path: &str) -> bool {
         || name == "conftest.py"
         || name.starts_with("test_")
         || name.ends_with("_test.py")
+        || name.ends_with("_test.go")
         || name.ends_with("_spec.rb")
         || name.ends_with("_test.rb")
         || [".spec.", ".test.", ".e2e-spec."].iter().any(|t| name.contains(t))
@@ -1645,6 +1646,7 @@ let package = Package(
         assert!(is_test("tests/a.py") && is_test("app/test_x.py") && is_test("app/conftest.py"));
         assert!(!is_test("app/contest.py") && !is_test("app/latest/x.py"));
         assert!(is_test("src/a.spec.ts") && is_test("e2e/a.ts") && !is_test("src/testing.ts"));
+        assert!(is_test("knot/knot_test.go") && !is_test("knot/knot.go") && !is_test("knot/latest.go"));
         assert!(is_built("dist/a.js") && !is_built("src/a.ts") && !is_built("dist"));
     }
 }

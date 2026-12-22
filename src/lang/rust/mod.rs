@@ -103,7 +103,7 @@ pub fn read_all(source: &str) -> Result<Vec<(String, Module)>> {
     body.extend(reader.items(root));
     let lines = source.lines().count() as Line;
     let module = |body, has_errors| Module { body, doc: None, lines, has_errors, ..Module::default() };
-    let inline = state.inline.take().into_iter().map(|(path, body)| (path, module(body, false)));
+    let inline = state.inline.take().into_iter().map(|(path, body, test)| (path, Module { test, ..module(body, false) }));
     Ok(std::iter::once((String::new(), module(body, root.has_error()))).chain(inline).collect())
 }
 
@@ -162,8 +162,11 @@ struct State {
     self_type: RefCell<Vec<Expr>>,
     /// The modules written inside the file that are around, from the outermost
     within: RefCell<Vec<String>>,
-    /// The modules written inside the file, each with its path and its items
-    inline: RefCell<Vec<(String, Vec<Stmt>)>>,
+    /// The modules written inside the file, each with its path, its items, and whether it is
+    /// test code
+    inline: RefCell<Vec<(String, Vec<Stmt>, bool)>>,
+    /// How many modules under `#[cfg(test)]` are around
+    in_tests: Cell<usize>,
     /// How many patterns are being taken apart, for the names of their values
     patterns: Cell<usize>,
     /// The type parameters of each struct and enum, by name, in order, lifetimes left out
@@ -339,6 +342,7 @@ impl<'s> Reader<'s> {
     fn collect(&self, node: Node, out: &mut Vec<Stmt>, impls: &mut Vec<Impl>) {
         let mut path: Option<String> = None;
         let mut off = false;
+        let mut test = false;
         for child in children(node) {
             match child.kind() {
                 "attribute_item" => {
@@ -348,7 +352,10 @@ impl<'s> Reader<'s> {
                     {
                         match self.text(name).as_str() {
                             "path" => path = field(a, "value").map(|v| self.text(v).trim_matches('"').to_string()),
-                            "cfg" => off |= field(a, "arguments").is_some_and(|t| !cfg_on(&self.text(t))),
+                            "cfg" => {
+                                off |= field(a, "arguments").is_some_and(|t| !cfg_on(&self.text(t)));
+                                test |= field(a, "arguments").is_some_and(|t| cfg_test(&self.text(t)));
+                            }
                             _ => {}
                         }
                     }
@@ -358,7 +365,7 @@ impl<'s> Reader<'s> {
                 // the names are those of the platform that the code is read for. A module that is
                 // off is still read, so that its code is in the map.
                 kind if off && kind != "mod_item" => {}
-                "mod_item" => self.module(child, path.take(), out),
+                "mod_item" => self.module(child, path.take(), test, out),
                 "impl_item" => impls.push(self.impl_block(child)),
                 "macro_invocation" => out.extend(self.macro_stmts(child, Tail::Drop)),
                 "expression_statement" => {
@@ -370,6 +377,7 @@ impl<'s> Reader<'s> {
             }
             path = None;
             off = false;
+            test = false;
         }
     }
 
@@ -423,7 +431,7 @@ impl<'s> Reader<'s> {
 
     /// `mod x;` imports the file of the module. The items of `mod x { ... }` belong to this file,
     /// and `x` means this file.
-    fn module(&self, node: Node, path: Option<String>, out: &mut Vec<Stmt>) {
+    fn module(&self, node: Node, path: Option<String>, test: bool, out: &mut Vec<Stmt>) {
         let Some(name) = field(node, "name").map(|n| self.text(n)) else { return };
         let line = self.line(node);
         match field(node, "body") {
@@ -436,11 +444,15 @@ impl<'s> Reader<'s> {
             }
             Some(body) => {
                 self.state.within.borrow_mut().push(name.clone());
+                // A module inside a module of tests is test code too.
+                self.state.in_tests.set(self.state.in_tests.get() + usize::from(test));
                 let mut items = start();
                 items.extend(self.items(body));
                 let path = self.state.within.borrow().join("::");
                 self.state.within.borrow_mut().pop();
-                self.state.inline.borrow_mut().push((path, items));
+                let in_tests = self.state.in_tests.get() > 0;
+                self.state.in_tests.set(self.state.in_tests.get() - usize::from(test));
+                self.state.inline.borrow_mut().push((path, items, in_tests));
                 out.push(Stmt::Import { dotted: format!("{INLINE}{name}"), known_as: Some(name), line: 0 });
             }
         }
@@ -1193,7 +1205,7 @@ impl<'s> Reader<'s> {
                     out.extend(self.statement(inner, tail));
                 }
                 "impl_item" => impls.push(self.impl_block(*kid)),
-                "mod_item" => self.module(*kid, None, &mut out),
+                "mod_item" => self.module(*kid, None, false, &mut out),
                 "macro_invocation" if !last => out.extend(self.macro_stmts(*kid, Tail::Drop)),
                 "empty_statement" | "attribute_item" | "inner_attribute_item" | "macro_definition" => {}
                 k if is_item(k) => self.item(*kid, &mut out),
@@ -1843,6 +1855,31 @@ pub fn passes_items(container: &crate::types::Ty, name: &str) -> Option<Vec<crat
     }
 }
 
+/// Whether `#[cfg(...)]` puts code only into the build of the tests: `(test)`, or `(all(test, ...))`.
+/// `(any(test, ...))` and `(not(test))` are code of the program too.
+pub fn cfg_test(predicate: &str) -> bool {
+    let text: String = predicate.chars().filter(|c| !c.is_whitespace()).collect();
+    let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&text);
+    let parts = |list: &str| -> Vec<String> {
+        let (mut depth, mut part, mut out) = (0usize, String::new(), Vec::new());
+        for c in list.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    out.push(std::mem::take(&mut part));
+                    continue;
+                }
+                _ => {}
+            }
+            part.push(c);
+        }
+        out.push(part);
+        out
+    };
+    inner == "test" || inner.strip_prefix("all(").and_then(|t| t.strip_suffix(')')).is_some_and(|list| parts(list).iter().any(|p| p == "test"))
+}
+
 /// Whether code under `#[cfg(...)]` is there on Linux, with every feature. Only what is surely
 /// off is off: `windows`, another `target_os` or `target_family`, and `not` of what is surely on.
 pub fn cfg_on(predicate: &str) -> bool {
@@ -2048,6 +2085,8 @@ mod tests {
 
     #[test]
     fn knows_what_is_off_on_linux() {
+        assert!(cfg_test("(test)") && cfg_test("( test )") && cfg_test("(all(test, feature = \"std\"))"));
+        assert!(!cfg_test("(not(test))") && !cfg_test("(any(test, feature = \"bench\"))") && !cfg_test("(all(unix, not(test)))") && !cfg_test("(feature = \"test\")"));
         assert!(!cfg_on("(windows)"));
         assert!(cfg_on("(unix)"));
         assert!(cfg_on("(not(windows))"));

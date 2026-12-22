@@ -28,3 +28,15 @@ impl Hull {
 pub fn hull(depth: u32) -> Hull {  // => ref ::Hull
     Hull::new(depth)  // => call ::Hull.new
 }
+
+// Tests inside the file of the code, as Rust keeps them.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hull_with_depth_floats() {
+        let hull = Hull::launch(3);  // => call ::Hull.launch
+        assert!(hull.is_ok());
+    }
+}

@@ -338,6 +338,9 @@ pub struct Module {
     pub shared: Vec<Stmt>,
     /// Go: the import path of the file's package, and the name that the package gives itself
     pub package: Option<(String, String)>,
+    /// The whole module is test code, as a Rust module under `#[cfg(test)]`
+    #[serde(default)]
+    pub test: bool,
     /// C++: each namespace block, with its first and last lines
     pub regions: Vec<(Line, Line, String)>,
     /// The shallow tier: the calls, imports and local names of the file, which the linker

@@ -69,7 +69,8 @@ class CodeMap {
   }
 
   isTest(symbol) {
-    return this.files.test[this.fileOf(symbol)] === 1;
+    this.testSymbols ??= new Set(this.symbols.test);
+    return this.testSymbols.has(symbol) || this.files.test[this.fileOf(symbol)] === 1;
   }
 
   isLikely(used) {

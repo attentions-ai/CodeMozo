@@ -437,6 +437,7 @@ impl<'a> Linker<'a> {
                     end: s.end,
                     parent: s.parent.map(real),
                     part_of: part_of.get(&id).copied(),
+                    test: n.world.files[s.file].is_test && !n.world.files[out_file(s.file)].is_test,
                 })
                 .chain(settings.symbols)
                 .chain(runs.symbols)

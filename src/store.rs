@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 /// The name of the map when nobody gives another
 pub const FILE: &str = "codezen.db";
@@ -84,6 +84,8 @@ CREATE TABLE question_use (
 );
 CREATE TABLE question_choice (question INTEGER NOT NULL REFERENCES question, answer TEXT NOT NULL);
 CREATE TABLE alias (symbol INTEGER NOT NULL REFERENCES symbol, name TEXT NOT NULL);
+-- Test code inside a file that is no file of tests, as a Rust module under #[cfg(test)]
+CREATE TABLE test_symbol (symbol INTEGER PRIMARY KEY REFERENCES symbol);
 CREATE TABLE made (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE root (repository INTEGER PRIMARY KEY REFERENCES repository, path TEXT NOT NULL);
 CREATE TABLE source (
@@ -151,6 +153,10 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         for (id, s) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none()) {
             let parent = s.parent.map(number);
             add.execute(params![number(id), file_number(s.file), s.qual, s.kind.as_str(), s.line, s.end, parent])?;
+        }
+        let mut add = tx.prepare("INSERT OR IGNORE INTO test_symbol VALUES (?)")?;
+        for (id, _) in map.symbols.iter().enumerate().filter(|(_, s)| s.part_of.is_none() && s.test) {
+            add.execute(params![number(id)])?;
         }
         let mut add = tx.prepare("INSERT INTO link VALUES (?, ?, ?, ?, ?, ?)")?;
         let mut step = tx.prepare("INSERT INTO proof VALUES (?, ?, ?, ?, ?)")?;
