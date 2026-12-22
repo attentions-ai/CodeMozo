@@ -26,10 +26,12 @@ pub enum LinkKind {
     Contract,
     /// A line of a config file that starts a program, to the file of the code that it starts
     Runs,
+    /// Code that puts a job in a queue or sends a message, to the code that handles it
+    Queue,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 13] = [
+    pub const ALL: [LinkKind; 14] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -43,6 +45,7 @@ impl LinkKind {
         LinkKind::Setting,
         LinkKind::Contract,
         LinkKind::Runs,
+        LinkKind::Queue,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +63,7 @@ impl LinkKind {
             LinkKind::Setting => "setting",
             LinkKind::Contract => "contract",
             LinkKind::Runs => "runs",
+            LinkKind::Queue => "queue",
         }
     }
 
