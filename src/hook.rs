@@ -187,7 +187,7 @@ fn uses(change: &Change, here: &Path, near: &impl Fn(&Path) -> Option<PathBuf>) 
 
 /// The files that a patch for `apply_patch` changes, each with the old text of its hunks. A file
 /// that the patch deletes has no hunks: all of it changes. Files that it adds are left out.
-fn patch(text: &str) -> Vec<(String, Option<Vec<String>>)> {
+pub(crate) fn patch(text: &str) -> Vec<(String, Option<Vec<String>>)> {
     type Files = Vec<(String, Option<Vec<String>>)>;
     /// Keeps the hunk that was read, unless it is empty
     fn end(files: &mut Files, hunk: &mut Option<Vec<&str>>) {
@@ -266,7 +266,7 @@ fn summary(answer: &Breaks) -> Option<String> {
 }
 
 /// The first and last line of each place where `old` is in the source, counted from 1
-fn spans(source: &str, old: &str, every: bool) -> Vec<(u32, u32)> {
+pub(crate) fn spans(source: &str, old: &str, every: bool) -> Vec<(u32, u32)> {
     if old.is_empty() {
         return Vec::new();
     }

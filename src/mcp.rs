@@ -7,7 +7,7 @@
 use crate::ask::{Answer, Answers};
 use crate::breaks::{Graph, Show, Target};
 use crate::map::LinkKind;
-use crate::{fresh, index, status, store, tables, view};
+use crate::{change, fresh, index, status, store, tables, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -238,8 +238,20 @@ impl Server {
     }
 
     fn breaks(&self, args: &Value) -> Result<String> {
-        let name = needed(args, "name")?;
         let show = Show { all: flag(args, "all")?, proof: flag(args, "proof")? };
+        if let Some(patch) = text(args, "patch")? {
+            let db = store::open(&self.map_to_read(args)?)?;
+            let review = change::review(&db, patch, text(args, "repository")?, &self.here)
+                .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+            if flag(args, "json")? {
+                let mut answer = serde_json::to_value(&review)?;
+                answer["map"] = fresh::check(&db).json(AGAIN);
+                return Ok(serde_json::to_string(&answer)?);
+            }
+            let older = fresh::check(&db).warning(AGAIN).map(|w| format!("\n{w}\n")).unwrap_or_default();
+            return Ok(review.text(show).replace("(--all shows them)", "(`all` shows them)") + &older);
+        }
+        let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
         let (db, graph) = self.graph(args)?;
         let found = graph.find(name);
         match found[..] {
@@ -509,7 +521,10 @@ fn tools() -> Value {
                 DIRECT uses can break when the name or the parameters change. INDIRECT places reach it through \
                 something else and may behave differently. TESTS that reach it are listed apart. NOT PROVEN uses \
                 may be this one, so look at them yourself. Each use is certain or likely. When a name can mean \
-                several things, it lists them, and you ask again with one.",
+                several things, it lists them, and you ask again with one. With `patch` instead of `name`, it \
+                answers about a whole change, for a review: everything that the patch removes, changes on its \
+                first line or changes inside, each with its uses in every repository. Give it what \
+                `git diff` prints. The map must be of the code before the change.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -519,6 +534,15 @@ fn tools() -> Value {
                             language. A path can start with the name of its repository, such as \
                             `berths/app/ship.py::Ship.sail`",
                     },
+                    "patch": {
+                        "type": "string",
+                        "description": "The text of a patch in the unified format, as `git diff main...HEAD` or `git diff HEAD` \
+                            prints it, with paths from the top of its repository. Use it instead of `name`",
+                    },
+                    "repository": {
+                        "type": "string",
+                        "description": "The repository that the patch is of. Needed only when several have files at its paths",
+                    },
                     "proof": { "type": "boolean", "description": "Show the files and lines that prove each direct use" },
                     "all": { "type": "boolean", "description": "Show every place, however many there are" },
                     "json": {
@@ -527,7 +551,7 @@ fn tools() -> Value {
                     },
                     "map": map,
                 },
-                "required": ["name"],
+                
             },
             "annotations": looks,
         },

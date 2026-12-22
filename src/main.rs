@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
 use codezen::breaks::{self, Graph, Show};
-use codezen::{fresh, hook, index, install, link, mcp, score, status, store, view, world};
+use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -50,9 +50,23 @@ enum Command {
         json: bool,
     },
     /// Say what breaks when you change something, in every repository, and why
+    ///
+    /// Ask about one thing by its name, or about a whole change with --patch:
+    /// `git diff main...HEAD | codezen breaks --patch -` for the commits of a branch, and
+    /// `git diff HEAD | codezen breaks --patch -` for the working folder. The map must be of the
+    /// code before the change.
     Breaks {
         /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
-        name: String,
+        #[arg(required_unless_present = "patch")]
+        name: Option<String>,
+        /// A change to ask about, as a patch that `git diff` wrote: a file, or `-` for standard
+        /// input. The answer is everything that the change removes or touches, and what uses it
+        #[arg(long, conflicts_with = "name")]
+        patch: Option<PathBuf>,
+        /// The repository that the patch is of. Without it: the one that the working folder is
+        /// in, or the only one that has the files of the patch
+        #[arg(long, requires = "patch")]
+        repository: Option<String>,
         /// The map to read
         #[arg(long, default_value = "codezen.db")]
         map: PathBuf,
@@ -246,10 +260,32 @@ fn main() -> Result<()> {
                 println!("Nothing changed");
             }
         }
-        Command::Breaks { name, map, json, proof, all } => {
+        Command::Breaks { name, patch, repository, map, json, proof, all } => {
             let db = store::open(&map)?;
             // The answer comes from the map as it is. When the code changed since, it says so first.
             let fresh = fresh::check(&db);
+            if let Some(patch) = patch {
+                let text = if patch.as_os_str() == "-" {
+                    std::io::read_to_string(std::io::stdin().lock())?
+                } else {
+                    std::fs::read_to_string(&patch).with_context(|| format!("cannot read {}", patch.display()))?
+                };
+                let review = change::review(&db, &text, repository.as_deref(), &std::env::current_dir()?)?;
+                if json {
+                    let mut answer = serde_json::to_value(&review)?;
+                    answer["map"] = fresh.json(AGAIN);
+                    serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+                } else {
+                    // The working folder of a change that is not committed is newer than the map,
+                    // and the patch is placed all the same, so the warning comes after the answer.
+                    print!("{}", review.text(Show { all, proof }));
+                    if let Some(warning) = fresh.warning(AGAIN) {
+                        println!("\n{warning}");
+                    }
+                }
+                return Ok(());
+            }
+            let name = name.unwrap_or_default();
             let graph = Graph::load(&db)?;
             let found = graph.find(&name);
             let [target] = found[..] else {

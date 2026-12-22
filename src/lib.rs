@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod breaks;
 pub mod cache;
+pub mod change;
 pub mod clients;
 pub mod facts;
 pub mod fast;
