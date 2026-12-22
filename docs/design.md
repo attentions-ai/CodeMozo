@@ -369,8 +369,11 @@ git. The `breaks` tool takes the same text as `patch`.
   a file that gets another path, is removed as a whole: whoever imports it breaks.
 - **The first line is compared.** The old and the new line with the name are read as text, without
   comments and spacing. The name changed: every use breaks. A parameter was added without a value, was
-  taken away, or changed its place: callers break. A parameter was added with a value: callers keep
-  working. Only what it gives back changed: what reads it may break. Only a comment, spacing, a type
+  taken away, changed its place or lost its default value: callers break. A parameter was added with a
+  value, or got a default value: callers keep working. In JavaScript a caller may leave any parameter
+  out, so a new parameter breaks no caller there. A parameter got another type in a language that
+  checks types, or another name in a language where a caller may pass it by name: the text does not
+  show whether a caller still fits, so it stays "first line changed". Only what it gives back changed: what reads it may break. Only a comment, spacing, a type
   hint in Python, also of what the function gives back, or `var` to `const` changed: no use can see it, and the thing is only named. When
   the two lines cannot be compared, as when the parameters go over lines that the patch does not
   show, or when the patch puts several declarations in the place of one, as `@overload` does, it

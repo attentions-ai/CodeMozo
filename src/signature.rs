@@ -26,8 +26,10 @@ pub enum Edit {
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
     Python,
-    /// JavaScript and TypeScript: `name?: Type = value`
+    /// TypeScript: `name?: Type = value`
     Script,
+    /// JavaScript: the same, and a caller may leave any parameter out
+    Loose,
     /// Rust, Kotlin, Swift and Scala: `name: Type`
     NameFirst,
     /// Java, C#, C, C++, Go, PHP, Dart and the rest: the whole text of a parameter is its name
@@ -42,7 +44,8 @@ fn ending(path: &str) -> &str {
 fn family(path: &str) -> Family {
     match ending(path) {
         "py" | "pyi" => Family::Python,
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" => Family::Script,
+        "ts" | "tsx" | "mts" | "cts" => Family::Script,
+        "js" | "jsx" | "mjs" | "cjs" => Family::Loose,
         "rs" | "kt" | "kts" | "swift" | "scala" => Family::NameFirst,
         _ => Family::Other,
     }
@@ -207,7 +210,8 @@ fn parameter(text: &str, family: Family) -> Parameter<'_> {
         },
     };
     let asked = name.ends_with('?');
-    Parameter { name: name.trim_end_matches('?').trim(), kind, value, optional: value.is_some() || rest || asked }
+    // JavaScript gives `undefined` for a parameter that a caller leaves out.
+    Parameter { name: name.trim_end_matches('?').trim(), kind, value, optional: value.is_some() || rest || asked || family == Family::Loose }
 }
 
 /// What a change of the parameters is
@@ -215,14 +219,36 @@ fn parameters(old: &str, new: &str, family: Family) -> Edit {
     let read = |text| split(text, ',').into_iter().map(|p| parameter(p, family)).collect::<Vec<_>>();
     let (old, new) = (read(old), read(new));
     let same = |a: &Parameter, b: &Parameter| a.name == b.name && a.optional == b.optional;
-    if old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| same(a, b)) {
-        // The same names in the same order: a type or a default value changed.
-        let types = old.iter().zip(&new).any(|(a, b)| a.kind != b.kind);
-        let values = old.iter().zip(&new).any(|(a, b)| a.value != b.value);
-        return match (types, family) {
-            (true, Family::Python) | (false, _) => if values { Edit::Value } else { Edit::Hint },
-            (true, _) => Edit::Parameters,
+    if old.len() == new.len() {
+        let pairs = || old.iter().zip(&new);
+        if pairs().all(|(a, b)| a.name == b.name) {
+            // A default value was taken away, so a caller that left the parameter out breaks.
+            if pairs().any(|(a, b)| a.optional && !b.optional) {
+                return Edit::Parameters;
+            }
+            // Another type of a parameter. Python does not check it. Elsewhere the text does
+            // not show whether what a caller passes still fits.
+            if pairs().any(|(a, b)| a.kind != b.kind) && family != Family::Python {
+                return Edit::Unknown;
+            }
+            if pairs().any(|(a, b)| !a.optional && b.optional) {
+                return Edit::Optional;
+            }
+            return if pairs().any(|(a, b)| a.value != b.value) { Edit::Value } else { Edit::Hint };
+        }
+        let names = |all: &[Parameter]| {
+            let mut names: Vec<String> = all.iter().map(|p| p.name.to_string()).collect();
+            names.sort();
+            names
         };
+        // The same parameters in another order
+        if names(&old) == names(&new) {
+            return Edit::Parameters;
+        }
+        // A new name of a parameter. JavaScript and TypeScript pass by place only. In other
+        // languages a caller may pass by name, or the text may be a new type.
+        let renamed = pairs().all(|(a, b)| a.kind == b.kind && a.optional == b.optional && a.value == b.value);
+        return if renamed && matches!(family, Family::Script | Family::Loose) { Edit::Hint } else { Edit::Unknown };
     }
     let kept = old.len() < new.len() && old.iter().zip(&new).all(|(a, b)| same(a, b) && (a.kind == b.kind || family == Family::Python));
     if kept && new[old.len()..].iter().all(|p| p.optional) {
@@ -313,7 +339,10 @@ mod tests {
         assert_eq!(function("def moor(ship, tie):", "def moor(ship: Ship, tie: Callable[..., None]) -> bytes:", "a.py"), Edit::Hint);
         assert_eq!(function("function moor(ship): boolean {", "function moor(ship): Knot {", "a.ts"), Edit::Returns);
         // TypeScript checks the type of a parameter.
-        assert_eq!(function("function moor(ship: Ship) {", "function moor(ship: Boat) {", "a.ts"), Edit::Parameters);
+        // TypeScript checks the type of a parameter, but the text does not show whether what a
+        // caller passes still fits.
+        assert_eq!(function("function moor(ship: Ship) {", "function moor(ship: Boat) {", "a.ts"), Edit::Unknown);
+        assert_eq!(function("func moor(ship Ship) error {", "func moor(ship Boat) error {", "a.go"), Edit::Unknown);
     }
 
     #[test]
@@ -324,6 +353,14 @@ mod tests {
         assert_eq!(function("def moor(ship, rope):", "def moor(ship):", "a.py"), Edit::Parameters);
         assert_eq!(function("def moor(ship, rope):", "def moor(rope, ship):", "a.py"), Edit::Parameters);
         assert_eq!(function("def moor(ship, rope=1):", "def moor(ship, rope=2):", "a.py"), Edit::Value);
+        // A default value that is taken away breaks, and one that is given does not.
+        assert_eq!(function("def moor(ship, rope=1):", "def moor(ship, rope):", "a.py"), Edit::Parameters);
+        assert_eq!(function("def moor(ship, rope):", "def moor(ship, rope=None):", "a.py"), Edit::Optional);
+        // A new name of a parameter: Python may pass it by name, JavaScript passes by place.
+        assert_eq!(function("def moor(ship, rope):", "def moor(ship, line):", "a.py"), Edit::Unknown);
+        assert_eq!(function("function moor(ship, rope) {", "function moor(ship, line) {", "a.js"), Edit::Hint);
+        // JavaScript lets a caller leave any parameter out.
+        assert_eq!(function("function moor(ship) {", "function moor(ship, rope) {", "a.js"), Edit::Optional);
         assert_eq!(function("function moor(ship: Ship) {", "function moor(ship: Ship, rope?: Rope) {", "a.ts"), Edit::Optional);
         assert_eq!(function("function moor(ship: Ship) {", "function moor(ship: Ship, rope: Rope) {", "a.ts"), Edit::Parameters);
         assert_eq!(function("export function moor(ship) {", "export function moor(ship, ...ropes) {", "a.js"), Edit::Optional);
