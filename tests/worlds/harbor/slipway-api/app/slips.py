@@ -55,6 +55,12 @@ def read_chart(ext):
     return ""
 
 
+# The route is served under another host name, which the code of a caller does not show.
+@bp.route("/pilots", subdomain="pilots")  # => ref ::bp
+def list_pilots():
+    return jsonify([])
+
+
 # No app adds this blueprint, so its routes are served nowhere.
 spare = Blueprint("spare", __name__, url_prefix="/spares")
 

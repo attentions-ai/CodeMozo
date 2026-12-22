@@ -85,3 +85,8 @@ def read_ledger():
 # The address is a setting that nothing sets, and the path is one that the slipways serve too.
 def yard_health():
     return requests.get(os.environ["YARD_URL"] + "/health").text  # ??
+
+
+# The route is under another host name than the one of the setting.
+def list_pilots():
+    return requests.get(f"{SLIPWAY}/slips/pilots").json()  # ?? ref ::SLIPWAY
