@@ -134,6 +134,7 @@ enum Verdict {
 const NAMES_IT: &str = "names it and does not call it";
 const BY_NAME: &str = "uses it by its name, not by its address";
 const RUNS_IT: &str = "runs it, so it may behave differently";
+const PATH_STAYS: &str = "calls it over the web by its path, which stays";
 const PARENT_STAYS: &str = "calls the method of the parent class, which stays";
 const PASSED_ON: &str = "passes it on: whoever calls it there is not known";
 const READS: &str = "gets what it gives back: the map does not say whether it reads the part that changes";
@@ -145,11 +146,15 @@ fn runs(link: &str) -> bool {
 }
 
 /// What a kind of change does to one use: `used` is the kind of the symbol that is used, `link`
-/// how it is used, and `through_parent` says that the use is of the method of a parent class.
-fn verdict(change: Change, used: &str, link: &str, through_parent: bool) -> Verdict {
+/// how it is used, `through_parent` says that the use is of the method of a parent class, and
+/// `by_path` that it is a web call to a route, which names the path and not the function.
+fn verdict(change: Change, used: &str, link: &str, through_parent: bool, by_path: bool) -> Verdict {
     let callable = matches!(used, "function" | "method");
     match change {
         Change::Rename | Change::Remove if through_parent => Verdict::Works(PARENT_STAYS, true),
+        // The route keeps its path under a new name of its function. An rpc and a field of
+        // GraphQL are found by the name, so their callers break as every other use.
+        Change::Rename if by_path => Verdict::Works(PATH_STAYS, false),
         Change::Rename | Change::Remove => Verdict::Breaks,
         Change::Parameters if used == "class" => match link {
             "call" => Verdict::Breaks,
@@ -316,6 +321,8 @@ pub struct Graph {
     out: Vec<Vec<usize>>,
     /// Web links by the lines that set their address: a prefix, or a router that is added
     web_lines: HashMap<(usize, u32), Vec<usize>>,
+    /// The functions that a route with a path of its own serves
+    routes: HashSet<usize>,
     /// Other names of symbols, in lower case: the table that a model class is, and the column,
     /// as `berths.name`, that a field of it is
     aliases: HashMap<String, Vec<usize>>,
@@ -377,12 +384,13 @@ impl Graph {
             let (file, line, link) = row?;
             web_lines.entry((file, line)).or_default().push(link);
         }
+        let routes = db.prepare("SELECT symbol FROM note WHERE kind = 'route'")?.query_map([], |r| id(r, 0))?.collect::<rusqlite::Result<HashSet<usize>>>()?;
         let mut aliases: HashMap<String, Vec<usize>> = HashMap::new();
         for row in db.prepare("SELECT symbol, name FROM alias")?.query_map([], |r| Ok((id(r, 0)?, r.get::<_, String>(1)?)))? {
             let (symbol, name) = row?;
             aliases.entry(name.to_lowercase()).or_default().push(symbol);
         }
-        Ok(Graph { repos, files, symbols, links, into, out, web_lines, aliases })
+        Ok(Graph { repos, files, symbols, links, into, out, web_lines, routes, aliases })
     }
 
     pub fn count(&self) -> usize {
@@ -741,7 +749,10 @@ impl Graph {
         for (t, u) in &uses {
             let hop = self.hop(*u, *t);
             let verdict = match change {
-                Some(change) => verdict(change, &self.symbols[*t].kind, &self.links[u.link].kind, u.parent.is_some()),
+                Some(change) => {
+                    let link = &self.links[u.link].kind;
+                    verdict(change, &self.symbols[*t].kind, link, u.parent.is_some(), link == "web" && self.routes.contains(t))
+                }
                 None => Verdict::Breaks,
             };
             match verdict {
