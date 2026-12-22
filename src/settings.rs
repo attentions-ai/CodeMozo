@@ -18,7 +18,8 @@ use crate::format::{Operation, Setting};
 use crate::map::{Link, LinkKind, MapFile, MapSymbol};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::{ConfigFile, FileId, RepoId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use crate::fast::{HashMap, HashSet};
 
 /// Code that reads a setting by its name
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -191,7 +192,7 @@ fn with_libraries(n: &Names, folder: Folder) -> Vec<Folder> {
 /// The images that a file builds, as a Compose service with both `image:` and `build:`, by their
 /// name: each with the code it is built from, and the steps that show it
 fn images(configs: &[ConfigFile], files: usize) -> HashMap<String, Vec<(Folder, Vec<Step>)>> {
-    let mut out: HashMap<String, Vec<(Folder, Vec<Step>)>> = HashMap::new();
+    let mut out: HashMap<String, Vec<(Folder, Vec<Step>)>> = HashMap::default();
     for (at, config) in configs.iter().enumerate() {
         for service in &config.config.services {
             let (Some((image, line)), Some(build)) = (&service.image, &service.build) else { continue };
@@ -259,7 +260,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
         out.files.push(MapFile { repo: config.repo, path: config.path.clone(), is_test: false, has_errors: false, part: false });
-        let mut services = HashMap::new();
+        let mut services = HashMap::default();
         for service in &config.config.services {
             services.insert(service.name.as_str(), symbols + out.symbols.len());
             out.services.insert((at, service.name.clone()), symbols + out.symbols.len());
@@ -305,14 +306,14 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     // The files of each repository, by their path there, as Compose's `env_file` names them
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
-    let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::new();
+    let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::default();
     let mut give = |repo: RepoId, under: Folder, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
         let (name, value, under) = (s.name.clone(), s.value.clone(), with_libraries(n, under));
         given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
     };
     let images = images(configs, files);
     // The settings of each group, as a ConfigMap, by the repository and the name of the group
-    let mut groups: HashMap<(RepoId, &str), Vec<(usize, usize)>> = HashMap::new();
+    let mut groups: HashMap<(RepoId, &str), Vec<(usize, usize)>> = HashMap::default();
     for (at, config) in configs.iter().enumerate() {
         for (i, s) in config.config.settings.iter().enumerate() {
             if let Some(group) = s.group.as_deref() {

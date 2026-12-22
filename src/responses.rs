@@ -15,7 +15,8 @@ use crate::types::{Flow, Hop, Source, Ty, Val};
 use crate::lang::typescript::TYPE_ARG;
 use crate::text::Site;
 use crate::world::{FileId, Lang};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::fast::{HashMap, HashSet};
 
 /// A read of a field of what a web call answered, as `ship.name` in a page
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -225,7 +226,7 @@ impl Types<'_, '_> {
 
     /// The fields of a class and of its parents, the class's own first
     fn all_fields(&self, class: SymId) -> Vec<SymId> {
-        let (mut next, mut seen, mut out) = (vec![class], HashSet::from([class]), Vec::new());
+        let (mut next, mut seen, mut out) = (vec![class], HashSet::from_iter([class]), Vec::new());
         while let Some(c) = next.pop() {
             out.extend(self.fields.get(&c).into_iter().flatten());
             next.extend(self.parents.get(&c).into_iter().flatten().copied().filter(|p| seen.insert(*p)));
@@ -340,7 +341,7 @@ impl Types<'_, '_> {
 /// routes, each with the routes it may go to.
 pub fn follow(n: &Names, links: &[Link], maybe: &[Unresolved], gives: &HashMap<SymId, Val>, kept: &Kept) -> (Vec<Link>, Vec<Unresolved>) {
     let is_class = |s: SymId| n.symbols[s].kind == Kind::Class;
-    let mut types = Types { n, gives, refs: HashMap::new(), fields: HashMap::new(), parents: HashMap::new() };
+    let mut types = Types { n, gives, refs: HashMap::default(), fields: HashMap::default(), parents: HashMap::default() };
     for l in links {
         match l.kind {
             LinkKind::Ref | LinkKind::Relation if is_class(l.to) => types.refs.entry(l.from).or_default().push((l.line, l.to)),
@@ -366,7 +367,7 @@ pub fn follow(n: &Names, links: &[Link], maybe: &[Unresolved], gives: &HashMap<S
             let answers = types.answered(handler);
             for ((read, read_why), (answer, answer_why)) in read_as.iter().flat_map(|r| answers.iter().map(move |a| (r, a))) {
                 let mut pairs = Vec::new();
-                types.pairs(*read, *answer, &mut HashSet::new(), &mut pairs);
+                types.pairs(*read, *answer, &mut HashSet::default(), &mut pairs);
                 let call = Step { file: n.symbols[caller].file, line, what: "the answer of this web call is read as that type" };
                 let route = Step { file: n.symbols[handler].file, line: n.symbols[handler].line, what: "the route answers with this type" };
                 for (field, other) in pairs {
@@ -393,11 +394,11 @@ pub fn follow(n: &Names, links: &[Link], maybe: &[Unresolved], gives: &HashMap<S
     }
     let (typed, read, unknown) = kept_answers(&types, links, maybe, kept);
     found.extend(typed);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     found.retain(|l: &Link| seen.insert((l.from, l.to)));
     // A field that is paired for sure is not also unclear.
     unclear.retain(|u: &Unresolved| !seen.contains(&(u.from, u.maybe[0])));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     unclear.retain(|u| seen.insert((u.from, u.maybe[0])));
     found.extend(read);
     unclear.extend(unknown);
@@ -439,11 +440,11 @@ fn origins(kept: &Kept, flow: &Flow, depth: usize) -> (Vec<Origin>, bool) {
 /// way is not linked. It is reported with the fields that it may read.
 fn kept_answers(types: &Types, links: &[Link], maybe: &[Unresolved], kept: &Kept) -> (Vec<Link>, Vec<Link>, Vec<Unresolved>) {
     let n = types.n;
-    let mut web: HashMap<(SymId, Line), Vec<&Link>> = HashMap::new();
+    let mut web: HashMap<(SymId, Line), Vec<&Link>> = HashMap::default();
     for l in links.iter().filter(|l| l.kind == LinkKind::Web) {
         web.entry((l.from, l.line)).or_default().push(l);
     }
-    let mut may: HashMap<(SymId, Line), Vec<SymId>> = HashMap::new();
+    let mut may: HashMap<(SymId, Line), Vec<SymId>> = HashMap::default();
     for u in maybe.iter().filter(|u| !u.maybe.is_empty()) {
         may.entry((u.from, u.line)).or_default().extend(u.maybe.iter().copied());
     }
@@ -527,7 +528,7 @@ fn kept_answers(types: &Types, links: &[Link], maybe: &[Unresolved], kept: &Kept
             }
             for read in classes {
                 let mut pairs = Vec::new();
-                types.pairs(*read, answer, &mut HashSet::new(), &mut pairs);
+                types.pairs(*read, answer, &mut HashSet::default(), &mut pairs);
                 for (field, other) in pairs {
                     let (f, o) = (&n.symbols[field], &n.symbols[other]);
                     let first = Step { file: f.file, line: f.line, what: "the field of the type that the state holds" };
@@ -537,9 +538,9 @@ fn kept_answers(types: &Types, links: &[Link], maybe: &[Unresolved], kept: &Kept
             }
         }
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     found.retain(|l: &Link| seen.insert((l.from, l.to, l.line)));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     unknown.retain(|u: &Unresolved| seen.insert((u.from, u.line, u.name.clone())));
     (typed, found, unknown)
 }

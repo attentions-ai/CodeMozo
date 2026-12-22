@@ -4,6 +4,7 @@ pub mod ask;
 pub mod breaks;
 pub mod clients;
 pub mod facts;
+pub mod fast;
 pub mod format;
 pub mod graphql;
 pub mod hook;

@@ -20,7 +20,8 @@ use crate::names::{Kind, Names, Step, SymId};
 use crate::settings::{Addresses, OperationAt, Set};
 use crate::text::{Piece, Site, Text, Unknown, words};
 use crate::world::{FileId, RepoId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast::{HashMap, HashSet};
 
 // ---------- what the linker collects ----------
 
@@ -673,13 +674,13 @@ pub fn follow(n: &Names, traffic: &Traffic, answers: &Answers, addresses: &Addre
     }
     made_calls(n, traffic, operations, &served, &mut out);
     kept_clients(n, operations, &served, &mut out);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     out.links.retain(|l| seen.insert((l.from, l.to, l.line)));
     // One address of several can be unclear while another one is found.
     out.unresolved.retain(|u| !out.links.iter().any(|l| (l.from, l.line) == (u.from, u.line)));
     let code = n.symbols.len();
     out.contracts = out.links.extract_if(.., |l| l.to >= code).chain(served).collect();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     out.unresolved.retain(|u| seen.insert(u.clone()));
     // A name such as `url` says nothing when the same call has a better one.
     let is_plain = |q: &Question| !q.name.trim_matches('_').contains('_') && words(&q.name).is_empty();
@@ -724,7 +725,7 @@ impl<'a> Matcher<'a> {
             .collect();
         let served = contracts(n, &mut apps, operations);
         let mut repo_words: Vec<Vec<String>> = world.repos.iter().map(|r| words(&r.name)).collect();
-        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::default();
         for word in repo_words.iter().flatten() {
             *counts.entry(word.clone()).or_default() += 1;
         }
@@ -1047,7 +1048,7 @@ impl<'a> Matcher<'a> {
                 }
             }
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         proven.retain(|t| seen.insert(t.handler));
         // A route in the code says more than the contract of another service.
         let code = self.n.symbols.len();

@@ -18,7 +18,8 @@ use crate::map::{Link, LinkKind};
 use crate::names::{Kind, Names, Step, SymId};
 use crate::world::FileId;
 use crate::settings::ShapeAt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::fast::HashMap;
 
 const GO_NAMES: &str = "protoc names this after the contract";
 const PYTHON_NAMES: &str = "the gRPC tool names this after the contract";
@@ -140,10 +141,10 @@ pub fn follow(n: &Names, links: &[Link], shapes: &[ShapeAt]) -> Vec<Link> {
         of_config.entry(shape.config).or_default().push(at);
     }
     // The symbols of each file, by their names in it
-    let mut quals: HashMap<(FileId, &str), SymId> = HashMap::new();
+    let mut quals: HashMap<(FileId, &str), SymId> = HashMap::default();
     let by_tool = |path: &str| path.ends_with(".pb.go") || path.ends_with("_pb2_grpc.py");
     // The names inside each type of those files
-    let mut members: HashMap<(FileId, &str), Vec<&str>> = HashMap::new();
+    let mut members: HashMap<(FileId, &str), Vec<&str>> = HashMap::default();
     for (id, s) in n.symbols.iter().enumerate().filter(|(_, s)| by_tool(&n.world.files[s.file].path)) {
         quals.entry((s.file, s.qual.as_str())).or_insert(id);
         if let Some((class, member)) = s.qual.rsplit_once('.') {
@@ -156,7 +157,7 @@ pub fn follow(n: &Names, links: &[Link], shapes: &[ShapeAt]) -> Vec<Link> {
         .map(|(c, all)| (*c, all.iter().map(|at| &shapes[*at].shape).map(|s| (&s.name, s.calls, s.fields.iter().map(|f| (&f.name, &f.wire)).collect())).collect()))
         .collect();
     // What each name of the written code stands for
-    let mut stands: HashMap<SymId, (Place, Role, &'static str)> = HashMap::new();
+    let mut stands: HashMap<SymId, (Place, Role, &'static str)> = HashMap::default();
     let mut is_written = vec![false; n.world.files.len()];
     for (id, file) in n.world.files.iter().enumerate().filter(|(_, f)| by_tool(&f.path)) {
         let python = file.path.ends_with(".py");
@@ -235,7 +236,7 @@ pub fn follow(n: &Names, links: &[Link], shapes: &[ShapeAt]) -> Vec<Link> {
     let ours = |l: &&Link| l.from < n.symbols.len() && l.to < n.symbols.len() && !is_written[n.symbols[l.from].file];
     let mut out = Vec::new();
     // The functions that answer each call, by its name between the services
-    let mut answers: HashMap<&str, Vec<(SymId, Vec<Step>)>> = HashMap::new();
+    let mut answers: HashMap<&str, Vec<(SymId, Vec<Step>)>> = HashMap::default();
     for l in links.iter().filter(ours) {
         let Some(&(place, role, what)) = stands.get(&l.to) else { continue };
         let (_, symbol, field) = field_of(place);

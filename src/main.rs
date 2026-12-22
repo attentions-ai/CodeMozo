@@ -5,6 +5,10 @@ use codezen::breaks::{self, Graph, Show};
 use codezen::{hook, install, link, mcp, score, store, view, world};
 use std::path::PathBuf;
 
+/// A quicker allocator: the linker makes and drops many small values.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Reads many repositories together and says what breaks when you change something.
 #[derive(Parser)]
 #[command(version)]

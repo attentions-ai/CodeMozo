@@ -9,7 +9,8 @@ use crate::text::{Piece, Text};
 use crate::types::*;
 use crate::web::{Send, Traffic};
 use crate::world::{FileId, Lang, World};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use crate::fast::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod keeping;
@@ -43,7 +44,7 @@ pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
             crate::timing::step("names");
             // A parameter without a type hint is what its callers pass. Knowing one can settle
             // the next, so read the code again until nothing new is learned.
-            let mut passed = HashMap::new();
+            let mut passed = HashMap::default();
             for _ in 1..MOST_ROUNDS {
                 let mut linker = Linker::new(&names, passed.clone());
                 linker.read();
@@ -220,25 +221,25 @@ impl<'a> Linker<'a> {
     fn new(n: &'a Names<'a>, passed: Passed) -> Self {
         let mut linker = Linker {
             n,
-            links: HashMap::new(),
-            unresolved: HashSet::new(),
-            returns: HashMap::new(),
-            values: HashMap::new(),
-            attrs: HashMap::new(),
-            orders: HashMap::new(),
-            extends: HashMap::new(),
-            superclasses: HashMap::new(),
-            children: HashMap::new(),
-            aliases: HashSet::new(),
+            links: HashMap::default(),
+            unresolved: HashSet::default(),
+            returns: HashMap::default(),
+            values: HashMap::default(),
+            attrs: HashMap::default(),
+            orders: HashMap::default(),
+            extends: HashMap::default(),
+            superclasses: HashMap::default(),
+            children: HashMap::default(),
+            aliases: HashSet::default(),
             passed,
-            passing: HashMap::new(),
-            sends: HashMap::new(),
-            setting_params: HashMap::new(),
-            receivers: HashMap::new(),
-            outside_receivers: HashMap::new(),
+            passing: HashMap::default(),
+            sends: HashMap::default(),
+            setting_params: HashMap::default(),
+            receivers: HashMap::default(),
+            outside_receivers: HashMap::default(),
             traffic: Traffic::default(),
             reads: BTreeSet::new(),
-            outside_traits: HashMap::new(),
+            outside_traits: HashMap::default(),
             kept: crate::responses::Kept::default(),
         };
         let methods = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(m) if m == "methods"));
@@ -279,7 +280,7 @@ impl<'a> Linker<'a> {
         let n = self.n;
         let is_test = |symbol: SymId| n.world.files[n.symbols[symbol].file].is_test;
         // Real code never calls a method that only a test has.
-        let mut methods: HashSet<(&str, bool)> = HashSet::new();
+        let mut methods: HashSet<(&str, bool)> = HashSet::default();
         for (id, s) in n.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Method) {
             methods.insert((s.name(), is_test(id)));
         }
@@ -312,7 +313,7 @@ impl<'a> Linker<'a> {
         // C: a declaration in a header stands for the function that defines it.
         part_of.extend(n.c_homes());
         // Rust: a module written inside a file is in the map as a part of that file.
-        let mut whole: HashMap<(usize, &str), FileId> = HashMap::new();
+        let mut whole: HashMap<(usize, &str), FileId> = HashMap::default();
         for (id, f) in n.world.files.iter().enumerate().filter(|(_, f)| f.within.is_empty()) {
             whole.insert((f.repo, f.path.as_str()), id);
         }
@@ -435,9 +436,9 @@ impl<'a> Linker<'a> {
             emit: false,
             given: Vec::new(),
             yielded: Vec::new(),
-            attrs: HashMap::new(),
+            attrs: HashMap::default(),
             waiting: Vec::new(),
-            ever: HashMap::new(),
+            ever: HashMap::default(),
             follows_web: false,
             relation: false,
             sends: Vec::new(),
@@ -1737,7 +1738,7 @@ impl<'a> Linker<'a> {
             matches!(d, Def::Class(c) if c.bases.iter().any(|b| last_name(&b.value).is_some_and(|n| n.ends_with("Enum"))))
         });
         let is_settings = self.is_settings(class);
-        let mut attrs: HashMap<String, Val> = HashMap::new();
+        let mut attrs: HashMap<String, Val> = HashMap::default();
         let mut env = self.env(symbol.file, class);
         env.class = Some(class);
         env.object = Some(class);
@@ -4302,7 +4303,7 @@ fn has_yield(body: &[Stmt]) -> bool {
 /// Go, setting a name that the function does not declare sets a field or a name around it.
 fn locals(f: &Function, declared: bool) -> HashSet<String> {
     let mut names: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-    let mut globals = HashSet::new();
+    let mut globals = HashSet::default();
     collect_locals(&f.body, &mut names, &mut globals, declared);
     names.retain(|n| !globals.contains(n));
     names

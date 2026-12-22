@@ -4,7 +4,8 @@ use crate::facts::*;
 use crate::lang::Modules;
 use crate::world::{FileId, Lang, RepoId, World, clean, join, script_at};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use crate::fast::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type SymId = usize;
@@ -264,43 +265,43 @@ impl<'a> Names<'a> {
             world,
             symbols: Vec::new(),
             modules: Vec::new(),
-            by_def: HashMap::new(),
-            scopes: HashMap::new(),
+            by_def: HashMap::default(),
+            scopes: HashMap::default(),
             bound: 0,
             trees: Vec::new(),
             stdlib: include_str!("lang/python/stdlib.txt").lines().collect(),
             node_modules: include_str!("lang/typescript/node_modules.txt").lines().collect(),
             scripts: vec![BTreeSet::new(); world.repos.len()],
             places: RefCell::default(),
-            spaces: HashMap::new(),
-            space_names: HashSet::new(),
-            extensions: HashMap::new(),
-            fields: HashMap::new(),
-            parts: HashMap::new(),
-            projects: HashMap::new(),
-            reaches: HashMap::new(),
-            rust_children: HashMap::new(),
-            rust_parent: HashMap::new(),
-            crates: HashMap::new(),
-            ruby_homes: HashMap::new(),
-            ruby_top: HashMap::new(),
-            ruby_seen: HashMap::new(),
-            c_files: HashMap::new(),
-            c_defined: HashMap::new(),
-            c_homes: HashMap::new(),
+            spaces: HashMap::default(),
+            space_names: HashSet::default(),
+            extensions: HashMap::default(),
+            fields: HashMap::default(),
+            parts: HashMap::default(),
+            projects: HashMap::default(),
+            reaches: HashMap::default(),
+            rust_children: HashMap::default(),
+            rust_parent: HashMap::default(),
+            crates: HashMap::default(),
+            ruby_homes: HashMap::default(),
+            ruby_top: HashMap::default(),
+            ruby_seen: HashMap::default(),
+            c_files: HashMap::default(),
+            c_defined: HashMap::default(),
+            c_homes: HashMap::default(),
             c_reach: RefCell::default(),
             c_seen: RefCell::default(),
             c_found: RefCell::default(),
-            lua_files: HashMap::new(),
+            lua_files: HashMap::default(),
             lua_found: RefCell::default(),
             rust_depth: std::cell::Cell::new(0),
-            rust_busy: RefCell::new(HashSet::new()),
+            rust_busy: RefCell::new(HashSet::default()),
         };
         for file in world.files.iter().filter(|f| f.lang == Lang::TypeScript) {
             names.scripts[file.repo].insert(&file.path);
         }
         for repo in 0..world.repos.len() {
-            let mut tree = Tree { files: HashMap::new(), dirs: HashSet::new(), starts: HashMap::new() };
+            let mut tree = Tree { files: HashMap::default(), dirs: HashSet::default(), starts: HashMap::default() };
             for (id, file) in world.files.iter().enumerate().filter(|(_, f)| f.repo == repo && f.within.is_empty()) {
                 tree.files.insert(file.path.clone(), id);
                 if file.lang != Lang::Python {
@@ -361,7 +362,7 @@ impl<'a> Names<'a> {
             let file = &world.files[self.symbols[s].file];
             (is_path(s), format!("{}/{}", world.repos[file.repo].name, file.path), self.symbols[s].line)
         };
-        let mut groups: HashMap<&str, Vec<SymId>> = HashMap::new();
+        let mut groups: HashMap<&str, Vec<SymId>> = HashMap::default();
         for (id, s) in self.symbols.iter().enumerate() {
             if s.kind == Kind::Class && world.files[s.file].lang == Lang::Ruby {
                 groups.entry(s.qual.as_str()).or_default().push(id);
@@ -393,7 +394,7 @@ impl<'a> Names<'a> {
         self.parts.extend(parts);
         self.ruby_homes.extend(homes);
         self.ruby_seen.extend(seen);
-        let mut top: HashMap<String, Vec<SymId>> = HashMap::new();
+        let mut top: HashMap<String, Vec<SymId>> = HashMap::default();
         for (id, s) in self.symbols.iter().enumerate() {
             let top_level = s.parent.is_none_or(|p| self.symbols[p].kind == Kind::Module);
             let constant = s.kind == Kind::Variable && s.qual.starts_with(|c: char| c.is_ascii_uppercase());
@@ -697,7 +698,7 @@ impl<'a> Names<'a> {
         if let Some(known) = self.c_seen.borrow().get(&file) {
             return known.clone();
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut todo = vec![file];
         while let Some(f) = todo.pop() {
             if !seen.insert(f) {
@@ -784,7 +785,7 @@ impl<'a> Names<'a> {
             }
         }
         let is_part = |c: &Class| c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "methods"));
-        let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::new();
+        let mut groups: HashMap<SymId, Vec<SymId>> = HashMap::default();
         for (id, s) in self.symbols.iter().enumerate() {
             let lang = world.files[s.file].lang;
             if s.kind != Kind::Class || !lang.spec().classes_in_parts || !s.defs.iter().any(|d| matches!(d, Def::Class(c) if is_part(c))) {
@@ -1028,7 +1029,7 @@ impl<'a> Names<'a> {
         }
         for (repo, r) in world.repos.iter().enumerate() {
             for start in 0..r.build_projects.len() {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let mut todo = vec![start];
                 while let Some(p) = todo.pop() {
                     // A PowerBuilder library sees the libraries of its targets, and no further.
@@ -1058,7 +1059,7 @@ impl<'a> Names<'a> {
             }
         }
         // The parts of a partial class: the same name in the same namespace and project
-        let mut groups: HashMap<(RepoId, Option<usize>, &str, String), Vec<SymId>> = HashMap::new();
+        let mut groups: HashMap<(RepoId, Option<usize>, &str, String), Vec<SymId>> = HashMap::default();
         let partial = |d: &Def| matches!(d, Def::Class(c) if c.decorators.iter().any(|e| matches!(&e.kind, ExprKind::Name(n) if n == "partial")));
         for (id, s) in self.symbols.iter().enumerate().filter(|(_, s)| s.kind == Kind::Class) {
             let file = &world.files[s.file];

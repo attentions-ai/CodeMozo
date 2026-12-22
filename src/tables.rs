@@ -11,7 +11,8 @@ use crate::facts::{Arg, Class, ColumnUse, Expr, ExprKind, Line, Stmt, TableHow};
 use crate::map::{AddressUse, Link, LinkKind, Question, Unresolved};
 use crate::names::{Def, Kind, Names, Step, SymId};
 use crate::world::{FileId, Lang, RepoId};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::fast::{HashMap, HashSet};
 
 /// The answer that names the database of a repository's SQL
 pub const DATABASE: &str = "database";
@@ -52,9 +53,9 @@ fn split(name: &str) -> (Option<String>, String) {
 /// - C#: Entity Framework's `[Table("name")]`, the name of a `DbSet<T>`, and `ToTable("name")` in an
 ///   `IEntityTypeConfiguration<T>`. `links` say which class each of these means.
 fn model_tables(n: &Names, links: &[Link]) -> HashMap<SymId, Vec<String>> {
-    let mut out: HashMap<SymId, Vec<String>> = HashMap::new();
+    let mut out: HashMap<SymId, Vec<String>> = HashMap::default();
     // C#: the classes that each line of a file names, to know which class `DbSet<Ship>` means
-    let mut named: HashMap<(FileId, Line), Vec<SymId>> = HashMap::new();
+    let mut named: HashMap<(FileId, Line), Vec<SymId>> = HashMap::default();
     for l in links {
         if n.symbols[l.to].kind == Kind::Class {
             named.entry((n.symbols[l.from].file, l.line)).or_default().push(l.to);
@@ -404,8 +405,8 @@ impl Tables<'_> {
 pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     let world = n.world;
     let repo_of = |s: SymId| world.files[n.symbols[s].file].repo;
-    let mut by_name: HashMap<String, Vec<Table>> = HashMap::new();
-    let mut model_files: HashSet<FileId> = HashSet::new();
+    let mut by_name: HashMap<String, Vec<Table>> = HashMap::default();
+    let mut model_files: HashSet<FileId> = HashSet::default();
     let models = model_tables(n, links);
     for (id, s) in n.symbols.iter().enumerate() {
         let names = match s.kind {
@@ -426,7 +427,7 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     if by_name.is_empty() {
         return out;
     }
-    let mut uses_models: HashMap<(RepoId, RepoId), Step> = HashMap::new();
+    let mut uses_models: HashMap<(RepoId, RepoId), Step> = HashMap::default();
     for l in links {
         let to = n.symbols[l.to].file;
         let (from_repo, to_repo) = (repo_of(l.from), world.files[to].repo);
@@ -505,9 +506,9 @@ struct Columns {
 
 impl Columns {
     fn new(n: &Names, links: &[Link], models: &HashMap<SymId, Vec<String>>) -> Columns {
-        let mut of: HashMap<SymId, Vec<(String, SymId)>> = HashMap::new();
-        let mut added: HashMap<(RepoId, String), Vec<(String, SymId)>> = HashMap::new();
-        let mut fields: HashMap<(SymId, &str), SymId> = HashMap::new();
+        let mut of: HashMap<SymId, Vec<(String, SymId)>> = HashMap::default();
+        let mut added: HashMap<(RepoId, String), Vec<(String, SymId)>> = HashMap::default();
+        let mut fields: HashMap<(SymId, &str), SymId> = HashMap::default();
         for (id, s) in n.symbols.iter().enumerate() {
             match (s.kind, s.parent) {
                 (Kind::Column, Some(table)) if n.symbols[table].kind == Kind::Table => {
@@ -522,13 +523,13 @@ impl Columns {
                 _ => {}
             }
         }
-        let mut parents: HashMap<SymId, Vec<SymId>> = HashMap::new();
+        let mut parents: HashMap<SymId, Vec<SymId>> = HashMap::default();
         for l in links.iter().filter(|l| l.kind == LinkKind::Inherits) {
             parents.entry(l.from).or_default().push(l.to);
         }
         for &model in models.keys() {
             // The model, then its parents, as a mixin that holds the columns every model has
-            let (mut next, mut seen, mut columns) = (vec![model], HashSet::from([model]), Vec::new());
+            let (mut next, mut seen, mut columns) = (vec![model], HashSet::from_iter([model]), Vec::new());
             while let Some(class) = next.pop() {
                 columns.extend(model_columns(n, class, &fields));
                 next.extend(parents.get(&class).into_iter().flatten().copied().filter(|p| seen.insert(*p)));
