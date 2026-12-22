@@ -648,7 +648,7 @@ const POINTER_END: &str = "<!-- codezen:end -->";
 /// What Codex reads in every session, so that it knows when to use the skill
 const POINTER: &str = "Before you change a function, class, method, table or file that other code may use, in any \
                        language, and when you are asked what a change breaks, use the `codezen` skill and the tools \
-                       of the `codezen` MCP server.";
+                       of the `codezen` MCP server. Call its `context` tool first.";
 
 /// Where CodeZen's part of a text file is: from the start of its first line to the end of its last
 struct Block {
