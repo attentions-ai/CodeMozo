@@ -112,6 +112,35 @@ the method and path of a web call that stayed unclear, and the name of the setti
   more. When a repository keeps its own copy of a contract, all copies that say the same count as one,
   and the links go to the copy highest in its repository. Java and JavaScript are not linked yet:
   their written code is not kept in the repository, or is made while the program runs.
+- **Jobs, queues and topics.** Code that puts a job in a queue or sends a message is linked to the
+  code that handles it, with the kind `queue`. Three ways of naming the handler are read.
+  By the function or the class: `haul.delay(...)`, `haul.apply_async(...)` and `haul.s(...)` of a
+  function marked as a task of Celery (`@shared_task`, `@app.task`), `sound.send(...)` of an actor of
+  dramatiq, `weigh.delay(...)` of a function marked `@job` of RQ, and in Ruby
+  `RigWorker.perform_async(...)`, `perform_in`, `perform_at` and `PaintJob.perform_later(...)`, also
+  after `.set(...)` and as `self.class.perform_async(...)`, of a class that includes
+  `Sidekiq::Worker`, `Sidekiq::Job` or `Sidekiq::IterableJob` or is built on `ActiveJob::Base` or
+  `ApplicationJob`: the link goes to its `perform`, or to `each_iteration` when it has none.
+  By the name of a task: Celery's `app.send_task("tow.release")` names the task whose mark gives that
+  name, or else the function at that path, as `tow.tasks.haul`. By the name of a topic or a queue:
+  Spring's `kafkaTemplate.send("gong.rung", ...)` reaches each function marked
+  `@KafkaListener(topics = "gong.rung")`, and `rabbitTemplate.convertAndSend("gong.polish", ...)` each
+  one marked `@RabbitListener(queues = "gong.polish")`. With the exchange `""` RabbitMQ takes the key
+  as the name of the queue, so `convertAndSend("", "gong.polish", ...)` is read the same way.
+  A name counts when the code says it, as text or as a constant. The rest is reported as unresolved,
+  with the reason: a name that is made when the code runs, one that a setting gives, as
+  `"${gong.topic}"`, a message sent through a named exchange of RabbitMQ, a send that names no topic
+  because the message or the template holds it, a listener whose mark gives no name, and a job whose
+  class is chosen when the code runs, as `kind.perform_async(...)`. Between repositories a name is
+  not enough, because each can have a broker of its own: a handler in the same repository is
+  certain, one in another repository is only likely, and its proof says so. A task has one handler,
+  the one of the same repository or else the only one of the others, and with two the use stays
+  unresolved. A topic can have many listeners, and each is linked. Code outside the tests is never
+  linked to a handler of the tests. A function that is no task, and a class that is no job or has a
+  method of that name of its own, get no such link. Not read yet: a task that a wrapper of the
+  project's own marks, one found with `getattr` or kept in an attribute, the job classes of a gem,
+  the clients of Kafka and RabbitMQ outside Spring, Kafka Streams, SQS and SNS, Redis, BullMQ, NATS,
+  Spring Cloud Stream, and what a queue is bound to in RabbitMQ.
 - **GraphQL.** A `.graphql`, `.graphqls` or `.gql` file is a schema, a document, or both. The types and
   fields of a schema are symbols, and so is each query, mutation, subscription and fragment of a
   document. A function answers a field when the framework's own mark says so: `@QueryMapping`,
@@ -469,7 +498,7 @@ is loaded by the user's file.
 
 ## Later, in about this order
 
-Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
+Stored procedures, gRPC in Java and JavaScript, the fields of what an
 operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
 page gives to another, linking only what a change can reach, what a caller does with the answer of a
 function, the kind of change in the page of `codezen view`, a route's new path read from a patch,

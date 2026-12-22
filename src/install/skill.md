@@ -131,7 +131,11 @@ exact names, and what you found so far.
 - SQL is read, in `.sql` files and in the strings of the code. Other languages, and settings, are not.
 - SQL is linked to a table and its columns only when CodeZen knows which database it is. A column's name
   in code that is not SQL, as the key of a dict or a data frame, is not linked, and neither are stored
-  procedures, message queues and jobs.
+  procedures.
+- A job put in a queue and a message sent are linked to the code that handles them, with the kind
+  `queue`, for Celery, dramatiq, RQ, Sidekiq, ActiveJob and Spring's Kafka and RabbitMQ. A name made
+  when the code runs is reported as unknown. A handler in another repository is only likely. Other
+  queues are not linked.
 - Web calls are linked to FastAPI routes: from Python with `httpx`, `requests` and `aiohttp`, through
   gateways that list their services in YAML, and from JavaScript and TypeScript with `fetch`, axios and
   Angular's `HttpClient`. The fields of a route's answer are paired with those of the type that the
