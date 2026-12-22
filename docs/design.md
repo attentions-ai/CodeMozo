@@ -46,11 +46,44 @@ the method and path of a web call that stayed unclear, and the name of the setti
   the function. Inside an `if` or a `try` that may not happen, so the name keeps both meanings and the
   link is `likely`.
 - **Shared packages.** The name must belong to exactly one other repository.
+- **Versions of packages.** A manifest names its own package and its version: `pyproject.toml`
+  (`[project]` and Poetry's `[tool.poetry]`) and `package.json`. A file asks for a package with the
+  version it wants: a line of `requirements.txt`, a dependency of `pyproject.toml` or of
+  `package.json`. A lock file holds the version that a tool picked: `package-lock.json`,
+  `poetry.lock` and `uv.lock`. Each of these is a symbol of the kind `package`, named by the package
+  and the version as the file writes it, as `harbor-kit 1.4.0` and `harbor-kit ==1.2.0`. A link of
+  the kind `package` goes from the line that asks to the manifest that names the package, so
+  `codezen breaks "harbor-kit 1.4.0"` lists every file that asks for the package, each with its
+  version. A name is the same package only among the files of one tool, and Python compares names
+  without case and with `-`, `_` and `.` as one. A manifest that asks for a package of its own name is a
+  sample named after that package, and is not it. A `package.json` with `"private": true` is never published, as a sample named after the
+  package it shows, so it is meant only by a file of its own repository that takes it from there,
+  with `workspace:`, `file:`, `link:` or `portal:`. When two manifests name the package, the line is
+  reported as unresolved. A package that no manifest of the code names is not kept. The link is
+  certain when the version of the manifest is one that the line asks for, as `1.4.0` for `^1.2` or
+  `>=1.2,<2`, or when the line takes the package from its own repository. Otherwise only the name
+  says that it is this package, as when the code at hand is newer than the version that is asked
+  for, and the link is likely. Not read
+  yet: `go.mod`, `Cargo.toml`, Maven, Gradle, `Gemfile`, `yarn.lock`, `pnpm-lock.yaml`, and a
+  package that a lock file takes from a folder.
 - **Calls and methods.** The type of the object comes from type hints, constructors, return types and
   parent classes.
 - **No type hint.** A parameter is what its callers pass. Reading starts again until nothing new is
   learned. What a test passes to real code does not count, because it is often a fake.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
+- **Names in text.** Some code names what it uses in text. `importlib.import_module("latch.locks")`
+  takes in the module, and what is used of it afterwards is followed. `getattr(locks, "turn")` uses
+  `turn`. Ruby's `bolt.send(:slide, 2)`, `public_send` and `__send__` call `slide` of the bolt, as
+  `bolt.slide(2)` does. Java's `Class.forName("harbor.latch.Hasp")` uses the class, and
+  `Hasp.class.getMethod("close")`, `getDeclaredMethod`, `getField` and `getDeclaredField` use the
+  member. A dynamic `import("./knots")` of JavaScript is an import. The name counts when the code
+  writes it as text in the call, or as a constant that is set once, to text. Then the link is as
+  certain as the same use written plainly. A variable of a function is no constant, because the code
+  can give it another value on the way. With any other name nothing is linked, and the use is
+  reported as unresolved: `the name of the module is made when the code runs`, `the name of the
+  class is made when the code runs`, or `the name is made when the code runs` for a member of a
+  module or a class that is known. Not followed yet: `getMethod` on a variable whose written type is
+  `Class<?>`, Ruby's `constantize`, PHP's `call_user_func`, and Go's and C#'s reflection.
 - **Web calls.** The HTTP method and the full path must match one route, following routers and their
   prefixes. That is not enough, because another company can use the same path. Something must also
   show whose address it is: the path starts with the service's name, the setting or client is named

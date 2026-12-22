@@ -28,10 +28,12 @@ pub enum LinkKind {
     Runs,
     /// Code that puts a job in a queue or sends a message, to the code that handles it
     Queue,
+    /// A line that asks for a package, to the manifest that names the package
+    Package,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 14] = [
+    pub const ALL: [LinkKind; 15] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -46,6 +48,7 @@ impl LinkKind {
         LinkKind::Contract,
         LinkKind::Runs,
         LinkKind::Queue,
+        LinkKind::Package,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +67,7 @@ impl LinkKind {
             LinkKind::Contract => "contract",
             LinkKind::Runs => "runs",
             LinkKind::Queue => "queue",
+            LinkKind::Package => "package",
         }
     }
 

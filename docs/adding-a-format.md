@@ -23,6 +23,10 @@ A format only says what its files hold. Its reader turns one file into a `Config
   calls. `src/rpc.rs` links gRPC code to them, and `src/graphql.rs` the resolvers of GraphQL.
 - **asks**: each document that asks a service for fields, as a query of GraphQL, with the fields it picks.
   `src/graphql.rs` links each pick to the field of the schema.
+- **package** and **needs**: the package that a manifest names, with its version, and each package that a
+  file asks for, with the version it asks for, as `harbor-kit==1.2.0` in a `requirements.txt`. A lock file
+  gives the version that a tool picked. `src/packages.rs` links each line that asks to the manifest that
+  names the package.
 - **commands**: each line that starts a program, as a Dockerfile's `CMD ["python", "app/worker.py"]`, with
   the words of each program. A Dockerfile also gives the **image**: the folder that a command runs in, and
   the files of the code that `COPY` put there. `src/runs.rs` links a command to the file of the code that
@@ -57,7 +61,8 @@ rule in the core first: ask a maintainer, and do not start them.
 | Workflows of CI, as GitHub Actions (`env:`) | Not ready | A rule that a workflow's settings count for the code it runs |
 | Kubernetes | Built | A container's code is found from a file that builds its image |
 | Skaffold | Built | Says which code each image is built from |
-| Helm | Not ready | A chart's templates are not YAML until Helm fills them in |
+| Kustomize (`kustomization.yaml`) | Built | A ConfigMap or Secret that a generator makes from `literals` is a group of settings. One made from files is not read |
+| Helm | Not ready | A chart's templates are not YAML until Helm fills them in. Which settings a container gets depends on `if`, `range` and `include` of the template language and on the values of each release, so reading them without Helm would be a guess |
 | `package.json` (`scripts`, `bin`) | Built | Commands that run in the folder of the file |
 | Makefile | Built | Each line of a task is a command that runs in the folder of the file |
 | GitHub workflow (`.github/workflows`) | Built | Each step with `run:` is a command that runs at the top of the repository |
@@ -67,7 +72,10 @@ rule in the core first: ask a maintainer, and do not start them.
 | OpenAPI (Swagger) | Built | A route of the same repository serves an operation. An operation that no route serves stands in for one |
 | Protobuf (`.proto`) | Built | The code that protoc writes for Go and Python says its contract, and its names are fixed by the tool |
 | GraphQL (`.graphql`, `.graphqls`, `.gql`) | Built | Spring, DGS and NestJS mark the function that answers a field. A document picks fields of the schema |
-| Terraform | Not ready | `Config` cannot say what a resource is yet |
+| `requirements.txt`, `pyproject.toml` | Built | The package of the folder, and the packages it asks for with their versions |
+| `package-lock.json`, `poetry.lock`, `uv.lock` | Built | The version of each package that a tool picked |
+| Other manifests and lock files (`go.mod`, `Cargo.toml`, `pom.xml`, `Gemfile.lock`, `yarn.lock`) | Ready | Packages and versions, as the ones above |
+| Terraform | Not ready | It needs a grammar for HCL, and a rule for each kind of resource of each cloud that says which code it runs and which settings it gets. `Config` cannot say what a resource is yet |
 
 ## The steps
 

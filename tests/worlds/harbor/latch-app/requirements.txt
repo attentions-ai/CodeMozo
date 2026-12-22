@@ -1,0 +1,7 @@
+latch-kit==1.2.0  # => package latch-kit:pyproject.toml::latch-kit 1.4.0
+# A package that no manifest of the code names is not kept.
+requests>=2
+# Two manifests name this package, so nothing says which one is meant.
+latch-twin==0.1.0  # ??
+# The package of npm with this name is another package.
+latch-ui==2.0.0

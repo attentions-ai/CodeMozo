@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use crate::fast::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod hidden;
 mod keeping;
 mod posting;
 mod sending;
@@ -202,6 +203,8 @@ struct Linker<'a> {
     n: &'a Names<'a>,
     links: HashMap<(SymId, SymId, LinkKind, Line), Link>,
     unresolved: HashSet<Unresolved>,
+    /// The uses whose name is made when the code runs, as `bolt.send(name)`
+    named_later: Vec<Unresolved>,
     /// What each function gives back, for an object of a class, and in C# and Java for a number
     /// of arguments, which picks the overloads
     returns: HashMap<(SymId, Option<SymId>, Option<usize>), Option<Val>>,
@@ -257,6 +260,7 @@ impl<'a> Linker<'a> {
             n,
             links: HashMap::default(),
             unresolved: HashSet::default(),
+            named_later: Vec::new(),
             returns: HashMap::default(),
             values: HashMap::default(),
             attrs: HashMap::default(),
@@ -395,6 +399,9 @@ impl<'a> Linker<'a> {
         // The commands of config files, and the files of the code that they start
         let runs = crate::runs::follow(n, n.world.files.len(), n.symbols.len() + settings.symbols.len(), &settings.services);
         links.extend(runs.links);
+        // The packages that manifests name, and the lines that ask for them
+        let packages = crate::packages::follow(n, n.world.files.len(), n.symbols.len() + settings.symbols.len() + runs.symbols.len());
+        links.extend(packages.links);
         links.extend(graphql.asked);
         crate::timing::step("commands");
         // `use super::*` in a module written inside a file is the file's use of itself.
@@ -413,6 +420,7 @@ impl<'a> Linker<'a> {
             .unresolved
             .into_iter()
             .filter(|u| u.why.starts_with("import") || crate::lang::shallow::kept(&u.why) || known(&u.name, is_test(u.from)))
+            .chain(std::mem::take(&mut self.named_later))
             .chain(web.unresolved)
             .chain(maybe_fields)
             .chain(tables.unresolved)
@@ -420,6 +428,7 @@ impl<'a> Linker<'a> {
             .collect();
         unresolved.iter_mut().for_each(|u| u.from = from_of(u.from));
         unresolved.extend(runs.unresolved);
+        unresolved.extend(packages.unresolved);
         unresolved.sort_by(|a, b| (a.from, a.line, &a.name, &a.why).cmp(&(b.from, b.line, &b.name, &b.why)));
         crate::timing::step("sorting");
         // Rust: a function that a mark makes a test, as `#[test]`, and what is written inside it
@@ -455,6 +464,7 @@ impl<'a> Linker<'a> {
                 })
                 .chain(settings.symbols)
                 .chain(runs.symbols)
+                .chain(packages.symbols)
                 .collect(),
             links,
             unresolved,
@@ -3093,7 +3103,7 @@ impl<'a> Linker<'a> {
                         merge(&mut out, val);
                     }
                     // Settings and services are no names of the code.
-                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service | Kind::Operation | Kind::Command => {}
+                    Kind::Module | Kind::Table | Kind::Column | Kind::Setting | Kind::Service | Kind::Operation | Kind::Command | Kind::Package => {}
                 },
                 Target::File(file) => out.push(alt(Ty::Module(file))),
                 Target::Dir(repo, ref path) => out.push(alt(Ty::Dir(repo, path.clone()))),
@@ -3487,6 +3497,11 @@ impl<'a> Linker<'a> {
             (ExprKind::Name(_), Lang::Kotlin) => self.by_receiver(callee, env),
             _ => callee,
         };
+        // Ruby: `bolt.send(:slide, 2)` is `bolt.slide(2)`.
+        let (callee, args) = match self.sent_by_name(e, function, &callee, args, env) {
+            Some(method) => (method, &args[1..]),
+            None => (callee, args),
+        };
         let sharp = self.n.world.files[env.file].lang.spec().spaces;
         let rust = self.n.world.files[env.file].lang == Lang::Rust;
         let own = self.n.world.files[env.file].lang.spec().passes_items;
@@ -3532,6 +3547,9 @@ impl<'a> Linker<'a> {
         }
         self.named_in_text(function, &callee, args, &given, env);
         self.posted(e, function, args, &given, env);
+        if let Some(found) = self.hidden(e, function, &callee, args, &given, env) {
+            return found;
+        }
 
         // Ruby: `Class.new(Ship)` makes a new kind of ship.
         if let ExprKind::Attr(class, new) = &function.kind
@@ -3765,6 +3783,12 @@ impl<'a> Linker<'a> {
                     .collect(),
                 "getattr" => match args.get(1).map(|a| &a.value.kind) {
                     Some(ExprKind::Text(attr)) => self.attr(first, attr, args[1].value.line, Role::Use, env),
+                    Some(_) if let Some(attr) = self.constant_text(&args[1].value, env) => self.attr(first, &attr, args[1].value.line, Role::Use, env),
+                    // `getattr(locks, name)` can be any name of the module or the class.
+                    Some(_) if first.iter().any(|a| matches!(a.ty, Ty::Module(_) | Ty::Class(_) | Ty::Object(_))) => {
+                        self.later(env, args[1].value.line, "getattr", hidden::MEMBER_LATER);
+                        Vec::new()
+                    }
                     _ => Vec::new(),
                 },
                 _ => outside("builtins.object"),

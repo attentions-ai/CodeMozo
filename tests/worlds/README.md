@@ -204,7 +204,8 @@ a migration, or the field of the model class), `inherits`, `overrides`, `web`, `
 of a field of a class, or of a property in C#), `setting` (code that reads a setting, to each place that sets
 it for that code), `contract` (a route, to the operation of a contract that it serves), `runs` (a line of a
 config file that starts a program, to the file of the code that it starts), `queue` (code that puts a job
-in a queue or sends a message, to the function that handles it).
+in a queue or sends a message, to the function that handles it), `package` (a line that asks for a
+package, to the manifest that names the package).
 
 A setting of a `.env` file is `.env::LOG_LEVEL`, one of a Dockerfile `Dockerfile::LOG_LEVEL`, one of Spring
 `src/main/resources/application.yml::buoy.max-depth`, one of .NET
@@ -242,6 +243,12 @@ keeps the keys apart. A script runs in the folder of its file, so its path is a 
 file in a folder that is not in the code, as `dist`, gives no `??`.
 
 The settings of config files have no marks.
+
+A package is named by its name and its version as the file writes it: `pyproject.toml::latch-kit 1.4.0`.
+The mark stands on the line that asks for the package, in a `requirements.txt`, a `pyproject.toml` or a
+lock file: `latch-kit==1.2.0  # => package latch-kit:pyproject.toml::latch-kit 1.4.0`. In `package.json`
+and `package-lock.json` it is a key that starts with `//`, on the line above. A package that no manifest
+of the repositories names has no mark, and one that two manifests name is `??`.
 
 An operation of an OpenAPI contract is its method and its path as the contract writes them:
 `openapi.yaml::GET /manifests/{manifestId}`. A route serves it when the route is in the same repository and

@@ -1,0 +1,11 @@
+[project]
+name = "latch-app"
+version = "0.3.0"
+dependencies = [
+    "latch-kit>=1.2",  # => package latch-kit:pyproject.toml::latch-kit 1.4.0
+    "requests",
+]
+
+[project.optional-dependencies]
+# Python takes `Latch_Kit` and `latch-kit` as one package.
+dev = ["Latch_Kit==1.3.0"]  # => package latch-kit:pyproject.toml::latch-kit 1.4.0

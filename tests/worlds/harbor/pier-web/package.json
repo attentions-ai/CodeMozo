@@ -24,6 +24,7 @@
     "pier": "./tools/seed.js"
   },
   "dependencies": {
+    "//kit => package pier-kit:package.json::@harbor/pier-kit 1.0.0": "the kit that the page is built on",
     "@harbor/pier-kit": "1.0.0"
   }
 }

@@ -17,6 +17,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: signal-config
+            - configMapRef:
+                name: signal-tide
+            - secretRef:
+                name: signal-keys
 ---
 apiVersion: v1
 kind: ConfigMap

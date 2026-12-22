@@ -1010,6 +1010,7 @@ fn said_of(how: &str, name: &str) -> String {
         "runs" if name.is_empty() => "starts the file".into(),
         "runs" => format!("starts {name}"),
         "queue" => format!("sends work to {name} through a queue"),
+        "package" => format!("asks for the package {name}"),
         _ => format!("uses {name}"),
     }
 }

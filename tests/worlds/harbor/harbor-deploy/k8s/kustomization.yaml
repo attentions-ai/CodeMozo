@@ -1,0 +1,18 @@
+# Kustomize makes these ConfigMaps and this Secret. The Deployment of signal-api.yaml takes
+# `signal-tide` and `signal-keys`, so their settings reach signal-api's code. Nothing takes
+# `signal-spare`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - signal-api.yaml
+configMapGenerator:
+  - name: signal-tide
+    literals:
+      - SIGNAL_TIDE=high
+  - name: signal-spare
+    literals:
+      - SIGNAL_SPARE=none
+secretGenerator:
+  - name: signal-keys
+    literals:
+      - SIGNAL_KEY=abc

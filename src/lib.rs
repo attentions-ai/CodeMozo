@@ -22,6 +22,7 @@ pub mod map;
 pub mod mcp;
 pub mod names;
 pub mod queues;
+pub mod packages;
 pub mod responses;
 pub mod rpc;
 pub mod runs;

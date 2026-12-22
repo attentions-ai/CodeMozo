@@ -1,0 +1,14 @@
+version = 1
+
+[[package]]
+name = "latch-kit"  # => package latch-kit:pyproject.toml::latch-kit 1.4.0
+version = "1.2.0"
+
+[[package]]
+name = "requests"
+version = "2.32.0"
+
+[[package]]
+name = "latch-app"
+version = "0.3.0"
+source = { editable = "." }
