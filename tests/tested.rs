@@ -207,6 +207,25 @@ fn go_and_rust_keep_tests_beside_the_code() {
     assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats indirect 2 likely"]);
     let answer = at.ask("keel-kit/src/hull.rs::Hull.launch", None);
     assert_eq!(listed(&answer), ["keel-kit src/hull.rs:39 tests.a_hull_with_depth_floats direct 1 certain"]);
+    // Rust: a module of tests in a file of its own, as `#[cfg(test)] mod tests;`, is a file of tests,
+    // and so is a file that it takes in with `mod`.
+    let answer = at.ask("keel-kit/src/knot.rs::Knot.tie", None);
+    assert!(listed(&answer).contains(&"keel-kit src/knot/tests.rs:7 a_bow_is_tied direct 1 certain".to_string()), "{:?}", listed(&answer));
+    assert!(answer.direct.iter().all(|d| d.hop.at.is_test == (d.hop.at.file == "src/knot/tests.rs")));
+    let answer = at.ask("keel-kit/src/knot/tests/ropes.rs::tied", None);
+    assert_eq!(listed(&answer), ["keel-kit src/knot/tests.rs:8 a_bow_is_tied direct 1 certain"]);
+    // Rust: a function marked `#[test]` outside a module of tests is test code, and the function
+    // after it is not.
+    let answer = at.ask("keel-kit/src/timing.rs::timed", None);
+    assert_eq!(listed(&answer), ["keel-kit src/timing.rs:17 timing_counts_one_tick direct 1 certain"]);
+    assert!(answer.direct.iter().any(|d| !d.hop.at.is_test && d.hop.at.file == "src/timing.rs"));
+    let db = store::open(&at.map()).unwrap();
+    let marked = |name: &str| -> i64 {
+        db.query_row("SELECT count(*) FROM test_symbol t JOIN symbol s ON s.id = t.symbol WHERE s.name = ?1", [name], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((marked("timing_counts_one_tick"), marked("one_tick"), marked("timed")), (1, 0, 0));
+    let is_test = |path: &str| -> i64 { db.query_row("SELECT is_test FROM file WHERE path = ?1", [path], |r| r.get(0)).unwrap() };
+    assert_eq!((is_test("src/knot/tests.rs"), is_test("src/knot/tests/ropes.rs"), is_test("src/knot.rs"), is_test("src/timing.rs")), (1, 1, 0, 0));
     // `go test` and `cargo test` are commands of such tests.
     assert!(codezen::tested::runs_test("", &["go".to_string(), "test".to_string(), "./...".to_string()], "knot/knot_test.go"));
     assert!(codezen::tested::runs_test("", &["cargo".to_string(), "test".to_string()], "src/hull.rs"));

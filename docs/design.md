@@ -346,8 +346,11 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
   `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
   `x.test.js`. In Go, `x_test.go` next to the code is a file of tests. In Rust, a module written under
   `#[cfg(test)]` is test code and the rest of its file is not: the map keeps these symbols in
-  `test_symbol`. A module that `#[cfg(test)] mod tests;` takes from another file, and a `#[test]`
-  function outside such a module, are not marked yet.
+  `test_symbol`. A file that the code takes in only for the tests, as `tests.rs` for
+  `#[cfg(test)] mod tests;`, is a file of tests, and so is each file that it takes in with `mod`. A
+  file that code outside the tests names too is not. A function marked `#[test]`, or the same of a
+  runtime, as `#[tokio::test]`, or `#[rstest]`, is test code wherever it is written, and is kept in
+  `test_symbol` too. A test that a macro of the project's own writes is not marked.
 - Tests that use the thing come first. Then tests that reach it through other code, the shortest way
   first, with the whole way. Each is certain only when every step is.
 - With a kind of change, a direct test is listed whether or not the kind breaks it. A test that
