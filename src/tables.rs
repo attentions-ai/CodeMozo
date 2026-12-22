@@ -88,6 +88,16 @@ fn model_tables(n: &Names, links: &[Link]) -> HashMap<SymId, Vec<String>> {
                     {
                         configured.insert(entity, table);
                     }
+                    for (entity, table) in entities(c) {
+                        let class = match entity {
+                            Entity::Type(hint) => class_at(file, hint).or_else(|| last_name(hint).and_then(|name| one_class(n.lookup_class(file, name)))),
+                            // `"Harbor.Quay.Data.Capstan"`: the class of that name in that namespace
+                            Entity::Named(full) => full.rsplit_once('.').and_then(|(space, name)| one_class(n.space_attr(file, space, name))),
+                        };
+                        if let Some(class) = class {
+                            configured.insert(class, Some(table));
+                        }
+                    }
                     table_attribute(c).into_iter().collect()
                 }
                 _ => Vec::new(),
@@ -337,6 +347,110 @@ fn configuration(c: &Class) -> Option<(&Expr, Option<String>)> {
     Some((entity, table))
 }
 
+/// The one class that a name means
+fn one_class(found: Vec<crate::names::Found>) -> Option<SymId> {
+    match &found[..] {
+        [crate::names::Found { target: crate::names::Target::Symbol(class), likely: false, .. }] => Some(*class),
+        _ => None,
+    }
+}
+
+/// The entity that a call of Entity Framework's `Entity` names
+enum Entity<'e> {
+    /// `Entity<Ship>()`
+    Type(&'e Expr),
+    /// `Entity("Harbor.Quay.Ship", ...)`, as the snapshots that the tools write
+    Named(&'e str),
+}
+
+/// Entity Framework: the tables that a class names for entities with `Entity`, as a context does
+/// in `OnModelCreating`: `modelBuilder.Entity<Ship>().ToTable("ships")`,
+/// `modelBuilder.Entity<Ship>(b => { b.ToTable("ships", "harbor"); })` and
+/// `modelBuilder.Entity("Harbor.Quay.Ship", b => { b.ToTable("ships"); })`.
+fn entities(c: &Class) -> Vec<(Entity<'_>, String)> {
+    /// The table that `ToTable("ships")` names, in an expression or in the function it holds
+    fn to_table(e: &Expr, below: bool) -> Option<String> {
+        if let ExprKind::Call(callee, args) = &e.kind
+            && matches!(&callee.kind, ExprKind::Attr(_, m) if m == "ToTable")
+        {
+            let mut plain = args.iter().filter(|a| a.name.is_none()).filter_map(|a| text(&a.value));
+            if let Some(name) = plain.next() {
+                return Some(in_schema(name, plain.next().or_else(|| named(&[], args, "schema"))));
+            }
+        }
+        if !below {
+            return None;
+        }
+        if let ExprKind::Func(f) = &e.kind {
+            let mut bodies: Vec<&[Stmt]> = vec![&f.body];
+            while let Some(body) = bodies.pop() {
+                for stmt in body {
+                    let (exprs, inner) = stmt.parts();
+                    if let Some(table) = exprs.into_iter().find_map(|e| to_table(e, true)) {
+                        return Some(table);
+                    }
+                    bodies.extend(inner);
+                }
+            }
+        }
+        e.parts().into_iter().find_map(|part| to_table(part, true))
+    }
+    /// The entity of `x.Entity<Ship>(...)` or `x.Entity("Harbor.Quay.Ship", ...)`, with what the
+    /// call is given
+    fn entity(e: &Expr) -> Option<(Entity<'_>, &[Arg])> {
+        let is_entity = |call: &Expr| matches!(&call.kind, ExprKind::Attr(_, m) if m == "Entity");
+        match &e.kind {
+            ExprKind::Other(parts) => match &parts[..] {
+                [Expr { kind: ExprKind::Call(callee, args), .. }, hint] if is_entity(callee) => Some((Entity::Type(hint), &args[..])),
+                _ => None,
+            },
+            ExprKind::Call(callee, args) if is_entity(callee) => {
+                let full = args.first().filter(|a| a.name.is_none()).and_then(|a| text(&a.value))?;
+                Some((Entity::Named(full), &args[..]))
+            }
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut bodies: Vec<&[Stmt]> = vec![&c.body];
+    let mut exprs: Vec<&Expr> = Vec::new();
+    while let Some(body) = bodies.pop() {
+        for stmt in body {
+            let (e, b) = stmt.parts();
+            exprs.extend(e);
+            bodies.extend(b);
+        }
+    }
+    while let Some(e) = exprs.pop() {
+        // `Entity<Ship>().ToTable("ships")`: the table is named on what `Entity` gives.
+        if let ExprKind::Call(callee, _) = &e.kind
+            && let ExprKind::Attr(base, m) = &callee.kind
+            && m == "ToTable"
+            && let Some((found, _)) = entity(base)
+            && let Some(table) = to_table(e, false)
+        {
+            out.push((found, table));
+        } else if let Some((found, args)) = entity(e)
+            && let Some(table) = args.iter().find_map(|a| to_table(&a.value, true))
+        {
+            // `Entity<Ship>(b => { b.ToTable("ships"); })`: it is named in the function it is given.
+            out.push((found, table));
+        }
+        if let ExprKind::Func(f) = &e.kind {
+            bodies.push(&f.body);
+            while let Some(body) = bodies.pop() {
+                for stmt in body {
+                    let (e, b) = stmt.parts();
+                    exprs.extend(e);
+                    bodies.extend(b);
+                }
+            }
+        }
+        exprs.extend(e.parts());
+    }
+    out
+}
+
 /// What SQL in a file means by the name of a table
 enum Choice<'t> {
     /// No table of the code has that name.
@@ -423,8 +537,17 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         }
         model_files.insert(s.file);
     }
+    // The procedures and functions that `.sql` files define. SQL that calls one means it by the
+    // same rule as a table: something must show which database the SQL runs on.
+    let mut procedures: HashMap<String, Vec<Table>> = HashMap::default();
+    for (id, s) in n.symbols.iter().enumerate() {
+        if s.kind == Kind::Function && world.files[s.file].lang == Lang::Sql {
+            let (schema, bare) = split(&s.qual);
+            procedures.entry(bare).or_default().push(Table { symbol: id, repo: repo_of(id), schema });
+        }
+    }
     let mut out = Followed::default();
-    if by_name.is_empty() {
+    if by_name.is_empty() && procedures.is_empty() {
         return out;
     }
     let mut uses_models: HashMap<(RepoId, RepoId), Step> = HashMap::default();
@@ -441,6 +564,7 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
         }
     }
     let used_in = links.iter().filter(|l| models.contains_key(&l.to)).map(|l| (n.symbols[l.from].file, l.to)).collect();
+    let procedures = Tables { n, by_name: procedures, uses_models: uses_models.clone(), used_in: HashSet::default(), answers };
     let tables = Tables { n, by_name, uses_models, used_in, answers };
     let columns = Columns::new(n, links, &models);
     out.aliases = columns.aliases(n, &models);
@@ -452,6 +576,19 @@ pub fn follow(n: &Names, links: &[Link], answers: &Answers) -> Followed {
     for (file, f) in world.files.iter().enumerate() {
         for used in &f.module.tables {
             let from = holder(n, &by_file[file], file, used.line);
+            if used.how == TableHow::Calls {
+                // A procedure that no database of the code defines is the database's own.
+                let Choice::Fit(_, chosen) = procedures.choose(file, &used.name, from) else { continue };
+                for (p, through) in chosen {
+                    let def = &n.symbols[p.symbol];
+                    let proof = std::iter::once(Step { file, line: used.line, what: "SQL calls the procedure" })
+                        .chain(through)
+                        .chain([Step { file: def.file, line: def.line, what: "the procedure is defined here" }])
+                        .collect();
+                    out.links.push(Link { from, to: p.symbol, kind: LinkKind::Call, line: used.line, likely: true, proof });
+                }
+                continue;
+            }
             let Choice::Fit(fit, chosen) = tables.choose(file, &used.name, from) else { continue };
             if fit.is_empty() {
                 continue;

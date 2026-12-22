@@ -353,7 +353,7 @@ mod tests {
     fn no_two_languages_claim_one_ending() {
         let endings = [
             "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "cs", "cshtml", "razor", "java", "php", "cls", "trigger", "go",
-            "kt", "rs", "rb", "rake", "c", "h", "sql", "cpp", "cc", "hpp", "srw", "sru", "swift", "scala", "sc", "lua",
+            "kt", "rs", "rb", "rake", "c", "h", "sql", "cpp", "cc", "hpp", "srw", "sru", "srd", "swift", "scala", "sc", "lua",
             "ex", "exs", "hs", "ml", "mli", "sh", "bash", "r", "R", "ps1", "psm1", "dart", "zig", "erl", "hrl", "elm",
             "groovy", "gradle", "jl", "m", "mm", "fs", "fsx", "vue", "svelte", "vb", "cob", "cbl", "f90", "pas", "pl",
             "pm", "clj", "sol", "cr", "gleam", "nix", "v", "nim", "jsonnet", "proto", "graphql", "tf", "yaml", "yml",

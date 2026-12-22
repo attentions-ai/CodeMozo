@@ -3,6 +3,7 @@
 
 use crate::facts::{Arg, ColumnDef, ColumnUse, Expr, ExprKind, Function, Line, Module, Part, Stmt, TableDef, TableHow, TableUse};
 use anyhow::{Result, anyhow};
+use std::collections::HashMap;
 use tree_sitter::{Language, Node, Parser};
 
 mod columns;
@@ -69,8 +70,10 @@ fn read_sql(text: &str, first: Line, found: &mut Found) -> Option<bool> {
             }
         }
     }
+    named_by_words(&outer, first, false, found);
     for (start, body) in bodies {
         let line = first + text[..start].matches('\n').count() as Line;
+        named_by_words(body, line, false, found);
         for (at, statement) in statements(body) {
             let line = line + body[..at].matches('\n').count() as Line;
             if let Some(tree) = parser.parse(statement, None) {
@@ -106,6 +109,105 @@ fn dollar_bodies(text: &str) -> (String, Vec<(usize, &str)>) {
     }
     outer.push_str(&text[done..]);
     (outer, bodies)
+}
+
+/// The words of SQL, each with where it starts. A name keeps its dots and its quotes, as
+/// `harbor."Gates"`. Comments and the texts in single quotes are left out. Any other sign is a
+/// word of its own.
+fn words(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i = text[i..].find('\n').map_or(bytes.len(), |e| i + e);
+        } else if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = text[i..].find("*/").map_or(bytes.len(), |e| i + e + 2);
+        } else if c == b'\'' {
+            i = text[i + 1..].find('\'').map_or(bytes.len(), |e| i + e + 2);
+            out.push((i.min(bytes.len()), "''"));
+        } else if c.is_ascii_alphabetic() || matches!(c, b'_' | b'"' | b'[' | b'`' | b'@' | b'#') {
+            let start = i;
+            let mut quote = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                match quote {
+                    Some(end) if c == end => quote = None,
+                    Some(_) => {}
+                    None if c == b'"' || c == b'`' => quote = Some(c),
+                    None if c == b'[' => quote = Some(b']'),
+                    None if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'@' | b'#' | b'$') => {}
+                    None => break,
+                }
+                i += 1;
+            }
+            out.push((start, &text[start..i]));
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+        } else {
+            let end = (i + 1..=bytes.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(bytes.len());
+            out.push((i, &text[i..end]));
+            i = end;
+        }
+    }
+    out
+}
+
+/// A name of SQL without its quotes, as `harbor.gates` of `[harbor].[gates]`. None when it is
+/// no name, as a variable `@sql` or a sign.
+fn plain_name(word: &str) -> Option<String> {
+    let name: String = word.chars().filter(|c| !matches!(c, '"' | '`' | '[' | ']')).collect();
+    let fine = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !name.ends_with('.') && !name.contains(VALUE);
+    fine.then_some(name)
+}
+
+/// What SQL names in ways that the grammar does not read, found by its words.
+///
+/// - `CREATE TABLE openings_2024 PARTITION OF openings ...`: the new table is a part of
+///   `openings`, so it names that table as a foreign key names one.
+/// - `CALL open_gate(3)`, and SQL Server's `EXEC open_gate 3` and `EXECUTE open_gate`, call a
+///   procedure. `EXECUTE` of PL/pgSQL runs a text, and `EXEC (@sql)` a variable: they name none.
+///
+/// `strict` is for a text of code, which may not be SQL at all: the call must be the whole text.
+fn named_by_words(text: &str, first: Line, strict: bool, found: &mut Found) {
+    const BEFORE_CALL: [&str; 8] = [";", "begin", "then", "else", "loop", "do", "as", "go"];
+    const NOT_A_NAME: [&str; 8] = ["function", "procedure", "immediate", "format", "as", "on", "sp_executesql", "using"];
+    let words = words(text);
+    let lower: Vec<String> = words.iter().map(|(_, w)| w.to_lowercase()).collect();
+    let line = |at: usize| first + text[..at].matches('\n').count() as Line;
+    let mut create_table = false;
+    for i in 0..words.len() {
+        let starts = i == 0 || BEFORE_CALL.contains(&lower[i - 1].as_str());
+        match lower[i].as_str() {
+            ";" => create_table = false,
+            "create" if starts => create_table = lower[i + 1..].iter().take(6).take_while(|w| *w != ";").any(|w| w == "table"),
+            "partition" if create_table && lower.get(i + 1).is_some_and(|w| w == "of") => {
+                if let Some(name) = words.get(i + 2).and_then(|(_, w)| plain_name(w)) {
+                    found.uses.push(TableUse { name, line: line(words[i + 2].0), how: TableHow::Refers });
+                }
+            }
+            "call" | "exec" | "execute" if starts && (!strict || i == 0) => {
+                // `EXEC @result = open_gate 3` keeps what the procedure gives back.
+                let at = match (lower.get(i + 1), lower.get(i + 2)) {
+                    (Some(var), Some(eq)) if lower[i] != "call" && var.starts_with('@') && eq == "=" => i + 3,
+                    _ => i + 1,
+                };
+                let Some((start, word)) = words.get(at) else { continue };
+                let Some(name) = plain_name(word).filter(|n| !NOT_A_NAME.contains(&n.to_lowercase().as_str())) else { continue };
+                let then = lower.get(at + 1).map(String::as_str);
+                let fits = match lower[i].as_str() {
+                    "call" => then == Some("("),
+                    // After the name come the values, or nothing. A word there is prose, or PL/pgSQL.
+                    _ => then.is_none_or(|t| !t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '.') || t == "''"),
+                };
+                if fits {
+                    found.uses.push(TableUse { name, line: line(*start), how: TableHow::Calls });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Reads a statement that is read alone. When the grammar cannot read it, it is read again without
@@ -557,9 +659,23 @@ fn without_values(text: &str) -> String {
 /// text starts.
 fn read_text(text: &str, first: Line, found: &mut Found) {
     if !looks_like_sql(text) {
+        // A text that is only the call of a procedure, as `CALL open_gate(%s)`
+        let start = text.trim_start().split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_lowercase();
+        if matches!(start.as_str(), "call" | "exec" | "execute") {
+            named_by_words(&without_values(text), first, true, found);
+        }
         return;
     }
     read_sql(&without_values(text), first, found);
+}
+
+/// Adds what a text of SQL names to a module. `first` is the line where the text starts. It is for
+/// a file that keeps SQL in a form of its own, as a DataWindow of PowerBuilder.
+pub fn text_into(module: &mut Module, text: &str, first: Line) {
+    let mut found = Found::default();
+    read_text(text, first, &mut found);
+    module.tables.extend(found.uses);
+    module.columns.extend(found.columns);
 }
 
 /// Finds the SQL in the strings of a file of code, and Alembic's changes to tables, as
@@ -571,6 +687,198 @@ pub fn find(module: &mut Module) {
     module.tables.extend(found.uses);
     module.column_defs.extend(found.column_defs);
     module.columns.extend(found.columns);
+}
+
+/// The rows that a query gives: the columns that its SQL names, and its tables when it takes
+/// every column with `*`
+#[derive(Clone, PartialEq)]
+struct Query {
+    columns: Vec<ColumnUse>,
+    /// The tables that `SELECT *` reads, or none when the columns are listed
+    star: Vec<String>,
+}
+
+/// What a function knows about its queries at one place, by the name of the variable
+#[derive(Clone, Default, PartialEq)]
+struct Rows {
+    /// The query that a cursor or a connection ran last
+    ran: HashMap<String, Query>,
+    /// The variables that hold a row, or the rows, of a query
+    rows: HashMap<String, Query>,
+    /// The variables that hold the text of a query
+    texts: HashMap<String, Query>,
+}
+
+/// Python: a quoted key of a row is a column of the query that gave the row, as `row["depth"]`
+/// after `cur.execute("SELECT depth FROM gates")` and `row = cur.fetchone()`. The row must come
+/// from a query of the same function, through `execute`, the fetches, and a loop over the rows.
+/// A dict that no query gave is no row, whatever its keys are, and a query that ran inside an
+/// `if` or a loop is not the one that is known to have run after it.
+pub fn row_keys(module: &mut Module) {
+    let mut found = Found::default();
+    rows_in(&module.body, &mut Rows::default(), &mut found);
+    module.columns.extend(found.columns);
+}
+
+/// The query of a text of SQL that reads rows
+fn query_of(text: &str, first: Line) -> Option<Query> {
+    let lower = text.trim_start().to_lowercase();
+    if !(lower.starts_with("select") || lower.starts_with("with")) {
+        return None;
+    }
+    let mut found = Found::default();
+    read_text(text, first, &mut found);
+    let read: Vec<String> = found.uses.iter().filter(|u| u.how == TableHow::Read).map(|u| u.name.clone()).collect();
+    if read.is_empty() || found.uses.len() != read.len() {
+        return None;
+    }
+    // `SELECT *` or `SELECT g.*`, in a query that is not put together from others
+    let listed = lower.strip_prefix("select").and_then(|rest| rest.split_once(" from ")).map(|(list, _)| list.to_string()).unwrap_or_default();
+    let whole = listed.split(',').any(|item| item.trim() == "*" || item.trim().ends_with(".*"));
+    let simple = lower.matches("select").count() == 1;
+    Some(Query { columns: found.columns, star: if whole && simple { read } else { Vec::new() } })
+}
+
+fn rows_in<'m>(body: &'m [Stmt], state: &mut Rows, found: &mut Found) {
+    for stmt in body {
+        // A function has its own rows: nothing is known when it starts.
+        if let Stmt::Function(f) = stmt {
+            rows_in(&f.body, &mut Rows::default(), found);
+            continue;
+        }
+        if let Stmt::Class(c) = stmt {
+            rows_in(&c.body, &mut Rows::default(), found);
+            continue;
+        }
+        let (exprs, _) = stmt.parts();
+        for e in &exprs {
+            keys_in(e, state, found);
+        }
+        for e in &exprs {
+            runs_in(e, state);
+        }
+        match stmt {
+            Stmt::Assign { targets, value: Some(value), .. } => {
+                if let [Expr { kind: ExprKind::Name(name), .. }] = &targets[..] {
+                    state.rows.remove(name);
+                    state.ran.remove(name);
+                    state.texts.remove(name);
+                    if let Some(query) = joined(value).and_then(|text| query_of(&text, value.line)) {
+                        state.texts.insert(name.clone(), query);
+                    } else if let Some(query) = rows_of(value, state) {
+                        state.rows.insert(name.clone(), query);
+                    }
+                }
+            }
+            Stmt::For { target, over, body, other } => {
+                let before = state.clone();
+                if let (ExprKind::Name(name), Some(query)) = (&target.kind, rows_of(over, state)) {
+                    state.rows.insert(name.clone(), query);
+                }
+                rows_in(body, state, found);
+                rows_in(other, state, found);
+                forget_changed(state, before);
+            }
+            // What these hold runs for sure, in order.
+            Stmt::With { body, .. } => rows_in(body, state, found),
+            Stmt::Try { body, catches, other, last } => {
+                rows_in(body, state, found);
+                let before = state.clone();
+                for catch in catches {
+                    rows_in(&catch.body, state, found);
+                }
+                rows_in(other, state, found);
+                forget_changed(state, before);
+                rows_in(last, state, found);
+            }
+            _ => {
+                // A branch or a loop: what it changes is not known after it.
+                let (_, bodies) = stmt.parts();
+                for inner in bodies {
+                    let before = state.clone();
+                    rows_in(inner, state, found);
+                    forget_changed(state, before);
+                }
+            }
+        }
+    }
+}
+
+/// Forgets every variable that a branch changed: after it, nothing says whether the branch ran.
+fn forget_changed(state: &mut Rows, before: Rows) {
+    for (now, was) in [(&mut state.ran, before.ran), (&mut state.rows, before.rows), (&mut state.texts, before.texts)] {
+        now.retain(|name, query| was.get(name) == Some(query));
+    }
+}
+
+/// Keeps the query that each `x.execute(sql)` of an expression runs, and forgets the one before
+/// when the SQL is not known.
+fn runs_in(e: &Expr, state: &mut Rows) {
+    for part in e.parts() {
+        runs_in(part, state);
+    }
+    if let ExprKind::Call(callee, args) = &e.kind
+        && let ExprKind::Attr(on, method) = &callee.kind
+        && method == "execute"
+        && let ExprKind::Name(name) = &on.kind
+    {
+        match args.first().and_then(|a| text_query(&a.value, state)) {
+            Some(query) => drop(state.ran.insert(name.clone(), query)),
+            None => drop(state.ran.remove(name)),
+        }
+    }
+}
+
+/// The query of the SQL that an expression is: a text, or a variable that holds one
+fn text_query(e: &Expr, state: &Rows) -> Option<Query> {
+    match &e.kind {
+        ExprKind::Name(name) => state.texts.get(name).cloned(),
+        _ => joined(e).and_then(|text| query_of(&text, e.line)),
+    }
+}
+
+/// The query whose rows an expression gives: `cur.fetchall()` after `cur.execute(sql)`,
+/// `conn.execute(sql).fetchone()`, `rows[0]`, or a variable that holds them
+fn rows_of(e: &Expr, state: &Rows) -> Option<Query> {
+    const GIVE_ROWS: [&str; 8] = ["fetchone", "fetchall", "fetchmany", "mappings", "all", "first", "one", "one_or_none"];
+    match &e.kind {
+        ExprKind::Name(name) => state.rows.get(name).or_else(|| state.ran.get(name)).cloned(),
+        ExprKind::Await(inner) => rows_of(inner, state),
+        ExprKind::Index(of, keys) if !matches!(keys.first().map(|k| &k.kind), Some(ExprKind::Text(_))) => rows_of(of, state),
+        ExprKind::Call(callee, args) => match &callee.kind {
+            ExprKind::Attr(_, method) if method == "execute" => args.first().and_then(|a| text_query(&a.value, state)),
+            ExprKind::Attr(on, method) if GIVE_ROWS.contains(&method.as_str()) => rows_of(on, state),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The quoted keys of rows in an expression: `row["depth"]` and `row.get("depth")`
+fn keys_in(e: &Expr, state: &Rows, found: &mut Found) {
+    let key = match &e.kind {
+        ExprKind::Index(of, keys) => match &keys[..] {
+            [Expr { kind: ExprKind::Text(key), .. }] => Some((of, key)),
+            _ => None,
+        },
+        ExprKind::Call(callee, args) => match (&callee.kind, &args[..]) {
+            (ExprKind::Attr(of, method), [Arg { name: None, value: Expr { kind: ExprKind::Text(key), .. }, .. }, ..]) if method == "get" => Some((of, key)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((of, key)) = key
+        && let Some(query) = rows_of(of, state)
+    {
+        if !query.star.is_empty() {
+            found.columns.push(ColumnUse { name: key.clone(), tables: vec![query.star.clone()], unknown: vec![false], every: false, line: e.line, how: TableHow::Read });
+        } else if let Some(named) = query.columns.iter().find(|c| c.name.eq_ignore_ascii_case(key)) {
+            found.columns.push(ColumnUse { line: e.line, how: TableHow::Read, ..named.clone() });
+        }
+    }
+    for part in e.parts() {
+        keys_in(part, state, found);
+    }
 }
 
 /// A body of statements, without its docstring, which is never SQL that runs
@@ -605,6 +913,13 @@ fn in_expr(expr: &Expr, found: &mut Found) {
         ef_migration(callee, args, expr, found);
         foreign_key(callee, args, expr.line, found);
         core_table(callee, args, expr, found);
+        // Python's `cursor.callproc("open_gate", [3])` calls the procedure that the text names.
+        if let (ExprKind::Attr(_, method), Some(Arg { name: None, value: Expr { kind: ExprKind::Text(name), line, .. }, .. })) = (&callee.kind, args.first())
+            && method == "callproc"
+            && let Some(name) = plain_name(name)
+        {
+            found.uses.push(TableUse { name, line: *line, how: TableHow::Calls });
+        }
     }
     // A function written inside the expression, as `rows.map(r => { ... })`
     if let ExprKind::Func(f) = &expr.kind {
@@ -692,7 +1007,7 @@ fn sa_columns(table: &str, args: &[Arg], found: &mut Found) {
 }
 
 /// A column of a table that a migration names, as `op.drop_column("berths", "depth")`
-fn column_use(table: &str, name: &str, line: Line, how: TableHow) -> ColumnUse {
+pub(crate) fn column_use(table: &str, name: &str, line: Line, how: TableHow) -> ColumnUse {
     ColumnUse { name: name.to_string(), tables: vec![vec![table.to_string()]], unknown: vec![false], every: false, line, how }
 }
 
@@ -868,6 +1183,29 @@ public partial class Initial : Migration {
         assert!(uses("Selected berths will be shown").is_empty());
         assert!(uses("Delete group view").is_empty());
         assert!(uses("Please select a berth").is_empty());
+    }
+
+    #[test]
+    fn a_part_of_a_table_names_it_and_a_call_names_its_procedure() {
+        let named = |text: &str, strict: bool| {
+            let mut found = Found::default();
+            named_by_words(text, 1, strict, &mut found);
+            found.uses.into_iter().map(|u| (u.name, u.line, u.how)).collect::<Vec<_>>()
+        };
+        let part = "CREATE TABLE IF NOT EXISTS openings_2024\n  PARTITION OF harbor.openings FOR VALUES FROM (1) TO (2);";
+        assert_eq!(named(part, false), [("harbor.openings".to_string(), 2, TableHow::Refers)]);
+        // A window of a query is no part of a table.
+        assert_eq!(named("SELECT row_number() OVER (PARTITION BY gate_id) FROM openings", false), []);
+        let calls = "CALL open_gate(3);\nEXEC [dbo].[open_all];\nEXEC @done = open_gate 3;\nBEGIN\n  EXECUTE open_all;\nEND";
+        let call = |name: &str, line| (name.to_string(), line, TableHow::Calls);
+        assert_eq!(named(calls, false), [call("open_gate", 1), call("dbo.open_all", 2), call("open_gate", 3), call("open_all", 5)]);
+        // PL/pgSQL runs a text, a trigger names its function in another way, and a variable is no name.
+        assert_eq!(named("EXECUTE format('DROP TABLE %I', t);\nEXEC (@sql);\nCREATE TRIGGER t AFTER INSERT ON g EXECUTE FUNCTION f();\nEXECUTE 'SELECT 1';", false), []);
+        // A text of code must be the call and nothing else.
+        assert_eq!(named("CALL open_gate(?)", true), [call("open_gate", 1)]);
+        assert_eq!(named("Call open_gate now", true), []);
+        assert_eq!(named("exec summary for the board", true), []);
+        assert_eq!(named("EXEC open_gate @gate = ?", true), [call("open_gate", 1)]);
     }
 
     #[test]

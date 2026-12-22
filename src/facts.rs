@@ -429,8 +429,10 @@ pub enum TableHow {
     Write,
     /// `ALTER TABLE`, `DROP TABLE` or an index
     Change,
-    /// A foreign key: the table only names the other one
+    /// A foreign key, or a part of a table: the table only names the other one
     Refers,
+    /// `CALL` or `EXEC`: the name is of a procedure or a function, not of a table
+    Calls,
 }
 
 /// The shallow tier: a name that a file uses or binds

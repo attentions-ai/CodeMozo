@@ -16,7 +16,7 @@ use super::{Spec};
 
 pub static SPEC: Spec = Spec {
     name: "PowerBuilder",
-    claims: |name| name.rsplit_once('.').is_some_and(|(_, ext)| SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str())),
+    claims: |name| name.rsplit_once('.').is_some_and(|(_, ext)| SCRIPT_KINDS.contains(&ext.to_ascii_lowercase().as_str()) || ext.eq_ignore_ascii_case(DATAWINDOW)),
     // Its objects are read before all other code, from files and from `.pbl` libraries: see
     // `world.rs`.
     skip: |_, _| true,
@@ -45,9 +45,12 @@ pub const SPACE: &str = "powerbuilder";
 /// that inherits from PowerBuilder's: `global n_msg message`.
 pub const GLOBALS: [&str; 5] = ["sqlca", "sqlda", "sqlsa", "error", "message"];
 
-/// The kinds of object that hold PowerScript. `.srd` (DataWindow), `.srq` (query), `.srj` (project)
-/// and `.srp` (pipeline) hold none.
+/// The kinds of object that hold PowerScript. `.srq` (query), `.srj` (project) and `.srp`
+/// (pipeline) hold none and are not read. `.srd` (DataWindow) holds none either, but it holds SQL.
 pub const SCRIPT_KINDS: [&str; 7] = ["sru", "srw", "srf", "srm", "sra", "srs", "srx"];
+
+/// The kind of a DataWindow, which holds the SQL that fills it
+pub const DATAWINDOW: &str = "srd";
 
 /// Names of PowerBuilder's own functions that objects also have as events. Called as a function,
 /// without `event`, the name is PowerBuilder's function, as `Resize(w, h)` or `Open(w_main)`.
@@ -107,6 +110,9 @@ fn has_ancestor(node: Node, kind: &str) -> bool {
 
 /// Reads one object. `kind` is the kind of object, as `srw`.
 pub fn read(source: &str, kind: &str, spellings: &Spellings) -> Result<Module> {
+    if kind == DATAWINDOW {
+        return Ok(datawindow(source));
+    }
     let mut parser = parser()?;
     let Some(tree) = parser.parse(source, None) else { bail!("tree-sitter gave no tree") };
     let root = tree.root_node();
@@ -115,6 +121,84 @@ pub fn read(source: &str, kind: &str, spellings: &Spellings) -> Result<Module> {
     module.lines = source.lines().count() as Line;
     module.has_errors = root.has_error();
     Ok(module)
+}
+
+/// Reads a DataWindow: the SQL that fills it, and the table that it writes to.
+///
+/// `retrieve="..."` holds the SQL, either as text or in PowerBuilder's own form,
+/// `PBSELECT( TABLE(NAME="gates") COLUMN(NAME="gates.name") ...)`. Inside the text `~"` is a quote
+/// and `~~` a `~`. Of the own form, the tables and the columns that are shown are read. Its
+/// `WHERE`, `JOIN` and computed columns are not. `update="gates"` names the table that changed
+/// rows are written to.
+fn datawindow(source: &str) -> Module {
+    let mut module = Module { lines: source.lines().count() as Line, ..Module::default() };
+    let line_at = |at: usize| 1 + source[..at].matches('\n').count() as Line;
+    // The text of `key="..."`, without its escapes, and where it starts
+    let value = |key: &str| -> Option<(usize, String)> {
+        let at = source.match_indices(key).find(|(at, _)| source[..*at].ends_with(|c: char| c.is_whitespace() || c == '('))?.0 + key.len();
+        let mut out = String::new();
+        let mut chars = source[at..].chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some((at, out)),
+                '~' => match chars.next()? {
+                    'n' | 'r' | 't' => out.push(' '),
+                    other => out.push(other),
+                },
+                // The files end their lines with `\r\n`: the `\r` is no part of the SQL.
+                '\r' => out.push(' '),
+                c => out.push(c),
+            }
+        }
+        None
+    };
+    if let Some((at, text)) = value("retrieve=\"") {
+        let first = line_at(at);
+        if text.trim_start().starts_with("PBSELECT") {
+            // The names inside are quoted once more: `TABLE(NAME="gates")`, or with `~"` again.
+            let named = |part: &str| -> Vec<(usize, String)> {
+                let mut out = Vec::new();
+                for (found, _) in text.match_indices(part) {
+                    let boundary = !text[..found].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                    let rest = text[found + part.len()..].trim_start();
+                    let Some(rest) = rest.strip_prefix("NAME").map(str::trim_start).and_then(|r| r.strip_prefix('=')) else { continue };
+                    let name: String = rest.trim_start().trim_start_matches(['"', '~']).chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#')).collect();
+                    if boundary && !name.is_empty() {
+                        out.push((found, name));
+                    }
+                }
+                out
+            };
+            let line = |found: usize| first + text[..found].matches('\n').count() as Line;
+            for (found, table) in named("TABLE(") {
+                module.tables.push(TableUse { name: table, line: line(found), how: TableHow::Read });
+            }
+            for (found, column) in named("COLUMN(") {
+                if let Some((table, name)) = column.rsplit_once('.') {
+                    module.columns.push(crate::lang::sql::column_use(table, name, line(found), TableHow::Read));
+                }
+            }
+        } else {
+            // `:ad_depth` is a value that the code gives when it fills the DataWindow.
+            let mut sql = String::with_capacity(text.len());
+            let mut chars = text.chars().peekable();
+            let mut before = ' ';
+            while let Some(c) = chars.next() {
+                if c == ':' && before != ':' && chars.peek().is_some_and(|n| n.is_alphabetic() || *n == '_') {
+                    sql.push('0');
+                    while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
+                } else {
+                    sql.push(c);
+                }
+                before = c;
+            }
+            crate::lang::sql::text_into(&mut module, &sql, first);
+        }
+    }
+    if let Some((at, table)) = value("update=\"").filter(|(_, table)| !table.trim().is_empty()) {
+        module.tables.push(TableUse { name: table.trim().to_string(), line: line_at(at), how: TableHow::Write });
+    }
+    module
 }
 
 struct Reader<'s> {
@@ -887,6 +971,23 @@ mod tests {
 
     fn functions(c: &Class) -> Vec<&str> {
         c.body.iter().filter_map(|s| if let Stmt::Function(f) = s { Some(f.name.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_datawindow_gives_the_tables_of_its_sql() {
+        let text = "release 12.5;\r\ntable(column=(type=long name=gate_id dbname=\"gates.gate_id\" )\r\n retrieve=\"  SELECT gates.gate_id,\r\n         gates.name\r\n    FROM gates\r\n   WHERE gates.depth > :ad_depth\" update=\"gates\" updatewhere=1 )\r\n";
+        let m = datawindow(text);
+        let tables: Vec<_> = m.tables.iter().map(|t| (t.name.as_str(), t.line, t.how)).collect();
+        assert_eq!(tables, [("gates", 5, TableHow::Read), ("gates", 6, TableHow::Write)]);
+        let columns: Vec<_> = m.columns.iter().map(|c| (c.name.as_str(), c.line)).collect();
+        assert_eq!(columns, [("gate_id", 3), ("name", 4), ("depth", 6)]);
+        // PowerBuilder's own form names each table and each column that is shown.
+        let own = "table(column=(type=long name=gate_id dbname=\"openings.gate_id\" )\n retrieve=\"PBSELECT( VERSION(400) TABLE(NAME=~\"openings~\" ) COLUMN(NAME=~\"openings.gate_id~\")WHERE(    EXP1 =~\"~~~\"openings~~~\".~~~\"opened_at~~~\"~\"   OP =~\">~\"    EXP2 =~\":ad_day~\" ) ) \" )\n";
+        let m = datawindow(own);
+        assert_eq!(m.tables.iter().map(|t| (t.name.as_str(), t.line, t.how)).collect::<Vec<_>>(), [("openings", 2, TableHow::Read)]);
+        assert_eq!(m.columns.iter().map(|c| (c.name.as_str(), c.tables.clone())).collect::<Vec<_>>(), [("gate_id", vec![vec!["openings".to_string()]])]);
+        // One that is filled by code has no SQL.
+        assert!(datawindow("table(column=(type=long name=a dbname=\"a\" )\n )\n").tables.is_empty());
     }
 
     #[test]
