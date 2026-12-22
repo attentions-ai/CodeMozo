@@ -334,8 +334,8 @@ reach a change. CodeZen lists them and never runs one.
 about to edit. It is the first tool in the list, and its description says to call it first.
 
 - **The order.** The name, the kind of change and the task. The definition with its exact lines. The
-  uses that break, the certain ones first, each with the line before and after it. The uses that only
-  run it. Counts of what keeps working and of what is reached through the uses. What the code is tied
+  uses that break, the certain ones first, each with the line before and after it. The first three
+  uses that only run it, and how many more there are. Counts of what keeps working and of what is reached through the uses. What the code is tied
   to: the operation of a contract, tables, columns, settings and web calls. The tests that reach it
   and their command. What is not proven, and what the code uses that the map could not resolve.
   Whether the map is older than the code.
@@ -371,9 +371,10 @@ git. The `breaks` tool takes the same text as `patch`.
   comments and spacing. The name changed: every use breaks. A parameter was added without a value, was
   taken away, or changed its place: callers break. A parameter was added with a value: callers keep
   working. Only what it gives back changed: what reads it may break. Only a comment, spacing, a type
-  hint in Python, or `var` to `const` changed: no use can see it, and the thing is only named. When
+  hint in Python, also of what the function gives back, or `var` to `const` changed: no use can see it, and the thing is only named. When
   the two lines cannot be compared, as when the parameters go over lines that the patch does not
-  show, it stays "first line changed" and every use is listed.
+  show, or when the patch puts several declarations in the place of one, as `@overload` does, it
+  stays "first line changed" and every use is listed.
 - A line that sets a field is a change of the field and of the function around it.
 - **Changed inside.** Only other lines changed.
 - **The answer.** Each of these gets the answer of `breaks`: direct uses by repository with their

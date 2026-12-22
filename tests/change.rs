@@ -286,10 +286,11 @@ fn the_text_of_a_patch_says_the_kind_of_change() {
     assert_eq!(new.matches("wax").count() + new.matches("tuple").count() + new.matches("post: str").count() + new.matches("twice").count() + new.matches("the iron one").count(), 5);
     let review = at.review(&at.patch("bollard-kit", ROPES, &new), Some("bollard-kit"));
     let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
-    assert_eq!(found, [(How::Parameters, "splice"), (How::Returns, "coil"), (How::Optional, "Bollard.hold")]);
-    // A type hint of Python and a comment change nothing that a use can see.
+    assert_eq!(found, [(How::Parameters, "splice"), (How::Optional, "Bollard.hold")]);
+    // A type hint of Python, also of what a function gives back, and a comment change nothing
+    // that a use can see.
     let quiet: Vec<&str> = review.no_effect.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(quiet, ["Bollard.__init__", "IronBollard.hold"]);
+    assert_eq!(quiet, ["coil", "Bollard.__init__", "IronBollard.hold"]);
 
     // Each one is asked about with its kind: a new parameter breaks the callers only.
     let splice = &review.changes[0].breaks;
@@ -297,14 +298,43 @@ fn the_text_of_a_patch_says_the_kind_of_change() {
     assert_eq!(uses, ["bollard-app app/yard.py:5", "bollard-kit tests/test_ropes.py:5"]);
     assert_eq!(splice.spared.len(), 2);
     // A parameter that may be left out breaks no caller.
-    let hold = &review.changes[2].breaks;
+    let hold = &review.changes[1].breaks;
     assert!(hold.direct.is_empty() && hold.spared.iter().any(|s| s.differs && s.hop.at.name == "moor"));
 
     let text = review.text(Default::default());
     assert!(text.contains("\nPARAMETERS CHANGED: callers break\n  function splice  bollard_kit/ropes.py:2\n    BREAKS: 1 use in 1 repository\n      bollard-app\n        app/yard.py:5  tie calls splice\n    KEEPS WORKING: 1 other use\n"), "{text}");
-    assert!(text.contains("\nGIVES BACK ANOTHER TYPE: what reads it may break\n  function coil  bollard_kit/ropes.py:6\n"), "{text}");
     assert!(text.contains("\nNEW PARAMETER THAT MAY BE LEFT OUT: callers keep working\n  method Bollard.hold  bollard_kit/ropes.py:14\n    BREAKS: nothing\n    RUNS IT: 1 use in 1 repository\n"), "{text}");
-    assert!(text.contains("\nNOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword\n  method Bollard.__init__  bollard_kit/ropes.py:11\n"), "{text}");
+    assert!(text.contains("\nNOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword\n  function coil  bollard_kit/ropes.py:6\n  method Bollard.__init__  bollard_kit/ropes.py:11\n"), "{text}");
+}
+
+#[test]
+fn a_language_that_checks_types_says_when_another_type_is_given_back() {
+    let at = copy("gives");
+    let old = at.read("lookout-ui", "src/watch.ts");
+    let new = old.replace("function signals(): SignalsApi {", "function signals(): LampsApi {");
+    assert_ne!(old, new);
+    let review = at.review(&at.patch("lookout-ui", "src/watch.ts", &new), Some("lookout-ui"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::Returns, "signals")]);
+    // The map does not say what a caller does with the answer, so no caller is listed as broken.
+    let lamp = &review.changes[0].breaks;
+    assert!(lamp.direct.is_empty() && !lamp.not_proven.is_empty());
+    let text = review.text(Default::default());
+    assert!(text.contains("\nGIVES BACK ANOTHER TYPE: what reads it may break\n  function signals  src/watch.ts:38\n"), "{text}");
+}
+
+#[test]
+fn several_declarations_in_the_place_of_one_are_not_compared() {
+    let at = copy("several");
+    let old = at.read("bollard-kit", ROPES);
+    let new = old.replace(
+        "def splice(rope, turns):",
+        "@overload\ndef splice(rope: str, turns: int, wax: bool) -> str:\n    ...\n\n\ndef splice(rope: str, turns: int):",
+    );
+    assert_ne!(old, new);
+    let review = at.review(&at.patch("bollard-kit", ROPES, &new), Some("bollard-kit"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::FirstLine, "splice")]);
 }
 
 #[test]

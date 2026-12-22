@@ -196,7 +196,9 @@ fn parameter(text: &str, family: Family) -> Parameter<'_> {
         Some(at) => (text[..at].trim().trim_end_matches(':').trim(), Some(text[at + 1..].trim())),
         None => (text, None),
     };
-    let rest = left.starts_with('*') || left.starts_with("...") || left.contains("...");
+    // `*ships` of Python, `...ships` of JavaScript and `ships ...Ship` of Go take any number. The
+    // dots inside a type hint, as `Callable[..., None]`, do not.
+    let rest = left.starts_with('*') || left.starts_with("...") || (family == Family::Other && left.contains("..."));
     let (name, kind) = match family {
         Family::Other => (left, ""),
         _ => match split(left, ':')[..] {
@@ -259,7 +261,8 @@ pub fn compare(old: &str, new: &str, name: &str, kind: &str, path: &str) -> Edit
                 _ if old_gives == new_gives => Edit::Same,
                 // The body of a function that is one expression
                 _ if old_gives.starts_with('=') || new_gives.starts_with('=') => Edit::Value,
-                _ if family == Family::Python && (old_gives.is_empty() || new_gives.is_empty()) => Edit::Hint,
+                // Python does not check the type that a function says it gives back.
+                _ if family == Family::Python => Edit::Hint,
                 _ if old_gives.contains('{') || new_gives.contains('{') => Edit::Unknown,
                 _ => Edit::Returns,
             };
@@ -306,7 +309,9 @@ mod tests {
     #[test]
     fn a_type_hint_of_python_is_not_checked() {
         assert_eq!(function("def moor(ship, rope):", "def moor(ship: Ship, rope: str) -> bool:", "a.py"), Edit::Hint);
-        assert_eq!(function("def moor(ship) -> bool:", "def moor(ship) -> Knot:", "a.py"), Edit::Returns);
+        assert_eq!(function("def moor(ship) -> bool:", "def moor(ship) -> Knot:", "a.py"), Edit::Hint);
+        assert_eq!(function("def moor(ship, tie):", "def moor(ship: Ship, tie: Callable[..., None]) -> bytes:", "a.py"), Edit::Hint);
+        assert_eq!(function("function moor(ship): boolean {", "function moor(ship): Knot {", "a.ts"), Edit::Returns);
         // TypeScript checks the type of a parameter.
         assert_eq!(function("function moor(ship: Ship) {", "function moor(ship: Boat) {", "a.ts"), Edit::Parameters);
     }

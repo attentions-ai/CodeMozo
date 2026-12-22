@@ -366,6 +366,9 @@ struct Declared {
     end: u32,
     /// The patch puts more lines in its place than the declaration itself
     more: bool,
+    /// The patch puts more than one declaration with this name in its place, as the `@overload`
+    /// lines of Python do. Then no one of them says what a caller may pass.
+    several: bool,
 }
 
 /// The most lines that one declaration is read over
@@ -390,7 +393,9 @@ fn declared(patch: &FilePatch, side: Side, line: u32, name: &str, path: &str) ->
                 text.push('\n');
                 changed += u32::from(*tag != ' ');
                 count += 1;
-                if signature::closed(&signature::clean(&text, path)) {
+                // The bracket that opens the body is not part of the declaration.
+                let read = signature::clean(&text, path);
+                if signature::closed(read.strip_suffix('{').unwrap_or(&read)) {
                     return Some((text, changed, count));
                 }
             }
@@ -410,7 +415,12 @@ fn declared(patch: &FilePatch, side: Side, line: u32, name: &str, path: &str) ->
         let other = start.and_then(|from| gather(from, own_tag));
         let put = hunk.lines[from..to].iter().filter(|(tag, _)| *tag == other_tag).count() as u32;
         let more = hunk.lines[first].0 != ' ' && other.as_ref().is_some_and(|(_, lines, _)| put > *lines);
-        return Some(Declared { own, changed: changed > 0, other: other.map(|(text, ..)| text), end: line + count - 1, more });
+        // What the line of the declaration starts with, up to the name, as `def moor`
+        let opens = hunk.lines[first].1.trim_start();
+        let opens = opens.find(name).map(|at| &opens[..at + name.len()]);
+        let again = |i: &usize| hunk.lines[*i].0 == other_tag && opens.is_some_and(|o| hunk.lines[*i].1.trim_start().starts_with(o) && names(&hunk.lines[*i].1, name));
+        let several = hunk.lines[first].0 != ' ' && (from..to).filter(again).count() > 1;
+        return Some(Declared { own, changed: changed > 0, other: other.map(|(text, ..)| text), end: line + count - 1, more, several });
     }
     None
 }
@@ -500,6 +510,9 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
         let edit = || -> Option<How> {
             let declared = declarations.get(&top)?.as_ref().filter(|_| side == Side::Old)?;
             let Some(other) = &declared.other else { return (!written_again).then_some(How::Renamed) };
+            if declared.several {
+                return Some(How::FirstLine);
+            }
             Some(match signature::compare(&declared.own, other, name, &target.kind, path) {
                 Edit::Same | Edit::Hint if inside || declared.more || top != symbol => How::Inside,
                 Edit::Same | Edit::Hint => How::NoEffect,
