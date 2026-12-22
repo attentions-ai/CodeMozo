@@ -379,9 +379,13 @@ leaves the ones in another file or another repository. The check is the second t
   answer says whether it is in a file that the change does not touch, or in a file of the change on
   a line that it leaves. This is counted by line, so a call whose arguments stand on the lines below
   its name can be listed as left when only those lines changed.
-- **The answer is short.** Each place is one line, as file and line. Code comes first and tests
-  last. Twelve places are listed and the rest are counted; `--all` lists them. When nothing is
-  left, the answer is one line.
+- **What may break.** For a function that gives back another type, the map proves who calls it
+  and not who reads the part that changed. Those callers are listed apart, as uses that may
+  break. In tests they are only counted, because many tests call the same thing.
+- **The answer is short.** The places of one file stand on one row, as the file and its lines.
+  Code comes first and tests last. Twelve rows are listed and the rest are counted; `--all` lists
+  them. When nothing is left, the answer is one line. Uses of a name that only may mean what
+  changed are counted in one line, and `breaks` lists them.
 - **The map must be of the code before the change.** So the map is not made again between the edit
   and the check. When the map has the change already, the answer says that it could not check.
 - CodeZen reads the patch and never runs git.
