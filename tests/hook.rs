@@ -134,6 +134,7 @@ fn a_session_hears_where_the_map_is() {
     let c = store::counts(&store::open(&map.0).unwrap()).unwrap();
     let held = format!("{} repositories, {} files, {} links, {} of them between repositories", c.repositories, c.files, c.links, c.between);
     assert!(text.contains(&held), "{text}");
+    assert!(text.contains("call the codezen `context` tool first"), "{text}");
     assert!(text.contains("`breaks`"), "{text}");
     let agent = json!({ "hook_event_name": "SubagentStart", "cwd": env!("CARGO_MANIFEST_DIR") });
     assert!(context(&map, agent).unwrap().starts_with("CodeZen map:"));

@@ -10,6 +10,7 @@
 //! change is taken out again in memory, and the result must be the file that the map read.
 
 use crate::breaks::{self, Breaks, Graph, Show, Target};
+use crate::signature::{self, Edit};
 use crate::{cache, hook, world};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
@@ -23,10 +24,50 @@ use std::path::{Path, PathBuf};
 pub enum How {
     /// Every line of it is taken out, and its name is not written again in the file
     Removed,
-    /// The line with its name changed: the name, the parameters or the value may be different
+    /// The line with its name is taken out, and its name is not written again in the file
+    Renamed,
+    /// A parameter that must be given was added, or a parameter was taken out, moved or retyped
+    Parameters,
+    /// It gives back another type, or a field or a column has another type
+    Returns,
+    /// The line with its name changed, and the text does not show how: the name, the parameters
+    /// or the value may be different
     FirstLine,
-    /// Only lines inside it changed
+    /// Only parameters that a caller may leave out were added
+    Optional,
+    /// Only lines inside it changed, or its value
     Inside,
+    /// The line with its name changed in a way that no use can see: a comment, spacing, a type
+    /// hint that the language does not check, or a keyword as `var` to `const`
+    NoEffect,
+}
+
+impl How {
+    /// The heading of the changes of this kind
+    pub fn title(self) -> &'static str {
+        match self {
+            How::Removed => "REMOVED: every use breaks",
+            How::Renamed => "NEW NAME: every use breaks",
+            How::Parameters => "PARAMETERS CHANGED: callers break",
+            How::Returns => "GIVES BACK ANOTHER TYPE: what reads it may break",
+            How::FirstLine => "FIRST LINE CHANGED: uses break when the name, the parameters or the value changed",
+            How::Optional => "NEW PARAMETER THAT MAY BE LEFT OUT: callers keep working",
+            How::Inside => "CHANGED INSIDE: uses may behave differently",
+            How::NoEffect => "NOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword",
+        }
+    }
+
+    /// The kind of change to ask `breaks` about. None when the text does not show it.
+    fn change(self) -> Option<breaks::Change> {
+        match self {
+            How::Removed => Some(breaks::Change::Remove),
+            How::Renamed => Some(breaks::Change::Rename),
+            How::Parameters => Some(breaks::Change::Parameters),
+            How::Returns => Some(breaks::Change::Returns),
+            How::Optional | How::Inside | How::NoEffect => Some(breaks::Change::Body),
+            How::FirstLine => None,
+        }
+    }
 }
 
 /// One thing that the change touches and that other code uses
@@ -50,6 +91,8 @@ pub struct Review {
     pub changes: Vec<Change>,
     /// What the change touches and nothing that was read uses
     pub unused: Vec<Target>,
+    /// What the change touches only in a way that no use can see, as a comment on its first line
+    pub no_effect: Vec<Target>,
     /// Files that the patch adds: nothing can use them yet
     pub new_files: Vec<String>,
     /// Files of the patch that the map does not hold, as text for people
@@ -284,9 +327,14 @@ fn touched(file: &FilePatch, side: Side) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let (mut lines, mut places) = (BTreeSet::new(), BTreeSet::new());
     for hunk in &file.hunks {
         let mut at = if side == Side::Old { hunk.old_start } else { hunk.new_start };
-        for (tag, _) in &hunk.lines {
+        for (i, (tag, _)) in hunk.lines.iter().enumerate() {
             if *tag == other {
-                places.insert(at);
+                // Lines that take the place of lines of this side are no place of their own.
+                let from = hunk.lines[..i].iter().rposition(|(tag, _)| *tag == ' ').map_or(0, |i| i + 1);
+                let to = hunk.lines[i..].iter().position(|(tag, _)| *tag == ' ').map_or(hunk.lines.len(), |n| i + n);
+                if !hunk.lines[from..to].iter().any(|(tag, _)| *tag == own) {
+                    places.insert(at);
+                }
             } else {
                 if *tag == own {
                     lines.insert(at);
@@ -304,6 +352,77 @@ fn names(line: &str, name: &str) -> bool {
     line.match_indices(name).any(|(at, _)| {
         !line[..at].chars().next_back().is_some_and(part) && !line[at + name.len()..].chars().next().is_some_and(part)
     })
+}
+
+/// The declaration of something on both sides of a patch: its text on the side that the map
+/// holds, whether the patch changes a line of it, and its text on the other side. The text goes
+/// from the line with the name to the line where its brackets close.
+struct Declared {
+    own: String,
+    changed: bool,
+    /// None when no line that the patch puts in its place names it
+    other: Option<String>,
+    /// The last line of it, on the side that the map holds
+    end: u32,
+    /// The patch puts more lines in its place than the declaration itself
+    more: bool,
+    /// The patch puts more than one declaration with this name in its place, as the `@overload`
+    /// lines of Python do. Then no one of them says what a caller may pass.
+    several: bool,
+}
+
+/// The most lines that one declaration is read over
+const LONGEST: usize = 30;
+
+fn declared(patch: &FilePatch, side: Side, line: u32, name: &str, path: &str) -> Option<Declared> {
+    let (own_tag, other_tag) = if side == Side::Old { ('-', '+') } else { ('+', '-') };
+    for hunk in &patch.hunks {
+        let mut at = if side == Side::Old { hunk.old_start } else { hunk.new_start };
+        let Some(first) = hunk.lines.iter().position(|(tag, _)| {
+            let here = *tag != other_tag && at == line;
+            at += u32::from(*tag != other_tag);
+            here
+        }) else {
+            continue;
+        };
+        // The lines of one side from a place on, until the brackets close
+        let gather = |from: usize, skip: char| -> Option<(String, u32, u32)> {
+            let (mut text, mut changed, mut count) = (String::new(), 0, 0);
+            for (tag, body) in hunk.lines[from..].iter().filter(|(tag, _)| *tag != skip).take(LONGEST) {
+                text.push_str(body);
+                text.push('\n');
+                changed += u32::from(*tag != ' ');
+                count += 1;
+                // The bracket that opens the body is not part of the declaration.
+                let read = signature::clean(&text, path);
+                if signature::closed(read.strip_suffix('{').unwrap_or(&read)) {
+                    return Some((text, changed, count));
+                }
+            }
+            None
+        };
+        let (own, changed, count) = gather(first, other_tag)?;
+        // The run of changed lines that the declaration starts in
+        let from = hunk.lines[..first].iter().rposition(|(tag, _)| *tag == ' ').map_or(0, |i| i + 1);
+        let to = hunk.lines[first..].iter().position(|(tag, _)| *tag == ' ').map_or(hunk.lines.len(), |i| first + i);
+        let start = if hunk.lines[first].0 == ' ' {
+            Some(first)
+        } else {
+            // The lines that the patch puts in the place of this one: the other side of the same
+            // run of changed lines
+            (from..to).find(|i| hunk.lines[*i].0 == other_tag && names(&hunk.lines[*i].1, name))
+        };
+        let other = start.and_then(|from| gather(from, own_tag));
+        let put = hunk.lines[from..to].iter().filter(|(tag, _)| *tag == other_tag).count() as u32;
+        let more = hunk.lines[first].0 != ' ' && other.as_ref().is_some_and(|(_, lines, _)| put > *lines);
+        // What the line of the declaration starts with, up to the name, as `def moor`
+        let opens = hunk.lines[first].1.trim_start();
+        let opens = opens.find(name).map(|at| &opens[..at + name.len()]);
+        let again = |i: &usize| hunk.lines[*i].0 == other_tag && opens.is_some_and(|o| hunk.lines[*i].1.trim_start().starts_with(o) && names(&hunk.lines[*i].1, name));
+        let several = hunk.lines[first].0 != ' ' && (from..to).filter(again).count() > 1;
+        return Some(Declared { own, changed: changed > 0, other: other.map(|(text, ..)| text), end: line + count - 1, more, several });
+    }
+    None
 }
 
 struct Found {
@@ -339,8 +458,18 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
         }
         _ => touched(patch, side),
     };
-    // The symbol around each changed line, and whether the line with its name changed
-    let mut found: BTreeMap<usize, bool> = BTreeMap::new();
+    let path = patch.old.as_deref().unwrap_or_default();
+    // The declaration of each symbol that the patch shows, read once
+    let mut declarations: BTreeMap<usize, Option<Declared>> = BTreeMap::new();
+    let mut declaration = |symbol: usize, t: &Target| -> (u32, bool) {
+        let name = t.name.rsplit('.').next().unwrap_or(&t.name);
+        let read = || if patch.texts.is_some() { None } else { declared(patch, side, t.line, name, path) };
+        let found = declarations.entry(symbol).or_insert_with(read);
+        found.as_ref().map_or((t.line, false), |d| (d.end, d.changed))
+    };
+    // The symbol around each changed line: whether its declaration changed, and whether a line
+    // after its declaration did
+    let mut found: BTreeMap<usize, (bool, bool)> = BTreeMap::new();
     // A line that sets a field is also a line of the function around it.
     let function = |line: u32| -> Option<&(usize, Target)> {
         let callable = |t: &Target| matches!(&*t.kind, "function" | "method");
@@ -348,14 +477,18 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
     };
     for line in &lines {
         for (symbol, t) in smallest(*line).into_iter().chain(function(*line)) {
-            *found.entry(*symbol).or_default() |= *line == t.line;
+            let (end, _) = declaration(*symbol, t);
+            let first = (t.line..=end).contains(line);
+            let entry = found.entry(*symbol).or_default();
+            entry.0 |= first;
+            entry.1 |= !first;
         }
     }
     for place in places.iter().filter(|p| **p > 1) {
         if let (Some((before, _)), Some((after, _))) = (smallest(place - 1), smallest(*place))
             && before == after
         {
-            found.entry(*before).or_default();
+            found.entry(*before).or_default().1 = true;
         }
     }
     let gone = |symbol: usize| {
@@ -364,7 +497,7 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
     };
     let added: Vec<&str> = patch.hunks.iter().flat_map(|h| &h.lines).filter(|(tag, _)| *tag == '+').map(|(_, l)| l.as_str()).collect();
     let mut out: BTreeMap<usize, How> = BTreeMap::new();
-    for (symbol, first) in found {
+    for (symbol, (first, inside)) in found {
         // A class that is taken out whole stands for everything in it.
         let mut top = symbol;
         while let Some(parent) = graph.parent(top).filter(|p| inner.iter().any(|(s, _)| s == p) && gone(*p)) {
@@ -372,10 +505,28 @@ fn in_file(graph: &Graph, file: usize, patch: &FilePatch, side: Side, source: Op
         }
         let target = &symbols.iter().find(|(s, _)| *s == top).expect("a symbol of this file").1;
         let name = target.name.rsplit('.').next().unwrap_or(&target.name);
+        let written_again = added.iter().any(|line| names(line, name));
+        // What the text of the declaration shows, before and after
+        let edit = || -> Option<How> {
+            let declared = declarations.get(&top)?.as_ref().filter(|_| side == Side::Old)?;
+            let Some(other) = &declared.other else { return (!written_again).then_some(How::Renamed) };
+            if declared.several {
+                return Some(How::FirstLine);
+            }
+            Some(match signature::compare(&declared.own, other, name, &target.kind, path) {
+                Edit::Same | Edit::Hint if inside || declared.more || top != symbol => How::Inside,
+                Edit::Same | Edit::Hint => How::NoEffect,
+                Edit::Value => How::Inside,
+                Edit::Optional => How::Optional,
+                Edit::Parameters => How::Parameters,
+                Edit::Returns => How::Returns,
+                Edit::Unknown => How::FirstLine,
+            })
+        };
         let how = match (patch.texts.is_some(), gone(top), first || top != symbol) {
             (true, ..) => How::Inside,
-            (_, true, _) if !added.iter().any(|line| names(line, name)) => How::Removed,
-            (_, true, _) | (_, _, true) => How::FirstLine,
+            (_, true, _) if !written_again => How::Removed,
+            (_, true, _) | (_, _, true) => edit().unwrap_or(How::FirstLine),
             _ => How::Inside,
         };
         let old = out.entry(top).or_insert(how);
@@ -428,6 +579,7 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
         files: files.len(),
         changes: Vec::new(),
         unused: Vec::new(),
+        no_effect: Vec::new(),
         new_files: Vec::new(),
         not_in_map: Vec::new(),
         notes: Vec::new(),
@@ -454,20 +606,28 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
         }
     }
     for Found { symbol, how, moved_to } in found {
-        let answer = graph.breaks(db, symbol)?;
-        if answer.direct.is_empty() && answer.indirect.is_empty() && answer.not_proven.is_empty() {
+        // The kind that the text shows narrows the answer. A kind that does not fit the thing,
+        // as the parameters of a column, is asked about as any change.
+        let answer = match graph.breaks_by(db, symbol, how.change()) {
+            Ok(answer) => answer,
+            Err(_) => graph.breaks(db, symbol)?,
+        };
+        if how == How::NoEffect {
+            review.no_effect.push(answer.target);
+            continue;
+        }
+        if answer.direct.is_empty() && answer.spared.is_empty() && answer.indirect.is_empty() && answer.not_proven.is_empty() {
             review.unused.push(answer.target);
             continue;
         }
-        let in_change = |d: &&breaks::Direct| {
-            let at = &d.hop.at;
-            !at.is_test && at.repository == repository && edited.get(&at.file).is_some_and(|lines| lines.contains(&at.line))
-        };
-        let changed_too = answer.direct.iter().filter(in_change).count();
+        let in_change = |at: &&breaks::Place| !at.is_test && at.repository == repository && edited.get(&at.file).is_some_and(|lines| lines.contains(&at.line));
+        let users = answer.direct.iter().map(|d| &d.hop.at).chain(answer.spared.iter().filter(|s| s.differs).map(|s| &s.hop.at));
+        let changed_too = users.filter(in_change).count();
         review.changes.push(Change { how, moved_to, changed_too, breaks: answer });
     }
     review.changes.sort_by(|a, b| (a.how, &a.breaks.target.file, a.breaks.target.line).cmp(&(b.how, &b.breaks.target.file, b.breaks.target.line)));
     review.unused.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    review.no_effect.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     Ok(review)
 }
 
@@ -484,7 +644,7 @@ fn repositories(count: usize) -> String {
     if count == 1 { "1 repository".into() } else { format!("{count} repositories") }
 }
 
-fn named(t: &Target) -> String {
+pub(crate) fn named(t: &Target) -> String {
     if t.kind == "module" || t.name.is_empty() { format!("file {}", t.file) } else { format!("{} {}  {}:{}", t.kind, t.name, t.file, t.line) }
 }
 
@@ -505,18 +665,27 @@ fn by_repository<'a, T: 'a>(out: &mut String, items: impl Iterator<Item = &'a T>
 }
 
 impl Review {
-    pub fn text(&self, show: Show) -> String {
+    /// The tests that reach anything that the change touches, each once, by its shortest way
+    pub fn tests(&self) -> Vec<breaks::Test> {
+        let mut all: Vec<&breaks::Test> = self.changes.iter().flat_map(|c| &c.breaks.tests).collect();
+        all.sort_by_key(|t| (t.distance, t.how == "import", t.sureness == "likely"));
+        let mut seen = BTreeSet::new();
+        all.into_iter().filter(|t| seen.insert((&t.repository, &t.file, &t.name))).cloned().collect()
+    }
+
+    /// The first line of an answer about the change
+    pub fn head(&self) -> String {
         let used = match self.changes.len() {
             0 => "nothing that other code uses".to_string(),
             n => format!("{} that other code uses", many(n, "thing")),
         };
         let unused = if self.unused.is_empty() { String::new() } else { format!(", {} that nothing uses", self.unused.len()) };
-        let mut out = format!("The change in {}: {}, {used}{unused}\n", self.repository, many(self.files, "file"));
-        let titles = [
-            (How::Removed, "REMOVED: every use breaks"),
-            (How::FirstLine, "FIRST LINE CHANGED: uses break when the name, the parameters or the value changed"),
-            (How::Inside, "CHANGED INSIDE: uses may behave differently"),
-        ];
+        format!("The change in {}: {}, {used}{unused}\n", self.repository, many(self.files, "file"))
+    }
+
+    pub fn text(&self, show: Show) -> String {
+        let mut out = self.head();
+        let titles = [How::Removed, How::Renamed, How::Parameters, How::Returns, How::FirstLine, How::Optional, How::Inside].map(|how| (how, how.title()));
         for (how, title) in titles {
             let changes: Vec<&Change> = self.changes.iter().filter(|c| c.how == how).collect();
             if changes.is_empty() {
@@ -535,6 +704,14 @@ impl Review {
             self.unused.iter().take(most).for_each(|t| out.push_str(&format!("  {}\n", named(t))));
             if self.unused.len() > most {
                 out.push_str(&format!("  and {} more (--all shows them)\n", self.unused.len() - most));
+            }
+        }
+        if !self.no_effect.is_empty() {
+            out.push_str(&format!("\n{}\n", How::NoEffect.title()));
+            let most = if show.all || self.no_effect.len() == MOST + 1 { usize::MAX } else { MOST };
+            self.no_effect.iter().take(most).for_each(|t| out.push_str(&format!("  {}\n", named(t))));
+            if self.no_effect.len() > most {
+                out.push_str(&format!("  and {} more (--all shows them)\n", self.no_effect.len() - most));
             }
         }
         if !self.new_files.is_empty() || !self.not_in_map.is_empty() {
@@ -562,12 +739,18 @@ impl Change {
         let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
         let direct: Vec<&breaks::Direct> = answer.direct.iter().filter(|d| !d.hop.at.is_test).collect();
         let in_tests = answer.direct.len() - direct.len();
+        // With a kind of change, the uses that break are listed, and the others are counted.
+        let label = if answer.change.is_some() { "BREAKS" } else { "DIRECT" };
+        let too = if self.changed_too > 0 { format!(", {} on lines that this change edits too", self.changed_too) } else { String::new() };
         if direct.is_empty() {
-            out.push_str(if in_tests > 0 { "    DIRECT: only tests\n" } else { "    DIRECT: nothing that was read\n" });
+            out.push_str(&match (answer.change, in_tests > 0) {
+                (Some(breaks::Change::Body), _) => "    BREAKS: nothing\n".to_string(),
+                (_, true) => format!("    {label}: only tests\n"),
+                _ => format!("    {label}: nothing that was read\n"),
+            });
         } else {
             let repos: BTreeSet<&str> = direct.iter().map(|d| &*d.hop.at.repository).collect();
-            let too = if self.changed_too > 0 { format!(", {} on lines that this change edits too", self.changed_too) } else { String::new() };
-            out.push_str(&format!("    DIRECT: {} in {}{too}\n", many(direct.len(), "use"), repositories(repos.len())));
+            out.push_str(&format!("    {label}: {} in {}{too}\n", many(direct.len(), "use"), repositories(repos.len())));
             by_repository(out, direct.iter().copied(), show, |d| &d.hop.at.repository, |d| {
                 let at = &d.hop.at;
                 let mut text = format!("        {}:{}  {} {}{}\n", at.file, at.line, breaks::who(at), breaks::said(&d.hop), maybe(d.hop.sureness));
@@ -577,6 +760,20 @@ impl Change {
                 text
             });
         }
+        let runs: Vec<&breaks::Spared> = answer.spared.iter().filter(|s| s.differs && !s.hop.at.is_test).collect();
+        if !runs.is_empty() {
+            let repos: BTreeSet<&str> = runs.iter().map(|s| &*s.hop.at.repository).collect();
+            let too = if direct.is_empty() { &*too } else { "" };
+            out.push_str(&format!("    RUNS IT: {} in {}{too}\n", many(runs.len(), "use"), repositories(repos.len())));
+            by_repository(out, runs.iter().copied(), show, |s| &s.hop.at.repository, |s| {
+                let at = &s.hop.at;
+                format!("        {}:{}  {} {}{}\n", at.file, at.line, breaks::who(at), breaks::said(&s.hop), maybe(s.hop.sureness))
+            });
+        }
+        let names = answer.spared.iter().filter(|s| !s.differs && !s.hop.at.is_test).count();
+        if names > 0 {
+            out.push_str(&format!("    KEEPS WORKING: {}\n", many(names, "other use")));
+        }
         let indirect: Vec<&breaks::Indirect> = answer.indirect.iter().filter(|i| !i.at.is_test).collect();
         if !indirect.is_empty() {
             let mut repos: BTreeMap<&str, usize> = BTreeMap::new();
@@ -585,6 +782,7 @@ impl Change {
             out.push_str(&format!("    INDIRECT: {} in {}: {}\n", many(indirect.len(), "place"), repositories(repos.len()), each.join(", ")));
         }
         let all = answer.direct.iter().map(|d| &d.hop.at).chain(answer.indirect.iter().map(|i| &i.at));
+        let all = all.chain(answer.spared.iter().filter(|s| s.differs).map(|s| &s.hop.at));
         // A test at the top of its file has no name, and counts once for the file.
         let tests: BTreeSet<_> = all.filter(|p| p.is_test).map(|p| (&p.repository, &p.file, &p.name)).collect();
         if !tests.is_empty() {

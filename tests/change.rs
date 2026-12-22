@@ -102,7 +102,8 @@ fn a_patch_says_what_it_removes_and_what_it_changes() {
     let review = at.review(&patch, Some("signal-api"));
     assert_eq!(review.repository, "signal-api");
     assert_eq!(names(&review, How::Removed), ["read_log"]);
-    assert_eq!(names(&review, How::FirstLine), ["dim_lamp"]);
+    // The text of the patch shows that the route got a parameter that must be given.
+    assert_eq!(names(&review, How::Parameters), ["dim_lamp"]);
     assert_eq!(names(&review, How::Inside), ["list_lamps"]);
     assert_eq!(review.unused.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["read_shelf"]);
     assert!(review.notes.is_empty(), "{:?}", review.notes);
@@ -119,7 +120,7 @@ The change in signal-api: 1 file, 3 things that other code uses, 1 that nothing 
 
 REMOVED: every use breaks
   function read_log  app/lamps.py:30
-    DIRECT: 4 uses in 2 repositories
+    BREAKS: 4 uses in 2 repositories
       chart-ui
         src/lamps/LampCard.ts:28  lampLog calls read_log over the web
         src/lamps/lanterns.ts:22  lanternLog calls read_log over the web
@@ -128,7 +129,7 @@ REMOVED: every use breaks
         src/watch.ts:13  Watch.log calls read_log over the web
 ";
     assert!(text.starts_with(expected), "{text}");
-    assert!(text.contains("\nFIRST LINE CHANGED: uses break when the name, the parameters or the value changed\n  function dim_lamp  app/lamps.py:19\n"), "{text}");
+    assert!(text.contains("\nPARAMETERS CHANGED: callers break\n  function dim_lamp  app/lamps.py:19\n    BREAKS: nothing that was read\n    NOT PROVEN: 1 use, look at them yourself\n"), "{text}");
     assert!(text.contains("\nCHANGED INSIDE: uses may behave differently\n  function list_lamps  app/lamps.py:14\n"), "{text}");
     assert!(text.contains("\nNOT USED by code that was read\n  function read_shelf  app/lamps.py:24\n"), "{text}");
     let proof = review.text(codezen::breaks::Show { proof: true, all: false });
@@ -144,7 +145,8 @@ fn a_line_that_sets_a_field_changes_the_field_and_its_function() {
     let patch = at.patch("berths", path, &old.replace("        self.repository = repository\n", "        self.repository = repository or None\n"));
     let review = at.review(&patch, Some("berths"));
     let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
-    assert_eq!(found, [(How::FirstLine, "BerthService.repository"), (How::Inside, "BerthService.__init__")]);
+    // The field keeps its name and gets another value, so nothing breaks by its name.
+    assert_eq!(found, [(How::Inside, "BerthService.__init__"), (How::Inside, "BerthService.repository")]);
 }
 
 #[test]
@@ -267,4 +269,82 @@ fn a_patch_of_codex_is_read_too() {
     let patch = "*** Begin Patch\n*** Update File: app/lamps.py\n@@\n def list_lamps(room: str | None = None):\n-    return []\n+    return [room]\n*** End Patch\n";
     let review = at.review(patch, Some("signal-api"));
     assert_eq!(names(&review, How::Inside), ["list_lamps"]);
+}
+
+const ROPES: &str = "bollard_kit/ropes.py";
+
+#[test]
+fn the_text_of_a_patch_says_the_kind_of_change() {
+    let at = copy("kind");
+    let old = at.read("bollard-kit", ROPES);
+    let new = old
+        .replace("def splice(rope, turns):", "def splice(rope, turns, wax):")
+        .replace("def coil(rope) -> list:", "def coil(rope) -> tuple:")
+        .replace("    def __init__(self, post):", "    def __init__(self, post: str):")
+        .replace("    def hold(self, rope):\n        return [self.post, rope]", "    def hold(self, rope, twice=False):\n        return [self.post, rope]")
+        .replace("    def hold(self, rope):  # => overrides ::Bollard.hold", "    def hold(self, rope):  # the iron one");
+    assert_eq!(new.matches("wax").count() + new.matches("tuple").count() + new.matches("post: str").count() + new.matches("twice").count() + new.matches("the iron one").count(), 5);
+    let review = at.review(&at.patch("bollard-kit", ROPES, &new), Some("bollard-kit"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::Parameters, "splice"), (How::Optional, "Bollard.hold")]);
+    // A type hint of Python, also of what a function gives back, and a comment change nothing
+    // that a use can see.
+    let quiet: Vec<&str> = review.no_effect.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(quiet, ["coil", "Bollard.__init__", "IronBollard.hold"]);
+
+    // Each one is asked about with its kind: a new parameter breaks the callers only.
+    let splice = &review.changes[0].breaks;
+    let uses: Vec<String> = splice.direct.iter().map(|d| format!("{} {}:{}", d.hop.at.repository, d.hop.at.file, d.hop.at.line)).collect();
+    assert_eq!(uses, ["bollard-app app/yard.py:5", "bollard-kit tests/test_ropes.py:5"]);
+    assert_eq!(splice.spared.len(), 2);
+    // A parameter that may be left out breaks no caller.
+    let hold = &review.changes[1].breaks;
+    assert!(hold.direct.is_empty() && hold.spared.iter().any(|s| s.differs && s.hop.at.name == "moor"));
+
+    let text = review.text(Default::default());
+    assert!(text.contains("\nPARAMETERS CHANGED: callers break\n  function splice  bollard_kit/ropes.py:2\n    BREAKS: 1 use in 1 repository\n      bollard-app\n        app/yard.py:5  tie calls splice\n    KEEPS WORKING: 1 other use\n"), "{text}");
+    assert!(text.contains("\nNEW PARAMETER THAT MAY BE LEFT OUT: callers keep working\n  method Bollard.hold  bollard_kit/ropes.py:14\n    BREAKS: nothing\n    RUNS IT: 1 use in 1 repository\n"), "{text}");
+    assert!(text.contains("\nNOTHING THAT A USE CAN SEE: a comment, spacing, a type hint that is not checked, or a keyword\n  function coil  bollard_kit/ropes.py:6\n  method Bollard.__init__  bollard_kit/ropes.py:11\n"), "{text}");
+}
+
+#[test]
+fn a_language_that_checks_types_says_when_another_type_is_given_back() {
+    let at = copy("gives");
+    let old = at.read("lookout-ui", "src/watch.ts");
+    let new = old.replace("function signals(): SignalsApi {", "function signals(): LampsApi {");
+    assert_ne!(old, new);
+    let review = at.review(&at.patch("lookout-ui", "src/watch.ts", &new), Some("lookout-ui"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::Returns, "signals")]);
+    // The map does not say what a caller does with the answer, so no caller is listed as broken.
+    let lamp = &review.changes[0].breaks;
+    assert!(lamp.direct.is_empty() && !lamp.not_proven.is_empty());
+    let text = review.text(Default::default());
+    assert!(text.contains("\nGIVES BACK ANOTHER TYPE: what reads it may break\n  function signals  src/watch.ts:38\n"), "{text}");
+}
+
+#[test]
+fn several_declarations_in_the_place_of_one_are_not_compared() {
+    let at = copy("several");
+    let old = at.read("bollard-kit", ROPES);
+    let new = old.replace(
+        "def splice(rope, turns):",
+        "@overload\ndef splice(rope: str, turns: int, wax: bool) -> str:\n    ...\n\n\ndef splice(rope: str, turns: int):",
+    );
+    assert_ne!(old, new);
+    let review = at.review(&at.patch("bollard-kit", ROPES, &new), Some("bollard-kit"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::FirstLine, "splice")]);
+}
+
+#[test]
+fn a_new_name_on_the_first_line_breaks_every_use() {
+    let at = copy("renamed");
+    let path = "app/yard.py";
+    let old = at.read("bollard-app", path);
+    let review = at.review(&at.patch("bollard-app", path, &old.replace("def tie(rope):", "def knot(rope):")), Some("bollard-app"));
+    let found: Vec<(How, &str)> = review.changes.iter().map(|c| (c.how, c.breaks.target.name.as_str())).collect();
+    assert_eq!(found, [(How::Renamed, "tie")]);
+    assert_eq!(review.changes[0].breaks.direct.len(), 4);
+    assert!(review.text(Default::default()).contains("\nNEW NAME: every use breaks\n  function tie  app/yard.py:4\n    BREAKS: 2 uses in 1 repository\n"));
 }

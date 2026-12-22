@@ -17,9 +17,167 @@ pub const VERSION: u32 = 1;
 pub struct Breaks {
     pub version: u32,
     pub target: Target,
+    /// The kind of change that was asked about. Without one, `direct` holds every use.
+    pub change: Option<Change>,
+    /// With a kind of change: only the uses that it breaks
     pub direct: Vec<Direct>,
+    /// With a kind of change: the uses that keep working
+    pub spared: Vec<Spared>,
     pub indirect: Vec<Indirect>,
     pub not_proven: Vec<NotProven>,
+    /// The tests that reach the change: first the ones that use it, then the ones that reach it
+    /// through other code
+    pub tests: Vec<Test>,
+}
+
+/// A test that reaches a change. What counts as a test is what the map marks as one: a file in
+/// a folder of tests, or with the name of a test.
+#[derive(Debug, Clone, Serialize)]
+pub struct Test {
+    pub repository: String,
+    pub file: String,
+    /// Empty when the test is code at the top of its file
+    pub name: String,
+    /// The line of the test that uses the change, or the first thing on the way to it
+    pub line: u32,
+    /// `direct` when the test uses it, `indirect` when it reaches it through other code
+    pub reach: &'static str,
+    /// How many uses away the change is
+    pub distance: usize,
+    /// `likely` when any step is
+    pub sureness: &'static str,
+    /// How the test uses the first thing on the way: call, import, web and so on
+    pub how: String,
+    /// The names on the way, from the test to the change
+    pub through: Vec<String>,
+    /// The commands that the files of its repository give for it. `tested::commands` fills them.
+    pub commands: Vec<TestCommand>,
+}
+
+/// A command that runs a test, as a file of the repository writes it
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestCommand {
+    /// What to type, as `make test` or `npm test`
+    pub run: String,
+    /// The file that gives the command, and the line
+    pub file: String,
+    pub line: u32,
+    /// The words of the program that it starts, as `pytest tests`
+    pub words: String,
+}
+
+/// What kind of change is meant. Each kind breaks other uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// A new name: every use breaks
+    Rename,
+    /// It is taken out: every use breaks
+    Remove,
+    /// A new parameter that must be given, or other parameters: the callers break
+    Parameters,
+    /// What a function gives back, or the type of a field or a column
+    Returns,
+    /// The path or the method of a route: the web calls break
+    Route,
+    /// Only the inside changes: nothing breaks, and what runs it may behave differently
+    Body,
+}
+
+impl Change {
+    pub const ALL: [Change; 6] = [Change::Rename, Change::Remove, Change::Parameters, Change::Returns, Change::Route, Change::Body];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Change::Rename => "rename",
+            Change::Remove => "remove",
+            Change::Parameters => "parameters",
+            Change::Returns => "returns",
+            Change::Route => "route",
+            Change::Body => "body",
+        }
+    }
+
+    /// `type` is `returns` for a field or a column.
+    pub fn parse(text: &str) -> Option<Change> {
+        let text = if text == "type" { "returns" } else { text };
+        Change::ALL.into_iter().find(|c| c.as_str() == text)
+    }
+
+    /// The kind in words, for people
+    pub fn said(self) -> &'static str {
+        match self {
+            Change::Rename => "a new name",
+            Change::Remove => "it is removed",
+            Change::Parameters => "new or changed parameters",
+            Change::Returns => "what it gives back, or its type",
+            Change::Route => "the path or the method of the route",
+            Change::Body => "only its inside",
+        }
+    }
+
+    /// The names of all kinds, for a message
+    pub fn names() -> String {
+        Change::ALL.map(Change::as_str).join(", ")
+    }
+}
+
+/// What a kind of change does to one use
+enum Verdict {
+    Breaks,
+    /// It keeps working, for this reason. `true` when it runs the changed code.
+    Works(&'static str, bool),
+    /// The map cannot tell, for this reason
+    Unknown(&'static str),
+}
+
+const NAMES_IT: &str = "names it and does not call it";
+const BY_NAME: &str = "uses it by its name, not by its address";
+const RUNS_IT: &str = "runs it, so it may behave differently";
+const PARENT_STAYS: &str = "calls the method of the parent class, which stays";
+const PASSED_ON: &str = "passes it on: whoever calls it there is not known";
+const READS: &str = "gets what it gives back: the map does not say whether it reads the part that changes";
+
+/// Whether a use runs what it uses. An import, a method that replaces this one and a table that
+/// belongs to this one do not.
+fn runs(link: &str) -> bool {
+    !matches!(link, "import" | "overrides" | "relation")
+}
+
+/// What a kind of change does to one use: `used` is the kind of the symbol that is used, `link`
+/// how it is used, and `through_parent` says that the use is of the method of a parent class.
+fn verdict(change: Change, used: &str, link: &str, through_parent: bool) -> Verdict {
+    let callable = matches!(used, "function" | "method");
+    match change {
+        Change::Rename | Change::Remove if through_parent => Verdict::Works(PARENT_STAYS, true),
+        Change::Rename | Change::Remove => Verdict::Breaks,
+        Change::Parameters if used == "class" => match link {
+            "call" => Verdict::Breaks,
+            "inherits" => Verdict::Unknown("is built on it: what makes it must pass the parameters on"),
+            _ => Verdict::Works(NAMES_IT, false),
+        },
+        Change::Parameters => match link {
+            _ if through_parent => Verdict::Unknown("calls the method of the parent class, which this one replaces"),
+            "call" => Verdict::Breaks,
+            "web" => Verdict::Unknown("a web call: the map does not say whether the parameter is part of the request"),
+            "ref" => Verdict::Unknown(PASSED_ON),
+            "overrides" => Verdict::Unknown("replaces it, with parameters of its own"),
+            _ => Verdict::Works(NAMES_IT, false),
+        },
+        Change::Returns if callable => match link {
+            "call" | "web" => Verdict::Unknown(READS),
+            "ref" => Verdict::Unknown(PASSED_ON),
+            _ => Verdict::Works(NAMES_IT, false),
+        },
+        // Every use of a field, a column or a setting reads or writes it.
+        Change::Returns => Verdict::Breaks,
+        Change::Route => match link {
+            "web" | "contract" => Verdict::Breaks,
+            _ => Verdict::Works(BY_NAME, false),
+        },
+        Change::Body if runs(link) => Verdict::Works(RUNS_IT, true),
+        Change::Body => Verdict::Works(NAMES_IT, false),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,6 +226,27 @@ pub struct Direct {
     pub proof: Vec<Proof>,
 }
 
+/// Something that code is tied to without calling it as code, and where that is defined
+#[derive(Debug, Serialize)]
+pub struct Tied {
+    /// As `serves GET /ships/{id}` or `uses the column ships.berth`
+    pub says: String,
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    pub sureness: &'static str,
+}
+
+/// A use that the kind of change does not break
+#[derive(Debug, Serialize)]
+pub struct Spared {
+    #[serde(flatten)]
+    pub hop: Hop,
+    pub why: &'static str,
+    /// It runs the changed code, so it may behave differently.
+    pub differs: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Proof {
     pub repository: String,
@@ -95,6 +274,8 @@ pub struct NotProven {
     /// What the code says: the name of a method, or the method and path of a web call
     pub text: String,
     pub reason: String,
+    /// The use is proven, and only what the kind of change does to it is not.
+    pub linked: bool,
 }
 
 struct File {
@@ -411,6 +592,29 @@ impl Graph {
         }
     }
 
+    /// The test that a use is in, when it is in one. `way` holds the names after the first step,
+    /// for a test that reaches the change through other code.
+    fn test(&self, hop: &Hop, distance: usize, way: Vec<String>) -> Option<Test> {
+        let at = &hop.at;
+        if !at.is_test {
+            return None;
+        }
+        let mut through = vec![who(at)];
+        if way.is_empty() { through.push(hop.uses.clone()) } else { through.extend(way) }
+        Some(Test {
+            repository: at.repository.clone(),
+            file: at.file.clone(),
+            name: at.name.clone(),
+            line: at.line,
+            reach: if distance == 1 { "direct" } else { "indirect" },
+            distance,
+            sureness: hop.sureness,
+            how: if hop.through_parent { "parent".into() } else { hop.how.clone() },
+            through,
+            commands: Vec::new(),
+        })
+    }
+
     /// A class with everything in it, a file with everything in it, or one function
     fn whole(&self, target: usize) -> BTreeSet<usize> {
         let mut all = BTreeSet::from([target]);
@@ -424,8 +628,83 @@ impl Graph {
         all
     }
 
-    pub fn breaks(&self, db: &Connection, target: usize) -> Result<Breaks> {
+    /// What the code of a symbol is tied to and does not call as code: the operation of a
+    /// contract that a route serves, the tables and columns that its SQL uses, the settings that
+    /// it reads, and the routes that it calls over the web
+    pub fn tied(&self, target: usize) -> Vec<Tied> {
         let targets = self.whole(target);
+        let mut out: Vec<Tied> = Vec::new();
+        for l in targets.iter().flat_map(|t| &self.out[*t]).map(|l| &self.links[*l]).filter(|l| !targets.contains(&l.to)) {
+            let name = &self.symbols[l.to].name;
+            let says = match &*l.kind {
+                "setting" => format!("reads the setting {name}"),
+                "contract" | "table" | "column" | "web" | "relation" => said_of(&l.kind, name),
+                _ => continue,
+            };
+            let at = self.target(l.to);
+            if !out.iter().any(|t| t.says == says && t.repository == at.repository && t.file == at.file && t.line == at.line) {
+                out.push(Tied { says, repository: at.repository, file: at.file, line: at.line, sureness: sureness(l.likely) });
+            }
+        }
+        out.sort_by(|a, b| (a.sureness, &a.repository, &a.file, a.line).cmp(&(b.sureness, &b.repository, &b.file, b.line)));
+        out
+    }
+
+    /// What the code of a symbol uses and the map could not resolve
+    pub fn open_inside(&self, db: &Connection, target: usize) -> Result<Vec<NotProven>> {
+        let mut find = db.prepare("SELECT line, name, reason FROM unresolved WHERE from_symbol = ? ORDER BY line, name")?;
+        let mut out = Vec::new();
+        for t in self.whole(target) {
+            let rows = find.query_map([t as i64], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+            for row in rows {
+                let (line, text, reason) = row?;
+                out.push(NotProven { at: self.place(t, line), text, reason, linked: false });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a kind of change can be asked about a symbol, and what to ask when it cannot
+    pub fn fits(&self, change: Change, target: usize) -> Result<()> {
+        let s = &self.symbols[target];
+        let (kind, name) = (&*s.kind, if s.name.is_empty() { &self.files[s.file].path } else { &s.name });
+        let one = if kind == "operation" { "an" } else { "a" };
+        match change {
+            Change::Parameters if !matches!(kind, "function" | "method" | "class") => {
+                bail!("{name} is {one} {kind} and has no parameters. Ask with rename, remove or type")
+            }
+            Change::Returns if matches!(kind, "class" | "module" | "table" | "service" | "command") => {
+                let example = (0..self.symbols.len()).find(|m| self.symbols[*m].parent == Some(target) && self.symbols[*m].kind != "method");
+                let example = example.map_or_else(|| format!("{name}.field"), |m| self.symbols[m].name.clone());
+                bail!("say which part of {name} changes, as `{example}`: only what reads that part breaks")
+            }
+            Change::Route if !matches!(kind, "function" | "method" | "operation") => {
+                bail!("{name} is {one} {kind} and is no route. Ask with rename, remove or type")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The parameters of a class are those of its constructor. Its other methods keep theirs.
+    fn made_by(&self, class: usize) -> BTreeSet<usize> {
+        let own = last(&self.symbols[class].name);
+        let makes = |s: &Symbol| s.parent == Some(class) && s.kind == "method" && [own, "__init__", "constructor"].contains(&last(&s.name));
+        (0..self.symbols.len()).filter(|s| *s == class || makes(&self.symbols[*s])).collect()
+    }
+
+    pub fn breaks(&self, db: &Connection, target: usize) -> Result<Breaks> {
+        self.breaks_by(db, target, None)
+    }
+
+    /// What breaks when the change is of one kind. Without a kind, every use counts as direct.
+    pub fn breaks_by(&self, db: &Connection, target: usize, change: Option<Change>) -> Result<Breaks> {
+        if let Some(change) = change {
+            self.fits(change, target)?;
+        }
+        let targets = match change {
+            Some(Change::Parameters) if self.symbols[target].kind == "class" => self.made_by(target),
+            _ => self.whole(target),
+        };
         let mut uses: Vec<(usize, Use)> = Vec::new();
         for t in &targets {
             uses.extend(self.uses(*t).into_iter().filter(|u| !targets.contains(&self.links[u.link].from)).map(|u| (*t, u)));
@@ -447,8 +726,37 @@ impl Graph {
             "SELECT r.name, f.path, p.line, p.reason FROM proof p JOIN file f ON f.id = p.file
              JOIN repository r ON r.id = f.repository WHERE p.link = ? ORDER BY p.step",
         )?;
-        let mut direct = Vec::new();
+        let (mut direct, mut spared, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+        // Every place that uses the change, or that reaches it: the ones in tests are kept.
+        let mut reached: Vec<Option<Test>> = Vec::new();
+        // The uses that the search for indirect places starts from: every one that runs the code
+        let mut starts = Vec::new();
         for (t, u) in &uses {
+            let hop = self.hop(*u, *t);
+            let verdict = match change {
+                Some(change) => verdict(change, &self.symbols[*t].kind, &self.links[u.link].kind, u.parent.is_some()),
+                None => Verdict::Breaks,
+            };
+            match verdict {
+                Verdict::Works(why, differs) => {
+                    if differs {
+                        starts.push((*t, *u));
+                        reached.push(self.test(&hop, 1, Vec::new()));
+                    }
+                    spared.push(Spared { hop, why, differs });
+                    continue;
+                }
+                Verdict::Unknown(reason) => {
+                    starts.push((*t, *u));
+                    reached.push(self.test(&hop, 1, Vec::new()));
+                    unknown.push(NotProven { at: hop.at, text: hop.uses, reason: reason.into(), linked: true });
+                    continue;
+                }
+                Verdict::Breaks => {
+                    starts.push((*t, *u));
+                    reached.push(self.test(&hop, 1, Vec::new()));
+                }
+            }
             let mut steps = proof
                 .query_map([u.link as i64], |r| {
                     Ok(Proof { repository: r.get(0)?, file: r.get(1)?, line: r.get(2)?, reason: r.get(3)? })
@@ -460,23 +768,33 @@ impl Graph {
                     steps.push(Proof { repository: at.repository, file: at.file, line: at.line, reason: reason.into() });
                 }
             }
-            direct.push(Direct { hop: self.hop(*u, *t), proof: steps });
+            direct.push(Direct { hop, proof: steps });
         }
-        let indirect = self.indirect(&targets, &uses);
-        let not_proven = self.not_proven(db, &targets)?;
+        let indirect = self.indirect(&targets, &uses, &starts);
+        for far in &indirect {
+            let way = far.through.iter().map(|h| h.uses.clone()).collect();
+            let first = Hop { sureness: far.sureness, ..far.through[0].clone() };
+            reached.push(self.test(&first, far.distance, way));
+        }
+        let tests = tests_of(reached.into_iter().flatten().collect());
+        // A call of a method on something unknown does not use the path of a route.
+        let mut not_proven = self.not_proven(db, &targets, change != Some(Change::Route))?;
+        not_proven.extend(unknown);
         let order = |p: &Place| (p.is_test, p.repository.clone(), p.file.clone(), p.line, p.name.clone());
         direct.sort_by_cached_key(|d| (order(&d.hop.at), d.hop.uses.clone(), d.hop.how.clone()));
-        let mut answer = Breaks { version: VERSION, target: self.target(target), direct, indirect, not_proven };
+        spared.sort_by_cached_key(|s| (order(&s.hop.at), s.hop.uses.clone(), s.hop.how.clone()));
+        let mut answer = Breaks { version: VERSION, target: self.target(target), change, direct, spared, indirect, not_proven, tests };
         answer.indirect.sort_by_cached_key(|i| (i.at.is_test, i.distance, order(&i.at)));
         answer.not_proven.sort_by_cached_key(|n| order(&n.at));
         Ok(answer)
     }
 
     /// Walks from user to user, the shortest way first.
-    fn indirect(&self, targets: &BTreeSet<usize>, uses: &[(usize, Use)]) -> Vec<Indirect> {
+    /// `uses` is every direct use, and `starts` the ones to go on from.
+    fn indirect(&self, targets: &BTreeSet<usize>, uses: &[(usize, Use)], starts: &[(usize, Use)]) -> Vec<Indirect> {
         // An unused import, a method that replaces this one, or a table that belongs to this one
         // does not run the changed code.
-        let runs = |u: &Use| !matches!(&*self.links[u.link].kind, "import" | "overrides" | "relation");
+        let runs = |u: &Use| runs(&self.links[u.link].kind);
         let mut seen: HashSet<usize> = targets.iter().copied().collect();
         seen.extend(uses.iter().map(|(_, u)| self.links[u.link].from));
         let mut seen_lines: HashSet<(usize, u32)> = HashSet::new();
@@ -485,7 +803,7 @@ impl Graph {
         let (mut now, mut lines, mut out) = (Vec::new(), Vec::new(), Vec::new());
         let at = |u: &Use| (self.symbols[self.links[u.link].from].file, self.links[u.link].line);
         let mut reached: HashSet<usize> = HashSet::new();
-        for (t, u) in uses.iter().filter(|(_, u)| runs(u)) {
+        for (t, u) in starts.iter().filter(|(_, u)| runs(u)) {
             way.push((*u, *t, None));
             if reached.insert(self.links[u.link].from) {
                 now.push(way.len() - 1);
@@ -547,7 +865,7 @@ impl Graph {
         out
     }
 
-    fn not_proven(&self, db: &Connection, targets: &BTreeSet<usize>) -> Result<Vec<NotProven>> {
+    fn not_proven(&self, db: &Connection, targets: &BTreeSet<usize>, by_name_too: bool) -> Result<Vec<NotProven>> {
         let mut by_name = db.prepare("SELECT from_symbol, line, name, reason FROM unresolved WHERE name = ?")?;
         let mut by_route = db.prepare(
             "SELECT u.from_symbol, u.line, u.name, u.reason FROM unresolved_target t
@@ -576,7 +894,7 @@ impl Graph {
             .map(|t| (last(&self.symbols[*t].name), self.symbols[*t].kind == "method"))
             .filter(|(name, _)| !name.is_empty() && !name.starts_with("__"))
             .collect();
-        for (name, is_method) in names {
+        for (name, is_method) in names.into_iter().filter(|_| by_name_too) {
             for row in by_name.query_map([name], read)? {
                 let row = row?;
                 let file = &self.files[self.symbols[row.0 as usize].file];
@@ -589,9 +907,62 @@ impl Graph {
         Ok(found
             .into_iter()
             .filter(|(from, ..)| !targets.contains(&(*from as usize)))
-            .map(|(from, line, text, reason)| NotProven { at: self.place(from as usize, line), text, reason })
+            .map(|(from, line, text, reason)| NotProven { at: self.place(from as usize, line), text, reason, linked: false })
             .collect())
     }
+}
+
+/// Each test once, by the shortest way: first the tests that use the change, then the ones
+/// that reach it through other code.
+fn tests_of(mut all: Vec<Test>) -> Vec<Test> {
+    // A use that runs it says more than an import, and a short and certain way more than a long one.
+    all.sort_by_cached_key(|t| (t.how == "import", t.distance, t.sureness == "likely", t.repository.clone(), t.file.clone(), t.line));
+    let mut seen = HashSet::new();
+    all.retain(|t| seen.insert((t.repository.clone(), t.file.clone(), t.name.clone())));
+    // The top of a file of tests that only imports it says nothing new when a test of the file is listed.
+    let files: HashSet<(String, String)> = all.iter().filter(|t| t.how != "import").map(|t| (t.repository.clone(), t.file.clone())).collect();
+    all.retain(|t| t.how != "import" || !files.contains(&(t.repository.clone(), t.file.clone())));
+    all.sort_by_cached_key(|t| (t.distance, t.how == "import"));
+    all
+}
+
+impl Test {
+    /// How the test gets to the change, as `test_tie calls tie` or `test_send -> send -> book`
+    pub fn way(&self) -> String {
+        match self.distance {
+            1 => format!("{} {}", self.through[0], said_of(&self.how, &self.through[1])),
+            _ => self.through.join(" -> "),
+        }
+    }
+}
+
+/// The tests as text, by repository, with the commands that run them
+pub fn tests_text(tests: &[Test], all: bool) -> String {
+    if tests.is_empty() {
+        return "TESTS that reach it: none that was read\n".into();
+    }
+    let mut out = format!("TESTS that reach it: {}. CodeZen lists them and never runs them\n", tests.len());
+    // Repositories in the order of their first test
+    let mut repos: Vec<&str> = Vec::new();
+    tests.iter().for_each(|t| if !repos.contains(&&*t.repository) { repos.push(&t.repository) });
+    for repo in repos {
+        out.push_str(&format!("  {repo}\n"));
+        let own: Vec<&Test> = tests.iter().filter(|t| t.repository == repo).collect();
+        let most = if all || own.len() == MOST + 1 { usize::MAX } else { MOST };
+        for t in own.iter().take(most) {
+            let maybe = if t.sureness == "likely" { "  (likely)" } else { "" };
+            out.push_str(&format!("    {}:{}  {}{maybe}\n", t.file, t.line, t.way()));
+        }
+        if own.len() > most {
+            out.push_str(&format!("    and {} more here (--all shows them)\n", own.len() - most));
+        }
+        let mut commands: Vec<&TestCommand> = Vec::new();
+        own.iter().flat_map(|t| &t.commands).for_each(|c| if !commands.iter().any(|o| o.run == c.run) { commands.push(c) });
+        for c in commands.iter().take(3) {
+            out.push_str(&format!("    run with: `{}`  ({}:{}: {})\n", c.run, c.file, c.line, c.words));
+        }
+    }
+    out
 }
 
 // ---------- as text ----------
@@ -612,9 +983,13 @@ const MOST: usize = 6;
 const LONGEST: usize = 4;
 
 pub(crate) fn said(how: &Hop) -> String {
-    let name = &how.uses;
-    match &*how.how {
-        _ if how.through_parent => format!("uses {name} through its parent class"),
+    said_of(if how.through_parent { "parent" } else { &how.how }, &how.uses)
+}
+
+/// How a use is said: `how` is the kind of the link, or `parent` for a use through a parent class
+fn said_of(how: &str, name: &str) -> String {
+    match how {
+        "parent" => format!("uses {name} through its parent class"),
         "import" => format!("imports {name}"),
         "call" => format!("calls {name}"),
         "field" => format!("uses the field {name}"),
@@ -674,16 +1049,55 @@ fn list<T>(out: &mut String, items: &[T], show: Show, at: impl Fn(&T) -> &Place,
 }
 
 impl Breaks {
-    pub fn text(&self, show: Show) -> String {
+    /// The tests that reach it, each on a line, with the commands that run them
+    pub fn tests_text(&self, all: bool) -> String {
+        tests_text(&self.tests, all)
+    }
+
+    /// The name, the place and the kind of change, as the first lines of an answer
+    pub fn head(&self) -> String {
         let t = &self.target;
         let name = if t.name.is_empty() { &t.file } else { &t.name };
         let mut out = format!("{name}\n  {} in {}/{}:{}\n", t.kind, t.repository, t.file, t.line);
+        if let Some(change) = self.change {
+            out.push_str(&format!("  the change: {}\n", change.said()));
+        }
+        out
+    }
+
+    /// The heading of the uses that break, by the kind of change
+    pub fn title(&self) -> &'static str {
+        let none = !self.direct.iter().any(|d| !d.hop.at.is_test);
+        // With a kind of change that only some uses break, a use that the map cannot tell is not proven.
+        let unsure = self.not_proven.iter().any(|n| !n.at.is_test);
+        match self.change {
+            None => "DIRECT: can break when the name or the parameters change",
+            Some(Change::Rename) => "BREAKS: every use names it",
+            Some(Change::Remove) => "BREAKS: every use needs it",
+            Some(Change::Parameters) => "BREAKS: every caller must pass the parameters as they are now",
+            Some(Change::Returns) if none && unsure => "BREAKS: nothing is proven. See NOT PROVEN",
+            Some(Change::Returns) => "BREAKS: every use reads or writes it",
+            Some(Change::Route) => "BREAKS: every call over the web uses its path and its method",
+            Some(Change::Body) => "BREAKS: nothing. The name and the parameters stay",
+        }
+    }
+
+    /// The heading of the uses that are not proven
+    pub fn unsure_title(&self) -> &'static str {
+        if self.change.is_some() { "NOT PROVEN: the map cannot tell, so look at these yourself" } else { "NOT PROVEN: may be this one, so look at these yourself" }
+    }
+
+    pub fn text(&self, show: Show) -> String {
+        let mut out = self.head();
         let maybe = |s: &str| if s == "likely" { "  (likely)" } else { "" };
 
         let direct: Vec<&Direct> = self.direct.iter().filter(|d| !d.hop.at.is_test).collect();
-        out.push_str("\nDIRECT: can break when the name or the parameters change\n");
+        let title = self.title();
+        out.push_str(&format!("\n{title}\n"));
         if direct.is_empty() {
-            out.push_str("  nothing that was read\n");
+            if !title.contains("nothing") {
+                out.push_str("  nothing that was read\n");
+            }
         } else {
             let repos = in_repos(direct.iter().map(|d| &d.hop.at));
             out.push_str(&format!("  {} in {repos}\n", many(direct.len(), "use")));
@@ -697,6 +1111,23 @@ impl Breaks {
             text
         });
 
+        // Uses that keep working: first the ones that run the changed code
+        let mut reasons: Vec<(bool, &str)> = self.spared.iter().map(|s| (!s.differs, s.why)).collect();
+        reasons.sort_unstable();
+        reasons.dedup();
+        for (same, why) in reasons {
+            let uses: Vec<&Spared> = self.spared.iter().filter(|s| s.why == why && !s.hop.at.is_test).collect();
+            if uses.is_empty() {
+                continue;
+            }
+            let title = if same { format!("KEEPS WORKING: {why}") } else if why == RUNS_IT { "RUNS IT: may behave differently".into() } else { format!("KEEPS WORKING, and may behave differently: {why}") };
+            out.push_str(&format!("\n{title}\n  {} in {}\n", many(uses.len(), "use"), in_repos(uses.iter().map(|s| &s.hop.at))));
+            list(&mut out, &uses, show, |s| &s.hop.at, |s| {
+                let at = &s.hop.at;
+                format!("    {}:{}  {} {}{}\n", at.file, at.line, who(at), said(&s.hop), maybe(s.hop.sureness))
+            });
+        }
+
         let indirect: Vec<&Indirect> = self.indirect.iter().filter(|i| !i.at.is_test).collect();
         if !indirect.is_empty() {
             let repos = in_repos(indirect.iter().map(|i| &i.at));
@@ -709,6 +1140,7 @@ impl Breaks {
         }
 
         let mut tests: Vec<(&Place, bool)> = self.direct.iter().map(|d| (&d.hop.at, true)).collect();
+        tests.extend(self.spared.iter().filter(|s| s.differs).map(|s| (&s.hop.at, true)));
         tests.extend(self.indirect.iter().map(|i| (&i.at, false)));
         tests.retain(|(p, _)| p.is_test && !p.name.is_empty());
         let mut seen = HashSet::new();
@@ -732,7 +1164,7 @@ impl Breaks {
         }
 
         if !self.not_proven.is_empty() {
-            out.push_str("\nNOT PROVEN: may be this one, so look at these yourself\n");
+            out.push_str(&format!("\n{}\n", self.unsure_title()));
             out.push_str(&format!("  {}\n", many(self.not_proven.len(), "use")));
             list(&mut out, &self.not_proven, show, |n| &n.at, |n| {
                 format!("    {}:{}  {} uses `{}`: {}\n", n.at.file, n.at.line, who(&n.at), n.text, n.reason)

@@ -22,7 +22,11 @@ In Claude Code the tools are named `mcp__codezen__<tool>`.
 | Is there a map, how old is it, what does it hold? | `status` |
 | Make the map, or make it again after the code changed | `index(folders=[...])` |
 | What can a name mean? | `find(name)` |
-| What breaks if I change X? | `breaks(name)` |
+| What must I know before I edit X? Call this first | `context(name, change=..., task=..., limit=...)` |
+| What must I know about a diff? | `context(patch)` |
+| What breaks if I change X? Every use | `breaks(name)` |
+| What breaks for one kind of change? | `breaks(name, change="parameters")` |
+| Which tests reach it, and which command runs them? | `breaks(name, tests=true)` |
 | Why is this use linked? | `breaks(name, proof=true)` |
 | Every place, not the short list | `breaks(name, all=true)` |
 | Everything, for a program or a long audit | `breaks(name, json=true)` |
@@ -64,7 +68,13 @@ one you mean. When it matters which one, ask the user, or say which one you chos
 1. Call `status`. When there is no map, or the code changed after the map was made, call `index`. A folder
    that holds `.git` is one repository, and any other folder is a folder of repositories. When the
    repositories are not in the working folder, ask the user where they are.
-2. Call `breaks` on everything the change touches, not only the first name you were given:
+2. Call `context` on what you will change. It is one answer that fits a limit of size: the definition
+   with its lines, the uses that break in every repository with the lines around each, what it is tied
+   to, the tests that reach it with their command, and what is not proven. Give `change` when you know
+   the kind: `rename`, `remove`, `parameters`, `returns`, `route` or `body`. Then only what that kind
+   breaks is listed. When it says that it left something out, ask with a larger `limit`, or ask
+   `breaks`.
+   Call `context` or `breaks` on everything the change touches, not only the first name you were given:
    - A field or a column: ask for the field of the model class, as `Ship.berth`, and for the column, as
      `ships.berth`, so that SQL that names it counts too.
    - What a function or a route gives back: ask for the function, for the type it gives back, as
@@ -78,11 +88,12 @@ one you mean. When it matters which one, ask the user, or say which one you chos
    what happens there: a type that no longer fits fails where the object is made, while a check that only
    compares a value keeps running with another result.
 4. Make the change, and change the direct uses that it breaks. Tell the user about the indirect places and
-   tests that may behave differently, and about each NOT PROVEN use and what you found there.
+   tests that may behave differently, and about each NOT PROVEN use and what you found there. Name the
+   tests that reach the change and the command that the answer gives for them. CodeZen never runs them.
 5. After the change, call `index` again before you ask `breaks` again.
 
 A hook adds a short note before an edit to a file that the map holds, when other code uses what the edit
-changes. Take it as a reason to call `breaks`, not as the whole answer.
+changes. Take it as a reason to call `context`, not as the whole answer.
 
 ## What a diff breaks
 
@@ -91,6 +102,10 @@ name of the folder that holds `.git`. When the map was made before the change, u
 old code (the `-` side of the hunk), because the map holds the old code. After `index`, use the new ones.
 Ask `breaks` for each, put together what belongs to the same symbol, and leave out symbols that nothing
 uses.
+
+When you have the diff as text, give it whole as `patch` to `context` or to `breaks`. The answer reads
+the kind of each change from the text: a new name, changed parameters, a new parameter that may be left
+out, another type that is given back, or nothing that a use can see.
 
 ## How sure to be
 

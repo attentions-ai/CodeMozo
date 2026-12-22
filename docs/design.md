@@ -281,6 +281,79 @@ How the lists are made:
   uses reaches those callers.
 - An unclear method call is listed only where the repository imports something of this one.
 
+## The kind of change
+
+`codezen breaks NAME --change KIND`, and `change` of the `breaks` tool, list only what that kind of
+change breaks. Without a kind, every use that can break is listed, as before.
+
+- **rename, remove.** Every use breaks: calls, imports, references, fields that are read, SQL that
+  names a table or a column, and web calls to a route. Code that calls the method of a parent class
+  keeps working, because the parent's method stays, but it may behave differently.
+- **parameters.** A new parameter that must be given, or one that is taken away. Callers break. An
+  import keeps working. A place that passes the function on is not proven, because whoever calls it
+  there is not known. A class is asked about as its constructor, so the places that make an object
+  break. A web call to a route is not proven: the map does not hold what a call sends.
+- **returns.** What a function gives back, or the type of a field or a column (`type` means the same).
+  For a field or a column, every use reads or writes it, so every use is listed. For a function, the
+  map does not hold what a caller does with the answer, so callers are not proven and never listed as
+  broken. A class, a file or a table is refused, with a line that says to ask about a field.
+- **route.** The path or the method of a route. Web calls break, in every repository. Code that calls
+  the function of the route directly keeps working.
+- **body.** Only the inside. Nothing breaks. The users are listed as places that may behave
+  differently, and the tests that reach it are listed.
+
+Uses that the kind spares are counted under KEEPS WORKING with the reason, and uses that only run the
+code are under RUNS IT. Where the map cannot tell, the use is under NOT PROVEN. It is never moved to
+the list of what breaks by a guess.
+
+The page of `codezen view` does not ask by kind. It answers as `breaks` does without a kind.
+
+## The tests that reach a change
+
+`codezen tests NAME`, `codezen tests --patch`, and `tests` of the `breaks` tool list the tests that
+reach a change. CodeZen lists them and never runs one.
+
+- A test is code in a file that the map marks as a test: a folder named `tests`, `test`, `__tests__`,
+  `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
+  `x.test.js`. Tests that stand in a file of code, as `_test.go` next to the code or `#[cfg(test)]` in
+  Rust, are not marked yet, so they are not listed.
+- Tests that use the thing come first. Then tests that reach it through other code, the shortest way
+  first, with the whole way. Each is certain only when every step is.
+- With a kind of change, a direct test is listed whether or not the kind breaks it. A test that
+  breaks must run, and a test that keeps working shows that it still does.
+- **The command.** CodeZen reads `package.json`, `Makefile` and the workflows under
+  `.github/workflows` of the repository when the answer is made. A script, a target or a step is
+  named when its words run a known test tool, such as `pytest`, `jest`, `vitest`, `go test`,
+  `cargo test` or `mvn test`, and the folder it runs in holds the test. It is shown with its file and
+  line. When nothing shows a command, none is named.
+- When no test reaches the change, the answer says so.
+
+## Before an edit: one answer inside a limit
+
+`codezen context NAME` or `--patch`, and the `context` tool, give one answer for an assistant that is
+about to edit. It is the first tool in the list, and its description says to call it first.
+
+- **The order.** The name, the kind of change and the task. The definition with its exact lines. The
+  uses that break, the certain ones first, each with the line before and after it. The first three
+  uses that only run it, and how many more there are. Counts of what keeps working and of what is reached through the uses. What the code is tied
+  to: the operation of a contract, tables, columns, settings and web calls. The twelve nearest
+  tests that reach it, the rest counted by file, and their command. What is not proven, and what the code uses that the map could not resolve.
+  Whether the map is older than the code.
+- **The limit.** It is given in tokens, and 4000 without one. A token is counted as 4 characters.
+  This is an estimate, not the count of any one model, and the last line of the answer says the
+  characters and the tokens that it has. The answer never has more characters than 4 times the limit.
+- **What is cut.** Parts are added in order until one does not fit. Nothing after it is added, so the
+  answer is always the most important part. A line says how many uses, tests and other things were
+  left out. A long definition gets at most two fifths of the room, and says how many lines it left
+  out.
+- **The lines of code** are read from the files when the answer is made, because the map holds no
+  code. When a file changed since the map was made, the answer says that the lines may be off. No
+  line is shown twice.
+- **The task** is a few words about what the assistant will do. They are shown again. A kind of
+  change is read from them only when they name exactly one kind, such as `rename`, and the answer
+  says that it was read from the task.
+- `--json` gives the text, its size, what was left out, and every place that the text shows.
+
 ## A whole change
 
 `codezen breaks --patch` answers about a change instead of one name, for the person who reviews a
@@ -294,9 +367,18 @@ git. The `breaks` tool takes the same text as `patch`.
 - **Removed.** Every line of the thing is taken out and its name is not written again in the added
   lines of the file. A class that is taken out whole stands for everything in it. A deleted file, and
   a file that gets another path, is removed as a whole: whoever imports it breaks.
-- **First line changed.** The line with the name changed, so the name, the parameters or the value may
-  be different. CodeZen does not compare the old and the new parameters, so a comment added to that
-  line counts too. A line that sets a field is a change of the field and of the function around it.
+- **The first line is compared.** The old and the new line with the name are read as text, without
+  comments and spacing. The name changed: every use breaks. A parameter was added without a value, was
+  taken away, changed its place or lost its default value: callers break. A parameter was added with a
+  value, or got a default value: callers keep working. In JavaScript a caller may leave any parameter
+  out, so a new parameter breaks no caller there. A parameter got another type in a language that
+  checks types, or another name in a language where a caller may pass it by name: the text does not
+  show whether a caller still fits, so it stays "first line changed". Only what it gives back changed: what reads it may break. Only a comment, spacing, a type
+  hint in Python, also of what the function gives back, or `var` to `const` changed: no use can see it, and the thing is only named. When
+  the two lines cannot be compared, as when the parameters go over lines that the patch does not
+  show, or when the patch puts several declarations in the place of one, as `@overload` does, it
+  stays "first line changed" and every use is listed.
+- A line that sets a field is a change of the field and of the function around it.
 - **Changed inside.** Only other lines changed.
 - **The answer.** Each of these gets the answer of `breaks`: direct uses by repository with their
   proof, indirect places and tests counted by repository, and uses that are not proven. The worst kind
@@ -387,8 +469,9 @@ is loaded by the user's file.
 
 Stored procedures, message queues and jobs, gRPC in Java and JavaScript, the fields of what an
 operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
-page gives to another, linking only what a change can reach, comparing the parameters before and after
-a change, a patch over several repositories, and reading a range of commits without `git diff`.
+page gives to another, linking only what a change can reach, what a caller does with the answer of a
+function, the kind of change in the page of `codezen view`, a route's new path read from a patch,
+tests that stand in a file of code, a patch over several repositories, and reading a range of commits without `git diff`.
 
 Not read yet: `CREATE TABLE ... PARTITION OF`, whose parent table the grammar of SQL drops,
 `modelBuilder.Entity<Berth>().ToTable("berths")` in C#, a constraint written before the columns of

@@ -103,7 +103,7 @@ fn it_sets_up_both_tools_and_a_second_time_changes_nothing() {
     assert!(skill.contains("`mcp__codezen__<tool>`") && skill.contains("`codezen-verifier`"), "{skill}");
     let scout = home.get(".claude/agents/codezen-scout.md");
     assert!(scout.starts_with("---\nname: codezen-scout\n"), "{scout}");
-    assert!(scout.contains("tools: Read, Grep, Glob, mcp__codezen__status, mcp__codezen__find, mcp__codezen__breaks\n"));
+    assert!(scout.contains("tools: Read, Grep, Glob, mcp__codezen__status, mcp__codezen__context, mcp__codezen__find, mcp__codezen__breaks\n"));
 
     // Codex: its own TOML, a line in AGENTS.md, the skill where Codex reads skills, and its agents
     let config = home.toml(".codex/config.toml");

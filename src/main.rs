@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codezen::ask::{self, Answers};
-use codezen::breaks::{self, Graph, Show};
-use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, view, world};
+use codezen::breaks::{self, Change, Graph, Show};
+use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -63,6 +63,12 @@ enum Command {
         /// input. The answer is everything that the change removes or touches, and what uses it
         #[arg(long, conflicts_with = "name")]
         patch: Option<PathBuf>,
+        /// The kind of change, to list only what it breaks: rename, remove, parameters (a new
+        /// parameter that must be given), returns (what it gives back, or `type` for the type of
+        /// a field or a column), route (the path or the method of a route), body (only its
+        /// inside). A patch says the kind by itself
+        #[arg(long, conflicts_with = "patch")]
+        change: Option<String>,
         /// The repository that the patch is of. Without it: the one that the working folder is
         /// in, or the only one that has the files of the patch
         #[arg(long, requires = "patch")]
@@ -77,6 +83,66 @@ enum Command {
         #[arg(long)]
         proof: bool,
         /// Show every place, however many there are
+        #[arg(long)]
+        all: bool,
+    },
+    /// Everything to know before an edit, in one answer that fits a limit of size
+    ///
+    /// In the order of what matters: the definition with its lines, the uses that break with the
+    /// lines around each, what it is tied to, the tests that reach it, what is not proven, and
+    /// whether the map is older than the code. What does not fit is cut from the end, and the
+    /// answer says what was cut. The size is counted as 4 characters to a token.
+    Context {
+        /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
+        #[arg(required_unless_present = "patch")]
+        name: Option<String>,
+        /// A change, as a patch that `git diff` wrote: a file, or `-` for standard input
+        #[arg(long, conflicts_with = "name")]
+        patch: Option<PathBuf>,
+        /// The kind of change: rename, remove, parameters, returns, route, body
+        #[arg(long, conflicts_with = "patch")]
+        change: Option<String>,
+        /// What you are about to do, in a few words. A kind of change is read from it when it names one
+        #[arg(long)]
+        task: Option<String>,
+        /// The most that the answer may be, in tokens of about 4 characters
+        #[arg(long, default_value_t = codezen::context::LIMIT)]
+        limit: usize,
+        /// The repository that the patch is of
+        #[arg(long, requires = "patch")]
+        repository: Option<String>,
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the tests that reach a change, with the command that the repository gives for them.
+    /// CodeZen lists them and never runs one
+    ///
+    /// First the tests that use the thing, then the tests that reach it through other code. A
+    /// test is a file in a folder of tests, or with the name of a test.
+    Tests {
+        /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
+        #[arg(required_unless_present = "patch")]
+        name: Option<String>,
+        /// A change, as a patch that `git diff` wrote: a file, or `-` for standard input
+        #[arg(long, conflicts_with = "name")]
+        patch: Option<PathBuf>,
+        /// The kind of change: rename, remove, parameters, returns, route, body
+        #[arg(long, conflicts_with = "patch")]
+        change: Option<String>,
+        /// The repository that the patch is of
+        #[arg(long, requires = "patch")]
+        repository: Option<String>,
+        /// The map to read
+        #[arg(long, default_value = "codezen.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
+        /// Show every test, however many there are
         #[arg(long)]
         all: bool,
     },
@@ -206,6 +272,46 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
 /// How the command says to make the map again
 const AGAIN: &str = "Run `codezen index` again";
 
+fn kind_of(change: Option<String>) -> Result<Option<Change>> {
+    change.map(|c| Change::parse(&c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()
+}
+
+/// The text of a patch: a file, or `-` for standard input
+fn patch_text(patch: &std::path::Path) -> Result<String> {
+    if patch.as_os_str() == "-" {
+        return Ok(std::io::read_to_string(std::io::stdin().lock())?);
+    }
+    std::fs::read_to_string(patch).with_context(|| format!("cannot read {}", patch.display()))
+}
+
+/// The one thing that a name means, or the list of what it can mean, and the end of the program
+fn one(graph: &Graph, name: &str, json: bool) -> Result<usize> {
+    let found = graph.find(name);
+    if let [target] = found[..] {
+        return Ok(target);
+    }
+    if json {
+        let matches: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
+        let answer = serde_json::json!({ "version": breaks::VERSION, "matches": matches });
+        serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+        std::process::exit(2);
+    }
+    if found.is_empty() {
+        let similar = graph.similar(name);
+        let hint = if similar.is_empty() { String::new() } else { format!(". Similar: {}", similar.join(", ")) };
+        anyhow::bail!("nothing is named {name}{hint}");
+    }
+    eprintln!("{name} can be any of these. Ask again with one of them:");
+    let all: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
+    for t in &all {
+        // The same name can be written twice in one file. Then only the line says which.
+        let same = all.iter().filter(|o| (&o.repository, &o.file, &o.name) == (&t.repository, &t.file, &t.name));
+        let place = format!("{}/{}", t.repository, t.file);
+        if same.count() > 1 { eprintln!("  {place}:{}", t.line) } else { eprintln!("  {place}::{}", t.name) }
+    }
+    std::process::exit(2);
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Index { folders, only, map, answers, read_all } => {
@@ -260,16 +366,13 @@ fn main() -> Result<()> {
                 println!("Nothing changed");
             }
         }
-        Command::Breaks { name, patch, repository, map, json, proof, all } => {
+        Command::Breaks { name, patch, change, repository, map, json, proof, all } => {
+            let change = kind_of(change)?;
             let db = store::open(&map)?;
             // The answer comes from the map as it is. When the code changed since, it says so first.
             let fresh = fresh::check(&db);
             if let Some(patch) = patch {
-                let text = if patch.as_os_str() == "-" {
-                    std::io::read_to_string(std::io::stdin().lock())?
-                } else {
-                    std::fs::read_to_string(&patch).with_context(|| format!("cannot read {}", patch.display()))?
-                };
+                let text = patch_text(&patch)?;
                 let review = change::review(&db, &text, repository.as_deref(), &std::env::current_dir()?)?;
                 if json {
                     let mut answer = serde_json::to_value(&review)?;
@@ -285,32 +388,9 @@ fn main() -> Result<()> {
                 }
                 return Ok(());
             }
-            let name = name.unwrap_or_default();
             let graph = Graph::load(&db)?;
-            let found = graph.find(&name);
-            let [target] = found[..] else {
-                if json {
-                    let matches: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
-                    let answer = serde_json::json!({ "version": breaks::VERSION, "matches": matches });
-                    serde_json::to_writer(std::io::stdout().lock(), &answer)?;
-                    std::process::exit(2);
-                }
-                if found.is_empty() {
-                    let similar = graph.similar(&name);
-                    let hint = if similar.is_empty() { String::new() } else { format!(". Similar: {}", similar.join(", ")) };
-                    anyhow::bail!("nothing is named {name}{hint}");
-                }
-                eprintln!("{name} can be any of these. Ask again with one of them:");
-                let all: Vec<_> = found.iter().map(|s| graph.target(*s)).collect();
-                for t in &all {
-                    // The same name can be written twice in one file. Then only the line says which.
-                    let same = all.iter().filter(|o| (&o.repository, &o.file, &o.name) == (&t.repository, &t.file, &t.name));
-                    let place = format!("{}/{}", t.repository, t.file);
-                    if same.count() > 1 { eprintln!("  {place}:{}", t.line) } else { eprintln!("  {place}::{}", t.name) }
-                }
-                std::process::exit(2);
-            };
-            let answer = graph.breaks(&db, target)?;
+            let target = one(&graph, &name.unwrap_or_default(), json)?;
+            let answer = graph.breaks_by(&db, target, change)?;
             if json {
                 let mut answer = serde_json::to_value(&answer)?;
                 answer["map"] = fresh.json(AGAIN);
@@ -320,6 +400,52 @@ fn main() -> Result<()> {
                     println!("{warning}\n");
                 }
                 print!("{}", answer.text(Show { all, proof }));
+            }
+        }
+        Command::Context { name, patch, change, task, limit, repository, map, json } => {
+            let db = store::open(&map)?;
+            let patch = patch.map(|p| patch_text(&p)).transpose()?;
+            let here = std::env::current_dir()?;
+            let ask = codezen::context::Ask {
+                name: name.as_deref(),
+                patch: patch.as_deref(),
+                repository: repository.as_deref(),
+                change: kind_of(change)?,
+                task: task.as_deref(),
+                limit,
+                here: &here,
+            };
+            let answer = codezen::context::context(&db, &ask, AGAIN)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{}", answer.text);
+            }
+        }
+        Command::Tests { name, patch, change, repository, map, json, all } => {
+            let db = store::open(&map)?;
+            let fresh = fresh::check(&db);
+            let (head, mut tests) = match patch {
+                Some(patch) => {
+                    let review = change::review(&db, &patch_text(&patch)?, repository.as_deref(), &std::env::current_dir()?)?;
+                    (review.head(), review.tests())
+                }
+                None => {
+                    let graph = Graph::load(&db)?;
+                    let target = one(&graph, &name.unwrap_or_default(), json)?;
+                    let answer = graph.breaks_by(&db, target, kind_of(change)?)?;
+                    (answer.head(), answer.tests)
+                }
+            };
+            tested::commands(&db, &mut tests);
+            if json {
+                let answer = serde_json::json!({ "version": breaks::VERSION, "tests": tests, "map": fresh.json(AGAIN) });
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{head}\n{}", breaks::tests_text(&tests, all));
+                if let Some(warning) = fresh.warning(AGAIN) {
+                    println!("\n{warning}");
+                }
             }
         }
         Command::Status { map, answers, json } => {

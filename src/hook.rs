@@ -59,8 +59,9 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     let older = fresh::check(&db).warning(AGAIN).map(|w| format!(" {w}")).unwrap_or_default();
     Some(format!(
         "CodeZen map: {} ({} repositories, {} files, {} links, {} of them between repositories), made {} ago. \
-         Before you change a function, class, method or file that other code may use, ask the codezen \
-         `breaks` tool what breaks. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
+         Before you change a function, class, method or file that other code may use, call the codezen \
+         `context` tool first: one answer with the definition, what breaks, the tests and what is not proven. \
+         Ask the `breaks` tool for every use of one thing. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
          `path/file`. \
          DIRECT uses can break when the name or the parameters change, INDIRECT places may behave differently, \
          and NOT PROVEN uses must be checked by hand. Run `index` again after the code changes.{older}",
@@ -98,8 +99,8 @@ fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBu
         out.push_str(&format!("- and {more} more\n"));
     }
     out.push_str(
-        "If the edit changes a name or the parameters, ask the codezen `breaks` tool about it with `proof`, and \
-         change those places too.",
+        "If the edit changes a name or the parameters, ask the codezen `context` tool about it, or `breaks` with \
+         `proof`, and change those places too.",
     );
     if let Some(older) = older {
         out.push_str(&format!(" {older}"));
