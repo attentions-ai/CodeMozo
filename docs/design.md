@@ -57,11 +57,12 @@ the method and path of a web call that stayed unclear, and the name of the setti
   `add_url_rule("/slips", view_func=list_slips)`. Without `methods` a route takes `GET`. A class of
   views, as `view_func=SlipView.as_view("slip")`, gives one route for each of its functions `get`,
   `post`, `put`, `patch` and `delete`. `<name>` is one part of the path, `<int:name>` one part of
-  digits only, and `<path:name>` all that is left of it. Flask puts one slash between a prefix and a
+  digits only, and `<path:name>` all that is left of it. A part with fixed text, as `chart.<ext>`,
+  takes only a word with that text. Flask puts one slash between a prefix and a
   path that starts without one. `app.register_blueprint(bp, url_prefix="/crews")` adds the blueprint, in the same file or
   in another one, and the prefix given there comes in the place of the blueprint's own, as Flask does
   it. A blueprint that no app adds serves nothing. `app.test_client()` in a test sends its calls to the
-  app. Two kinds of route get no call. A route with no fixed part that takes any path, as
+  app. An app of Flask is never read as a gateway that sends calls on. Two kinds of route get no call. A route with no fixed part that takes any path, as
   `/<path:rest>`, because a route that was not read may take the call first. And a route that a test
   sets on an app it was given, for a call in another function: tests often share one app from a
   fixture, each test gets a new one, and each sets its own routes on it. Not read: blueprints that code adds in a loop or by name, flask-restful and flask-restx, and
