@@ -2,13 +2,19 @@
 
 use codezen::ask::Answers;
 use codezen::breaks::Graph;
+use codezen::map::LinkKind;
 use codezen::{link, store, view, world};
 use rusqlite::Connection;
 use std::path::Path;
 use std::process::Command;
 
 fn harbor(test: &str) -> Connection {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    map_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), test)
+}
+
+/// The map of the repositories in a folder
+fn map_of(folder: &Path, test: &str) -> Connection {
+    let folder = folder.to_path_buf();
     let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
     let path = std::env::temp_dir().join(format!("codezen-view-{test}-{}.db", std::process::id()));
     store::save(&map, &path).unwrap();
@@ -32,6 +38,54 @@ fn the_page_is_one_file_that_needs_no_network() {
     assert!(serde_json::from_str::<serde_json::Value>(&data[10..]).is_ok());
 }
 
+#[test]
+fn the_page_starts_with_the_question() {
+    let page = view::page(&harbor("question")).unwrap();
+    assert!(page.contains("What do you want to change?"));
+    // The page writes names as text. Nothing in it builds HTML from text.
+    for unsafe_way in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
+        assert!(!page.contains(unsafe_way), "{unsafe_way}");
+    }
+}
+
+#[test]
+fn the_page_holds_every_kind_of_link_and_of_symbol() {
+    let data = view::data(&harbor("kinds")).unwrap();
+    let texts = |part: &str| -> Vec<String> {
+        data[part]["kind"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect()
+    };
+    let links = texts("links");
+    for kind in LinkKind::ALL {
+        assert!(links.iter().any(|k| k == kind.as_str()), "no link of the kind {}", kind.as_str());
+    }
+    let symbols = texts("symbols");
+    for kind in ["table", "column", "setting", "service", "operation", "command", "package"] {
+        assert!(symbols.iter().any(|k| k == kind), "no symbol of the kind {kind}");
+    }
+    // The other name of a symbol, as the table that a class is, and what each file was read as
+    assert!(data["aliases"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(data["fileKinds"].as_array().is_some_and(|k| k.iter().any(|k| k == "Docker Compose")));
+    assert_eq!(data["files"]["kind"].as_array().map(Vec::len), data["files"]["path"].as_array().map(Vec::len));
+}
+
+/// A name comes from code that was read, so it can hold anything. It must stay text.
+#[cfg(unix)]
+#[test]
+fn a_name_with_html_in_it_stays_text() {
+    let folder = std::env::temp_dir().join(format!("codezen-view-names-{}", std::process::id()));
+    let name = "rope-<img src=x onerror=alert(1)>";
+    std::fs::create_dir_all(folder.join(name)).unwrap();
+    std::fs::write(folder.join(name).join("knot.py"), "def tie():\n    return 1\n").unwrap();
+    let db = map_of(&folder, "names");
+    std::fs::remove_dir_all(&folder).unwrap();
+    let page = view::page(&db).unwrap();
+    assert!(!page.contains("<img"), "a name was written as HTML");
+    let start = page.find("id=\"data\">").unwrap();
+    let data = page[start + 10..].split("</script>").next().unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["repos"][0], name);
+}
+
 /// A JavaScript engine: the one in `CODEZEN_JS`, Node.js, or the one that comes with macOS
 fn engine() -> Option<String> {
     let mac = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc";
@@ -48,11 +102,13 @@ fn the_page_gives_the_same_answers() {
     let db = harbor("answers");
     let graph = Graph::load(&db).unwrap();
     let answers: Vec<_> = (0..graph.count()).map(|s| graph.breaks(&db, s).unwrap()).collect();
+    let kinds: Vec<&str> = LinkKind::ALL.iter().map(|k| k.as_str()).collect();
     let script = format!(
-        "{}\nconst data = {};\nconst answers = {};\n{}",
+        "{}\nconst data = {};\nconst answers = {};\nconst linkKinds = {};\n{}",
         view::graph_script(),
         view::data(&db).unwrap(),
         serde_json::to_string(&answers).unwrap(),
+        serde_json::to_string(&kinds).unwrap(),
         include_str!("view.js")
     );
     let path = std::env::temp_dir().join(format!("codezen-view-{}.js", std::process::id()));
@@ -62,7 +118,26 @@ fn the_page_gives_the_same_answers() {
     let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(said.contains(&format!("compared {}, different 0", graph.count())), "{said}");
     // Cargo calls the berths service through a client in the shared package.
-    assert!(said.contains("cargo berths false true true"), "{said}");
-    assert!(said.contains("not code: 0"), "{said}");
+    assert!(said.contains("cargo>berths web through"), "{said}");
+    // The numbers at the top of an answer are the ones that `codezen breaks` prints.
+    assert!(said.contains("wrong totals 0"), "{said}");
+    // Every kind of link has a family, and every family joins two repositories somewhere.
+    assert!(said.contains("kinds without a family: none"), "{said}");
+    assert!(said.contains("families between repositories: code contract data package queue runs setting web"), "{said}");
+    for pair in ["tow-desk>tow-app queue", "harbor-deploy>lantern-app runs", "latch-app>latch-kit package", "bell-go>bell-proto code contract"] {
+        assert!(said.contains(pair), "{pair}: {said}");
+    }
+    // A file with nothing in it has no page. A file that is not code has one, and so has each thing in it.
+    assert!(said.contains("empty file: 0"), "{said}");
+    assert!(said.contains("file that is not code: file|front-door|docker-compose.yml"), "{said}");
+    for found in [
+        "setting TIDE_NAME: anchor-app|.env|TIDE_NAME",
+        "operation GET /berth/free: berths|openapi.yaml|GET /berth/free",
+        "package latch-kit 1.4: latch-kit|pyproject.toml|latch-kit 1.4.0",
+        "repository latch-kit: repo|latch-kit",
+        "table fog_signal: buoy-core|src/main/java/harbor/buoy/FogSignal.java|FogSignal",
+    ] {
+        assert!(said.contains(found), "{found}: {said}");
+    }
     assert!(said.contains("search: berths|app/service/berth_service.py|BerthService.get"), "{said}");
 }
