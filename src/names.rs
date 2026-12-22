@@ -30,6 +30,8 @@ pub enum Kind {
     Operation,
     /// A line of a config file that starts a program, as a Dockerfile's `CMD`
     Command,
+    /// A package that a manifest names, or one that a file asks for, with its version
+    Package,
 }
 
 impl Kind {
@@ -46,6 +48,7 @@ impl Kind {
             Kind::Service => "service",
             Kind::Operation => "operation",
             Kind::Command => "command",
+            Kind::Package => "package",
         }
     }
 }

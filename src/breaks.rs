@@ -1007,6 +1007,7 @@ fn said_of(how: &str, name: &str) -> String {
         "contract" => format!("serves {name}"),
         "runs" if name.is_empty() => "starts the file".into(),
         "runs" => format!("starts {name}"),
+        "package" => format!("asks for the package {name}"),
         _ => format!("uses {name}"),
     }
 }

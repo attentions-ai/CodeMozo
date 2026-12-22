@@ -26,10 +26,12 @@ pub enum LinkKind {
     Contract,
     /// A line of a config file that starts a program, to the file of the code that it starts
     Runs,
+    /// A line that asks for a package, to the manifest that names the package
+    Package,
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 13] = [
+    pub const ALL: [LinkKind; 14] = [
         LinkKind::Import,
         LinkKind::Call,
         LinkKind::Ref,
@@ -43,6 +45,7 @@ impl LinkKind {
         LinkKind::Setting,
         LinkKind::Contract,
         LinkKind::Runs,
+        LinkKind::Package,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +63,7 @@ impl LinkKind {
             LinkKind::Setting => "setting",
             LinkKind::Contract => "contract",
             LinkKind::Runs => "runs",
+            LinkKind::Package => "package",
         }
     }
 
