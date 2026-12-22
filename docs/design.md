@@ -310,8 +310,8 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
 
 ## The tests that reach a change
 
-`codezen tests NAME`, `codezen tests --patch`, and `tests` of the `breaks` tool list the tests that
-reach a change. CodeZen lists them and never runs one.
+`codezen tests NAME`, `codezen tests --patch`, the `tests` tool, which gives the same answer, and
+`tests` of the `breaks` tool list the tests that reach a change. CodeZen lists them and never runs one.
 
 - A test is code in a file that the map marks as a test: a folder named `tests`, `test`, `__tests__`,
   `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
