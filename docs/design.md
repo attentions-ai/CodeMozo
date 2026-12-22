@@ -315,8 +315,10 @@ reach a change. CodeZen lists them and never runs one.
 
 - A test is code in a file that the map marks as a test: a folder named `tests`, `test`, `__tests__`,
   `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
-  `x.test.js`. Tests that stand in a file of code, as `_test.go` next to the code or `#[cfg(test)]` in
-  Rust, are not marked yet, so they are not listed.
+  `x.test.js`. In Go, `x_test.go` next to the code is a file of tests. In Rust, a module written under
+  `#[cfg(test)]` is test code and the rest of its file is not: the map keeps these symbols in
+  `test_symbol`. A module that `#[cfg(test)] mod tests;` takes from another file, and a `#[test]`
+  function outside such a module, are not marked yet.
 - Tests that use the thing come first. Then tests that reach it through other code, the shortest way
   first, with the whole way. Each is certain only when every step is.
 - With a kind of change, a direct test is listed whether or not the kind breaks it. A test that
