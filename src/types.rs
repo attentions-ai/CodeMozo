@@ -32,7 +32,7 @@ pub enum Ty {
     Text(Text),
     /// An object of an outside class that makes web calls, with the address it was made with
     Client(String, Text),
-    /// A FastAPI router, or an app when the second value is set
+    /// A router of FastAPI or a blueprint of Flask, or an app when the second value is set
     Router(Site, bool),
     /// What an outside function gave back. It can be anything, also one of our objects.
     Result(String),

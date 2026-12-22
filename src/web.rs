@@ -5,6 +5,9 @@
 //! says so, or the user said so. The path alone is not enough, because an outside company can use
 //! the same one. When the address is the only thing missing, it becomes a question for the user.
 //!
+//! The routes are those of FastAPI and Flask. A blueprint of Flask is a router: the app adds it with
+//! `register_blueprint`, and a prefix given there comes in the place of the blueprint's own.
+//!
 //! A contract, as an OpenAPI file, describes the routes of the service in its repository. A route
 //! with the same method and path serves an operation of it. An operation that no route serves
 //! stands in for the route that CodeZen cannot read, as one of Spring or Express, so that a web call
@@ -54,6 +57,8 @@ pub struct RouteAt {
 pub struct Mount {
     pub child: Site,
     pub prefixes: Vec<Text>,
+    /// Flask: the prefix given here comes in the place of the child's own
+    pub replaces: bool,
     pub file: FileId,
     pub line: Line,
 }
@@ -74,6 +79,8 @@ pub struct Traffic {
     pub given: HashMap<(SymId, Option<SymId>, String), Vec<Text>>,
     /// Whether it is an app, and its own prefixes
     pub routers: HashMap<Site, (bool, Vec<Text>)>,
+    /// The apps and blueprints of Flask among them
+    pub flask: HashSet<Site>,
     /// In the order of the code, because the first route that fits gets the call
     pub entries: Vec<(Site, Entry)>,
     /// Calls of clients that a tool writes from a contract
@@ -310,14 +317,15 @@ fn known_path(text: &Text, set: &Set) -> Option<String> {
 }
 
 /// All routes below a router, in the order in which they are tried
-fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>) -> Vec<Route> {
+/// `bare` leaves out the router's own prefixes, as the place that adds it gives another one.
+fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], seen: &mut Vec<Site>, bare: bool) -> Vec<Route> {
     let mut out = Vec::new();
     if seen.contains(&site) {
         return out;
     }
     seen.push(site);
     let no_prefix = vec![Text::default()];
-    let own = traffic.routers.get(&site).map_or(&no_prefix, |(_, prefixes)| prefixes);
+    let own = traffic.routers.get(&site).filter(|_| !bare).map_or(&no_prefix, |(_, prefixes)| prefixes);
     for own in own.iter().filter_map(|t| known_path(t, set)) {
         let start = format!("{start}{own}");
         let mut why = why.to_vec();
@@ -338,7 +346,7 @@ fn routes(traffic: &Traffic, set: &Set, site: Site, start: &str, why: &[Step], s
                     for prefix in m.prefixes.iter().filter_map(|t| known_path(t, set)) {
                         let mut why = why.clone();
                         why.push(Step { file: m.file, line: m.line, what: "router added here" });
-                        out.extend(routes(traffic, set, m.child, &format!("{start}{prefix}"), &why, seen));
+                        out.extend(routes(traffic, set, m.child, &format!("{start}{prefix}"), &why, seen, m.replaces));
                     }
                 }
             }
@@ -667,7 +675,7 @@ impl<'a> Matcher<'a> {
             .into_iter()
             .map(|site| {
                 let file = &world.files[site.0];
-                let routes = routes(traffic, set, site, "", &[], &mut Vec::new());
+                let routes = routes(traffic, set, site, "", &[], &mut Vec::new(), false);
                 App { site, repo: file.repo, is_test: file.is_test, routes }
             })
             .collect();

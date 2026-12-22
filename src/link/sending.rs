@@ -1,5 +1,5 @@
 //! Follows addresses and paths through the code, up to the web call that uses them, and collects
-//! the routes of every FastAPI app. `web.rs` then finds the route for each call.
+//! the routes of every FastAPI and Flask app. `web.rs` then finds the route for each call.
 
 use super::*;
 use crate::settings::{Read, Style};
@@ -47,11 +47,46 @@ const CLIENTS: [&str; 10] = [
 ];
 
 fn is_app_class(name: &str) -> bool {
-    matches!(name, "fastapi.FastAPI" | "fastapi.applications.FastAPI")
+    matches!(name, "fastapi.FastAPI" | "fastapi.applications.FastAPI") || matches!(name, "flask.Flask" | "flask.app.Flask")
 }
 
 fn is_router_class(name: &str) -> bool {
     matches!(name, "fastapi.APIRouter" | "fastapi.routing.APIRouter" | "fastapi.routers.APIRouter")
+        || matches!(name, "flask.Blueprint" | "flask.blueprints.Blueprint")
+}
+
+/// Whether the app or the router is one of Flask
+fn is_flask_class(name: &str) -> bool {
+    name.starts_with("flask.")
+}
+
+/// The client that the test client of a Flask app is
+pub(super) const FLASK_CLIENT: &str = "flask.testing.FlaskClient";
+
+/// A path as Flask writes it, as `/slips/<int:slip_id>`, in the way the routes are kept: `/slips/{slip_id}`.
+/// `<path:name>` takes all that is left of the path.
+fn flask_path(text: &Text) -> Text {
+    let mut out = Text::default();
+    for piece in &text.0 {
+        let Piece::Known(t) = piece else {
+            out.add(piece.clone());
+            continue;
+        };
+        let mut known = String::new();
+        let mut rest = t.as_str();
+        while let Some(open) = rest.find('<')
+            && let Some(close) = rest[open..].find('>')
+        {
+            let inside = &rest[open + 1..open + close];
+            let (kind, name) = inside.rsplit_once(':').unwrap_or(("", inside));
+            known.push_str(&rest[..open]);
+            known.push_str(&if kind == "path" { format!("{{{name}:path}}") } else { format!("{{{name}}}") });
+            rest = &rest[open + close + 1..];
+        }
+        known.push_str(rest);
+        out.add(Piece::Known(known));
+    }
+    out
 }
 
 fn is_str_class(name: &str) -> bool {
@@ -98,6 +133,7 @@ fn with_holes(text: &Text) -> Text {
 pub(super) fn is_route_maker(name: &str) -> bool {
     matches!(name, "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "websocket" | "api_route" | "route")
         || matches!(name, "include_router" | "mount" | "add_api_route" | "add_api_websocket_route" | "add_route")
+        || matches!(name, "register_blueprint" | "add_url_rule")
 }
 
 pub(super) fn is_text_method(name: &str) -> bool {
@@ -891,17 +927,23 @@ impl<'a> Linker<'a> {
         None
     }
 
-    /// A router or an app of FastAPI, made at this line, with the prefix it is given
-    pub(super) fn new_router(&mut self, is_app: bool, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Val {
+    /// A router or an app of FastAPI, or a blueprint or an app of Flask, made at this line, with the
+    /// prefix it is given
+    pub(super) fn new_router(&mut self, is_app: bool, flask: bool, line: Line, args: &'a [Arg], given: &[Val], env: &mut Env<'a>) -> Val {
         let site: Site = (env.file, line);
-        let prefix = arg(args, given, "prefix", None).map(|(e, val)| self.known_parts(e, val, env));
+        let key = if flask { "url_prefix" } else { "prefix" };
+        let prefix = arg(args, given, key, None).map(|(e, val)| self.known_parts(e, val, env));
         self.traffic.routers.entry(site).or_insert((is_app, prefix.unwrap_or(vec![Text::default()])));
+        if flask {
+            self.traffic.flask.insert(site);
+        }
         one(Ty::Router(site, is_app))
     }
 
     /// A class of the code that is FastAPI's router or app, because it inherits from it at any depth,
-    /// as `class AirflowRouter(APIRouter)`: whether it is an app. None for any other class.
-    pub(super) fn router_class(&mut self, class: SymId) -> Option<bool> {
+    /// as `class AirflowRouter(APIRouter)`: whether it is an app, and whether it is Flask's. None for
+    /// any other class.
+    pub(super) fn router_class(&mut self, class: SymId) -> Option<(bool, bool)> {
         let n = self.n;
         for c in self.order(class).classes.clone() {
             let s = &n.symbols[c];
@@ -911,8 +953,8 @@ impl<'a> Linker<'a> {
                 for base in d.bases.iter().filter(|b| b.name.is_none()) {
                     for alt in self.quiet(&base.value, Role::Use, &mut env) {
                         match &alt.ty {
-                            Ty::Outside(name) if is_app_class(name) => return Some(true),
-                            Ty::Outside(name) if is_router_class(name) => return Some(false),
+                            Ty::Outside(name) if is_app_class(name) => return Some((true, is_flask_class(name))),
+                            Ty::Outside(name) if is_router_class(name) => return Some((false, is_flask_class(name))),
                             _ => {}
                         }
                     }
@@ -968,7 +1010,7 @@ impl<'a> Linker<'a> {
             return Some(one(Ty::Client(name.into(), Text::default())));
         }
         if is_app_class(name) || is_router_class(name) {
-            return Some(self.new_router(is_app_class(name), line, args, given, env));
+            return Some(self.new_router(is_app_class(name), is_flask_class(name), line, args, given, env));
         }
         let (owner, last) = name.rsplit_once('.').unwrap_or(("", name));
         if matches!(owner, "httpx" | "requests" | "requests.api") && is_verb(last)
@@ -1045,8 +1087,11 @@ impl<'a> Linker<'a> {
             let Ty::Method(router, verb) = &alt.ty else { continue };
             let Ty::Router(site, _) = **router else { continue };
             let given: Vec<Val> = args.iter().map(|a| self.quiet(&a.value, Role::Use, env)).collect();
-            let Some((e, val)) = arg(args, &given, "path", Some(0)) else { continue };
-            let paths = self.known_parts(e, val, env);
+            let Some((e, val)) = arg(args, &given, "path", Some(0)).or_else(|| arg(args, &given, "rule", None)) else { continue };
+            let mut paths = self.known_parts(e, val, env);
+            if self.traffic.flask.contains(&site) {
+                paths = paths.iter().map(flask_path).collect();
+            }
             let methods = methods(verb, args);
             let route = RouteAt { methods, paths, handler, file: env.file, line: decorator.line };
             self.traffic.entries.push((site, Entry::Route(route)));
@@ -1066,8 +1111,9 @@ impl<'a> Linker<'a> {
             return;
         }
         let file = env.file;
+        let flask = self.traffic.flask.contains(&site);
         match name {
-            "include_router" | "mount" => {
+            "include_router" | "mount" if !flask => {
                 let (child, prefix) = match name {
                     "mount" => (arg(args, given, "app", Some(1)), arg(args, given, "path", Some(0))),
                     _ => (arg(args, given, "router", Some(0)), arg(args, given, "prefix", None)),
@@ -1075,12 +1121,50 @@ impl<'a> Linker<'a> {
                 let prefixes = prefix.map_or(vec![Text::default()], |(e, val)| self.known_parts(e, val, env));
                 for alt in child.map(|(_, val)| val.clone()).unwrap_or_default() {
                     if let Ty::Router(child, _) = alt.ty {
-                        let mount = Mount { child, prefixes: prefixes.clone(), file, line };
+                        let mount = Mount { child, prefixes: prefixes.clone(), replaces: false, file, line };
                         self.traffic.entries.push((site, Entry::Mount(mount)));
                     }
                 }
             }
-            "add_api_route" | "add_api_websocket_route" | "add_route" => {
+            // Flask: a prefix given here comes in the place of the blueprint's own.
+            "register_blueprint" if flask => {
+                let prefix = arg(args, given, "url_prefix", None);
+                let prefixes = prefix.map_or(vec![Text::default()], |(e, val)| self.known_parts(e, val, env));
+                for alt in arg(args, given, "blueprint", Some(0)).map(|(_, val)| val.clone()).unwrap_or_default() {
+                    if let Ty::Router(child, false) = alt.ty {
+                        let mount = Mount { child, prefixes: prefixes.clone(), replaces: prefix.is_some(), file, line };
+                        self.traffic.entries.push((site, Entry::Mount(mount)));
+                    }
+                }
+            }
+            // Flask: `add_url_rule("/slips", view_func=list_slips)`, or a class of views with one
+            // function for each HTTP method: `view_func=SlipView.as_view("slip")`
+            "add_url_rule" if flask => {
+                let Some((e, val)) = arg(args, given, "rule", Some(0)) else { return };
+                let Some(at) = args.iter().position(|a| a.name.as_deref() == Some("view_func")).or((args.len() > 2 && args[2].name.is_none()).then_some(2)) else { return };
+                let paths: Vec<Text> = self.known_parts(e, val, env).iter().map(flask_path).collect();
+                if let ExprKind::Call(made, _) = &args[at].value.kind
+                    && let ExprKind::Attr(class, name) = &made.kind
+                    && name == "as_view"
+                {
+                    for alt in self.quiet(class, Role::Use, env) {
+                        let Ty::Class(class) = alt.ty else { continue };
+                        for verb in ["get", "post", "put", "patch", "delete"] {
+                            let Some(handler) = self.find_member(class, verb).filter(|m| self.n.symbols[*m].kind == Kind::Method) else { continue };
+                            let route = RouteAt { methods: vec![verb.to_uppercase()], paths: paths.clone(), handler, file, line };
+                            self.traffic.entries.push((site, Entry::Route(route)));
+                        }
+                    }
+                    return;
+                }
+                for alt in &given[at] {
+                    if let Ty::Function(handler, _) = alt.ty {
+                        let route = RouteAt { methods: methods(name, args), paths: paths.clone(), handler, file, line };
+                        self.traffic.entries.push((site, Entry::Route(route)));
+                    }
+                }
+            }
+            "add_api_route" | "add_api_websocket_route" | "add_route" if !flask => {
                 let (Some((e, val)), Some((_, handlers))) =
                     (arg(args, given, "path", Some(0)), arg(args, given, "endpoint", Some(1)))
                 else {
@@ -1104,7 +1188,7 @@ impl<'a> Linker<'a> {
 fn methods(verb: &str, args: &[Arg]) -> Vec<String> {
     match verb {
         "websocket" | "add_api_websocket_route" => return vec!["WS".into()],
-        "api_route" | "route" | "add_api_route" | "add_route" => {}
+        "api_route" | "route" | "add_api_route" | "add_route" | "add_url_rule" => {}
         _ => return vec![verb.to_uppercase()],
     }
     let Some(list) = args.iter().find(|a| a.name.as_deref() == Some("methods")) else { return vec!["GET".into()] };

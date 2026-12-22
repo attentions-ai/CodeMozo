@@ -3251,10 +3251,14 @@ impl<'a> Linker<'a> {
                     true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
                     false => outside(&format!("{class}.{name}")),
                 },
-                Ty::Router(_, is_app) => match is_route_maker(name) {
-                    true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
-                    false => outside(&format!("fastapi.{}.{name}", if *is_app { "FastAPI" } else { "APIRouter" })),
-                },
+                Ty::Router(site, is_app) => {
+                    let flask = self.traffic.flask.contains(site);
+                    match is_route_maker(name) || flask && *is_app && name == "test_client" {
+                        true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
+                        false if flask => outside(&format!("flask.{}.{name}", if *is_app { "Flask" } else { "Blueprint" })),
+                        false => outside(&format!("fastapi.{}.{name}", if *is_app { "FastAPI" } else { "APIRouter" })),
+                    }
+                }
                 Ty::Function(..) | Ty::Method(..) | Ty::Text(_) => outside("builtins.object"),
             };
             let got = match alt.ty {
@@ -3499,8 +3503,8 @@ impl<'a> Linker<'a> {
                     let step = self.step(env, e.line, "created here");
                     let mut made = because(one(Ty::Object(*c)), step, false);
                     // A router of FastAPI made from a class of the code. Its own methods stay its own.
-                    if let Some(is_app) = self.router_class(*c) {
-                        merge(&mut made, self.new_router(is_app, e.line, args, &given, env));
+                    if let Some((is_app, flask)) = self.router_class(*c) {
+                        merge(&mut made, self.new_router(is_app, flask, e.line, args, &given, env));
                     }
                     made
                 }
@@ -3520,9 +3524,14 @@ impl<'a> Linker<'a> {
                         self.web_call(Some((class, base)), name, e.line, args, &given, env);
                         one(Ty::Result(format!("{class}.{name}")))
                     }
-                    Ty::Router(site, _) => {
+                    // Flask: the test client of an app sends its calls to the app itself.
+                    Ty::Router(site, true) if name == "test_client" => one(Ty::Client(FLASK_CLIENT.into(), Text(vec![Piece::App(*site)]))),
+                    Ty::Router(site, is_app) => {
                         self.router_call(*site, name, e.line, args, &given, env);
-                        one(Ty::Result(format!("fastapi.{name}")))
+                        match self.traffic.flask.contains(site) {
+                            true => one(Ty::Result(format!("flask.{}.{name}", if *is_app { "Flask" } else { "Blueprint" }))),
+                            false => one(Ty::Result(format!("fastapi.{name}"))),
+                        }
                     }
                     // Rust: `.map(|m| m.start())` gives what the closure gives back.
                     container if rust && crate::lang::rust::maps(name) && let Some(back) = closure_gives(&given) => match container {
