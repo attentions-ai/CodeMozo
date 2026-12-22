@@ -35,7 +35,7 @@ fn an_answer_about_an_address_makes_the_link() {
     };
     let (before, asked) = web(&Answers::default());
     let choices = |name: &str| asked.iter().find(|(n, _)| n == name).map(|(_, choices)| choices.join(" "));
-    assert_eq!(asked.len(), 8);
+    assert_eq!(asked.len(), 9);
     assert_eq!(choices("page_address").as_deref(), Some("manifest-api"));
     assert_eq!(choices("papers_url").as_deref(), Some("document-store/document-desk"));
     assert_eq!(choices("customs_api_url").as_deref(), Some("document-store/document-desk/customs/check"));
@@ -50,7 +50,7 @@ fn an_answer_about_an_address_makes_the_link() {
     let store = "document-store/app/main.py";
     assert_eq!(new, [(store, 35, "stamp"), (store, 40, "check_customs"), (store, 45, "measure")]);
     let left: Vec<&str> = asked.iter().map(|(name, _)| &**name).collect();
-    assert_eq!(left, ["crate_scales_url", "tides_url", "VITE_SIGNAL_API_URL"]);
+    assert_eq!(left, ["crate_scales_url", "SLIPWAY_API_URL", "tides_url", "VITE_SIGNAL_API_URL"]);
 }
 
 /// A path alone, in the code of a web page, goes to the address of the page. Once that is known, the
