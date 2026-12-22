@@ -691,10 +691,15 @@ impl<'a> Matcher<'a> {
         for (i, app) in apps.iter().enumerate().filter(|(_, a)| !a.is_test && a.routes.iter().any(Route::is_forward)) {
             let mut list = Vec::new();
             for yaml in world.lists.iter().filter(|l| l.repo == app.repo) {
-                // Two apps of a repository can send calls on with the same list: its file is in the map once.
+                // Two apps of a repository can send calls on with the same list, and the list can be in
+                // a file that is in the map already for its settings: the file is in the map once.
+                let config = world.configs.iter().position(|c| c.repo == yaml.repo && c.path == yaml.path);
                 let known = files.iter().position(|f| f.repo == yaml.repo && f.path == yaml.path);
-                let file = first + known.unwrap_or(files.len());
-                if known.is_none() {
+                let file = match config {
+                    Some(at) => world.files.len() + at,
+                    None => first + known.unwrap_or(files.len()),
+                };
+                if config.is_none() && known.is_none() {
                     files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
                 }
                 list.extend(yaml.entries.iter().map(|e| Behind {
