@@ -421,7 +421,7 @@ impl<'a> Linker<'a> {
                 .world
                 .files
                 .iter()
-                .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty() })
+                .map(|f| MapFile { repo: f.repo, path: f.path.clone(), is_test: f.is_test, has_errors: f.module.has_errors, part: !f.within.is_empty(), kind: f.lang.spec().name })
                 .chain(settings.files)
                 .chain(web.files)
                 .collect(),

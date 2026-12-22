@@ -744,7 +744,7 @@ impl<'a> Matcher<'a> {
                     None => first + known.unwrap_or(files.len()),
                 };
                 if config.is_none() && known.is_none() {
-                    files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false });
+                    files.push(MapFile { repo: yaml.repo, path: yaml.path.clone(), is_test: false, has_errors: false, part: false, kind: "YAML" });
                 }
                 list.extend(yaml.entries.iter().map(|e| Behind {
                     name: e.name.clone(),

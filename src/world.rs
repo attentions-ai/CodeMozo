@@ -1007,7 +1007,7 @@ fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String
     Some((repo, relative(home, &target)))
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub fn relative(root: &Path, path: &Path) -> String {
     let path = path.strip_prefix(root).unwrap_or(path);
     path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }

@@ -36,6 +36,7 @@ CREATE TABLE file (
     path TEXT NOT NULL,
     is_test INTEGER NOT NULL,
     has_errors INTEGER NOT NULL,
+    kind TEXT NOT NULL,
     UNIQUE (repository, path)
 );
 CREATE TABLE symbol (
@@ -129,10 +130,10 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
         // The files are numbered from 0 with no gap. A Rust module written inside a file is no
         // file, and the map gives its symbols and links to the file.
         let mut file_number = vec![0i64; map.files.len()];
-        let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?)")?;
+        let mut add = tx.prepare("INSERT INTO file VALUES (?, ?, ?, ?, ?, ?)")?;
         for (next, (id, f)) in map.files.iter().enumerate().filter(|(_, f)| !f.part).enumerate() {
             file_number[id] = next as i64;
-            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors])?;
+            add.execute(params![next as i64, f.repo as i64, f.path, f.is_test, f.has_errors, f.kind])?;
         }
         let file_number = |f: usize| file_number[f];
         // The symbols are numbered from 0 with no gap. A Go part of a type has the number of the type.

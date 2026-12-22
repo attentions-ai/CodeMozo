@@ -259,7 +259,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let mut setting_of: Vec<Vec<SymId>> = Vec::new();
     for (at, config) in configs.iter().enumerate() {
         let file = files + at;
-        out.files.push(MapFile { repo: config.repo, path: config.path.clone(), is_test: false, has_errors: false, part: false });
+        out.files.push(MapFile { repo: config.repo, path: config.path.clone(), is_test: false, has_errors: false, part: false, kind: config.format.spec().name });
         let mut services = HashMap::default();
         for service in &config.config.services {
             services.insert(service.name.as_str(), symbols + out.symbols.len());

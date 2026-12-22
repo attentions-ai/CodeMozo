@@ -124,6 +124,8 @@ pub struct MapFile {
     pub has_errors: bool,
     /// Rust: a module written inside a file, which the map keeps as part of that file
     pub part: bool,
+    /// The language or the format that the file was read as, as `Python` or `Docker Compose`
+    pub kind: &'static str,
 }
 
 pub struct MapSymbol {
