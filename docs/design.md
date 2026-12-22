@@ -55,12 +55,15 @@ the method and path of a web call that stayed unclear, and the name of the setti
   the kind `package` goes from the line that asks to the manifest that names the package, so
   `codezen breaks "harbor-kit 1.4.0"` lists every file that asks for the package, each with its
   version. A name is the same package only among the files of one tool, and Python compares names
-  without case and with `-`, `_` and `.` as one. A manifest is never the package that it asks for
-  itself. A `package.json` with `"private": true` is never published, as a sample named after the
+  without case and with `-`, `_` and `.` as one. A manifest that asks for a package of its own name is a
+  sample named after that package, and is not it. A `package.json` with `"private": true` is never published, as a sample named after the
   package it shows, so it is meant only by a file of its own repository that takes it from there,
   with `workspace:`, `file:`, `link:` or `portal:`. When two manifests name the package, the line is
-  reported as unresolved. A package that no manifest of the code names is not kept. Versions are
-  kept as text and are not compared: the map does not say whether `^1.2` takes `1.4.0`. Not read
+  reported as unresolved. A package that no manifest of the code names is not kept. The link is
+  certain when the version of the manifest is one that the line asks for, as `1.4.0` for `^1.2` or
+  `>=1.2,<2`, or when the line takes the package from its own repository. Otherwise only the name
+  says that it is this package, as when the code at hand is newer than the version that is asked
+  for, and the link is likely. Not read
   yet: `go.mod`, `Cargo.toml`, Maven, Gradle, `Gemfile`, `yarn.lock`, `pnpm-lock.yaml`, and a
   package that a lock file takes from a folder.
 - **Calls and methods.** The type of the object comes from type hints, constructors, return types and

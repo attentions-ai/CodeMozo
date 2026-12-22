@@ -187,8 +187,8 @@ fn the_map_says_which_file_asks_for_which_version_of_a_package() {
         .iter()
         .filter(|l| l.kind == codezen::map::LinkKind::Package)
         .map(|l| {
-            assert!(!l.likely && l.proof.len() == 2, "{}", place(l.from));
-            format!("{} -> {}", place(l.from), place(l.to))
+            assert_eq!(l.proof.len(), 2, "{}", place(l.from));
+            format!("{}{} -> {}", if l.likely { "likely " } else { "" }, place(l.from), place(l.to))
         })
         .collect();
     asked.sort();
@@ -197,20 +197,22 @@ fn the_map_says_which_file_asks_for_which_version_of_a_package() {
     assert_eq!(
         asked,
         [
-            format!("latch-app:pyproject.toml::Latch_Kit ==1.3.0 -> {kit}"),
+            // The kit is 1.4.0, which `>=1.2` and `^1.4` ask for.
             format!("latch-app:pyproject.toml::latch-kit >=1.2 -> {kit}"),
-            format!("latch-app:requirements.txt::latch-kit ==1.2.0 -> {kit}"),
-            format!("latch-app:uv.lock::latch-kit 1.2.0 -> {kit}"),
             format!("latch-spare:pyproject.toml::latch-kit ^1.4 -> {kit}"),
             format!("latch-ui:package-lock.json::@harbor/pier-kit 1.0.0 -> {pier}"),
             // A private package is meant by its own repository, which takes it from the workspace.
             "latch-ui:package.json::@harbor/hinge workspace:* -> latch-ui:packages/hinge/package.json::@harbor/hinge 0.1.0".to_string(),
             format!("latch-ui:package.json::@harbor/pier-kit ^1.0.0 -> {pier}"),
+            // These ask for an older kit than the one at hand: only the name says it is this package.
+            format!("likely latch-app:pyproject.toml::Latch_Kit ==1.3.0 -> {kit}"),
+            format!("likely latch-app:requirements.txt::latch-kit ==1.2.0 -> {kit}"),
+            format!("likely latch-app:uv.lock::latch-kit 1.2.0 -> {kit}"),
             format!("pier-web:package.json::@harbor/pier-kit 1.0.0 -> {pier}"),
         ]
     );
     // A private sample named after a package is not that package: nothing asks for it.
-    assert!(!asked.iter().any(|link| link.contains("@harbor/bolt")), "{asked:?}");
+    assert!(!asked.iter().any(|link| link.contains("@harbor/bolt") || link.contains("left-pad")), "{asked:?}");
     // Two manifests name `latch-twin`, so the line that asks for it is reported, with both.
     let twins: Vec<_> = map.unresolved.iter().filter(|u| u.why == "more than one manifest names this package").collect();
     assert_eq!(twins.len(), 1);

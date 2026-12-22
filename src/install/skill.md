@@ -131,7 +131,7 @@ exact names, and what you found so far.
 - SQL is read, in `.sql` files and in the strings of the code. Other languages, and settings, are not.
 - A line that asks for a package, in `requirements.txt`, `pyproject.toml`, `package.json` or a lock file,
   is linked to the manifest that names the package, with the kind `package`. Both sides are named with
-  their version, so `breaks "harbor-kit 1.4.0"` lists who asks for which version. Versions are not compared.
+  their version, so `breaks "harbor-kit 1.4.0"` lists who asks for which version. The link is only likely when the manifest at hand has a version that the line does not ask for.
 - A name that the code gives in text is followed: `import_module("a.b")`, `getattr(x, "name")`, Ruby's
   `send(:name)`, Java's `Class.forName("a.B")` and `getMethod("name")`. A name made when the code runs is
   reported as unknown.
