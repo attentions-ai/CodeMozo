@@ -99,6 +99,12 @@ pub struct Review {
     pub not_in_map: Vec<String>,
     /// What could not be checked
     pub notes: Vec<String>,
+    /// The lines of the code before the change that the patch edits, by file
+    #[serde(skip)]
+    pub(crate) edited: BTreeMap<String, BTreeSet<u32>>,
+    /// The files of the patch, as they were named before the change
+    #[serde(skip)]
+    pub(crate) paths: BTreeSet<String>,
 }
 
 // ---------- reading a patch ----------
@@ -566,12 +572,62 @@ fn repository_of(db: &Connection, graph: &Graph, files: &[FilePatch], named: Opt
 /// What a change breaks. `patch` is the text of the patch, `repository` the repository it is of
 /// when that must be said, and `here` the working folder.
 pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Path) -> Result<Review> {
+    let files = read(patch)?;
+    let graph = Graph::load(db)?;
+    let repository = repository_of(db, &graph, &files, repository, here)?;
+    review_of(db, &graph, repository, &files)
+}
+
+fn read(patch: &str) -> Result<Vec<FilePatch>> {
     let files = if patch.contains("*** Begin Patch") { codex(patch) } else { unified(patch) };
     if files.is_empty() {
         bail!("there is no patch in this text. A patch has lines such as `--- a/file` and `+++ b/file`, as `git diff` prints them");
     }
+    Ok(files)
+}
+
+/// What a change of several repositories breaks: one review for each repository. `patch` holds
+/// the patches one after the other, as `git diff` prints them in each repository.
+///
+/// A patch does not name its repository. A file that only one repository has is of that one. A
+/// path that several have, as `main.go`, is of the one whose file has the lines of the patch. When
+/// that does not say it, the file goes with the file before it.
+pub(crate) fn reviews(db: &Connection, patch: &str, here: &Path) -> Result<Vec<Review>> {
+    let files = read(patch)?;
     let graph = Graph::load(db)?;
-    let repository = repository_of(db, &graph, &files, repository, here)?;
+    let all = graph.repositories();
+    let mut of: Vec<Option<String>> = Vec::new();
+    for file in &files {
+        let before = of.last().cloned().flatten();
+        let has: Vec<&String> = match &file.old {
+            Some(path) => all.iter().filter(|name| graph.file_in(name, path).is_some()).collect(),
+            None => Vec::new(),
+        };
+        let fits = |name: &&&String| file.old.as_ref().is_some_and(|path| place(db, name, path, file, root(db, name).as_deref()).1.is_none());
+        let by_lines: Vec<&String> = if has.len() > 1 { has.iter().filter(fits).copied().collect() } else { Vec::new() };
+        of.push(match (&has[..], &by_lines[..]) {
+            ([one], _) | (_, [one]) => Some((*one).clone()),
+            _ => before.filter(|b| has.is_empty() || has.contains(&b)).or_else(|| has.first().map(|name| (*name).clone())),
+        });
+    }
+    // A file that no repository has, as a new file, goes with the next file that has one.
+    for i in (0..of.len().saturating_sub(1)).rev() {
+        if of[i].is_none() {
+            of[i] = of[i + 1].clone();
+        }
+    }
+    if of.iter().all(Option::is_none) {
+        // The words of one repository's review say what is wrong.
+        return Ok(vec![review_of(db, &graph, repository_of(db, &graph, &files, None, here)?, &files)?]);
+    }
+    let mut groups: BTreeMap<String, Vec<FilePatch>> = BTreeMap::new();
+    for (file, repository) in files.into_iter().zip(of) {
+        groups.entry(repository.expect("every file has a repository")).or_default().push(file);
+    }
+    groups.into_iter().map(|(repository, files)| review_of(db, &graph, repository, &files)).collect()
+}
+
+fn review_of(db: &Connection, graph: &Graph, repository: String, files: &[FilePatch]) -> Result<Review> {
     let root = root(db, &repository);
     let mut review = Review {
         version: breaks::VERSION,
@@ -583,11 +639,13 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
         new_files: Vec::new(),
         not_in_map: Vec::new(),
         notes: Vec::new(),
+        edited: BTreeMap::new(),
+        paths: files.iter().filter_map(|f| f.old.clone()).collect(),
     };
     let mut found: Vec<Found> = Vec::new();
     // The lines that the change edits, by file, to say which uses it edits too
     let mut edited: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-    for file in &files {
+    for file in files {
         let Some(path) = &file.old else {
             review.new_files.extend(file.new.clone());
             continue;
@@ -600,7 +658,7 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
         let (side, note) = if moved { (Side::Old, None) } else { place(db, &repository, path, file, root.as_deref()) };
         review.notes.extend(note);
         let source = file.texts.as_ref().and_then(|_| std::fs::read_to_string(root.as_ref()?.join(path)).ok());
-        found.extend(in_file(&graph, in_map, file, side, source.as_deref()));
+        found.extend(in_file(graph, in_map, file, side, source.as_deref()));
         if side == Side::Old {
             edited.insert(path.clone(), touched(file, Side::Old).0);
         }
@@ -628,6 +686,7 @@ pub fn review(db: &Connection, patch: &str, repository: Option<&str>, here: &Pat
     review.changes.sort_by(|a, b| (a.how, &a.breaks.target.file, a.breaks.target.line).cmp(&(b.how, &b.breaks.target.file, b.breaks.target.line)));
     review.unused.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     review.no_effect.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    review.edited = edited;
     Ok(review)
 }
 

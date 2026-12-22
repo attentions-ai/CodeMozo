@@ -365,7 +365,13 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
 ## Before an edit: one answer inside a limit
 
 `codezen context NAME` or `--patch`, and the `context` tool, give one answer for an assistant that is
-about to edit. It is the first tool in the list, and its description says to call it first.
+about to edit. It is the first tool in the list, and its description says to call it once, before
+the edit.
+
+- **Short, unless asked.** An assistant reads every answer again on each turn after it, so a long
+  answer costs many times its size. Without `--code` (the tool: `code`) the answer names each place
+  as file and line and shows no code. With it, the definition and the lines around each use are
+  shown too.
 
 - **The order.** The name, the kind of change and the task. The definition with its exact lines. The
   uses that break, the certain ones first, each with the line before and after it. The first three
@@ -373,7 +379,7 @@ about to edit. It is the first tool in the list, and its description says to cal
   to: the operation of a contract, tables, columns, settings and web calls. The twelve nearest
   tests that reach it, the rest counted by file, and their command. What is not proven, and what the code uses that the map could not resolve.
   Whether the map is older than the code.
-- **The limit.** It is given in tokens, and 4000 without one. A token is counted as 4 characters.
+- **The limit.** It is given in tokens. Without one it is 1500, or 4000 with the lines of code. A token is counted as 4 characters.
   This is an estimate, not the count of any one model, and the last line of the answer says the
   characters and the tokens that it has. The answer never has more characters than 4 times the limit.
 - **What is cut.** Parts are added in order until one does not fit. Nothing after it is added, so the
@@ -387,6 +393,35 @@ about to edit. It is the first tool in the list, and its description says to cal
   change is read from them only when they name exactly one kind, such as `rename`, and the answer
   says that it was read from the task.
 - `--json` gives the text, its size, what was left out, and every place that the text shows.
+
+## After an edit: what the change left
+
+`git diff HEAD | codezen check`, and the `check` tool, answer one question after an edit: which uses
+of what the change breaks did the change not edit? An assistant often changes the callers it sees and
+leaves the ones in another file or another repository. The check is the second tool in the list.
+
+- **The change** comes as patches, as `git diff HEAD` prints them. For a change in several
+  repositories, the patch of each one follows the other in one text. A patch does not name its
+  repository: a file that only one repository has is of that one, and a path that several have, as
+  `main.go`, is of the one whose file has the lines of the patch.
+- **What counts.** Only the kinds of change that break a use: removed, a new name, parameters,
+  another type given back, and a first line whose change the text does not show. A change inside
+  is counted and not listed.
+- **Left or done.** A use is done when the change edits its line. Every other use is left. The
+  answer says whether it is in a file that the change does not touch, or in a file of the change on
+  a line that it leaves. This is counted by line, so a call whose arguments stand on the lines below
+  its name can be listed as left when only those lines changed.
+- **What may break.** For a function that gives back another type, the map proves who calls it
+  and not who reads the part that changed. Those callers are listed apart, as uses that may
+  break. One of them is looked at, and only counted, when the change edits another line of its
+  function. In tests they are only counted, because many tests call the same thing.
+- **The answer is short.** The places of one file stand on one row, as the file and its lines.
+  Code comes first and tests last. Twelve rows are listed and the rest are counted; `--all` lists
+  them. When nothing is left, the answer is one line. Uses of a name that only may mean what
+  changed are counted in one line, and `breaks` lists them.
+- **The map must be of the code before the change.** So the map is not made again between the edit
+  and the check. When the map has the change already, the answer says that it could not check.
+- CodeZen reads the patch and never runs git.
 
 ## A whole change
 

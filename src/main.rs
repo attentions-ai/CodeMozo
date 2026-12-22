@@ -49,6 +49,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// After an edit: the uses of what the change breaks that the change did not edit, in every
+    /// repository. `git diff HEAD | codezen check` for one repository. For several, print the
+    /// patch of each one after the other. The map must be of the code before the change
+    Check {
+        /// The patches, as `git diff` wrote them: a file, or `-` for standard input
+        #[arg(default_value = "-")]
+        patch: PathBuf,
+        /// The map to read. Without it: `codezen.db` in this folder or the nearest folder above
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
+        /// List every place, not only the first ones
+        #[arg(long)]
+        all: bool,
+    },
     /// Say what breaks when you change something, in every repository, and why
     ///
     /// Ask about one thing by its name, or about a whole change with --patch:
@@ -88,8 +105,8 @@ enum Command {
     },
     /// Everything to know before an edit, in one answer that fits a limit of size
     ///
-    /// In the order of what matters: the definition with its lines, the uses that break with the
-    /// lines around each, what it is tied to, the tests that reach it, what is not proven, and
+    /// In the order of what matters: the definition, the uses that break, each as file and line
+    /// (with --code: with their lines of code), what it is tied to, the tests that reach it, what is not proven, and
     /// whether the map is older than the code. What does not fit is cut from the end, and the
     /// answer says what was cut. The size is counted as 4 characters to a token.
     Context {
@@ -105,9 +122,14 @@ enum Command {
         /// What you are about to do, in a few words. A kind of change is read from it when it names one
         #[arg(long)]
         task: Option<String>,
-        /// The most that the answer may be, in tokens of about 4 characters
-        #[arg(long, default_value_t = codezen::context::LIMIT)]
+        /// The most that the answer may be, in tokens of about 4 characters. Without it: 1500, or
+        /// 4000 with --code
+        #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// Show the lines of code: the definition, and the lines around each use. Without it
+        /// each place is one line, as file and line
+        #[arg(long)]
+        code: bool,
         /// The repository that the patch is of
         #[arg(long, requires = "patch")]
         repository: Option<String>,
@@ -402,7 +424,21 @@ fn main() -> Result<()> {
                 print!("{}", answer.text(Show { all, proof }));
             }
         }
-        Command::Context { name, patch, change, task, limit, repository, map, json } => {
+        Command::Check { patch, map, json, all } => {
+            let here = std::env::current_dir()?;
+            let map = match map {
+                Some(map) => map,
+                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codezen index`", here.display()))?,
+            };
+            let db = store::open(&map)?;
+            let answer = codezen::check::check(&db, &patch_text(&patch)?, &here)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                print!("{}", answer.text(all).replace("`all` shows them", "--all shows them"));
+            }
+        }
+        Command::Context { name, patch, change, task, limit, code, repository, map, json } => {
             let db = store::open(&map)?;
             let patch = patch.map(|p| patch_text(&p)).transpose()?;
             let here = std::env::current_dir()?;
@@ -413,6 +449,7 @@ fn main() -> Result<()> {
                 change: kind_of(change)?,
                 task: task.as_deref(),
                 limit,
+                code,
                 here: &here,
             };
             let answer = codezen::context::context(&db, &ask, AGAIN)?;
