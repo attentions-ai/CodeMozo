@@ -1,4 +1,4 @@
-// Compares the page with `codezen breaks` for every symbol. tests/view.rs puts the page's own code, `data`
+// Compares the page with `codemozo breaks` for every symbol. tests/view.rs puts the page's own code, `data`
 // and `answers` in front of this and runs it.
 
 const say = typeof console === "undefined" ? print : console.log;
@@ -26,7 +26,7 @@ answers.forEach((answer, s) => {
     got.notProven.map((u) => [where(unclear.from[u]), unclear.line[u], unclear.name[u], map.reasons[unclear.reason[u]]].join("|")),
     answer.not_proven.map((n) => [n.repository, n.file, n.name, n.line, n.text, n.reason].join("|")),
   );
-  // The numbers at the top of the answer, counted from what `codezen breaks` gave
+  // The numbers at the top of the answer, counted from what `codemozo breaks` gave
   const total = map.totals(got);
   const inCode = (list, at) => list.filter((x) => !at(x).is_test);
   const repos = (list, at) => new Set(list.map((x) => at(x).repository)).size;

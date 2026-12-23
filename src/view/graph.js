@@ -1,7 +1,7 @@
 "use strict";
 
 // Reads the map and answers questions about it. Nothing here touches the page, so a test can run it
-// and compare the answers with the ones of `codezen breaks`.
+// and compare the answers with the ones of `codemozo breaks`.
 
 /** For each of `count` things, the positions in `keys` that point to it */
 function groupBy(count, keys) {
@@ -143,7 +143,7 @@ class CodeMap {
     return out;
   }
 
-  /** The same answer as `codezen breaks`. See src/breaks.rs for the reasons behind each rule. */
+  /** The same answer as `codemozo breaks`. See src/breaks.rs for the reasons behind each rule. */
   breaks(target) {
     const { links, symbols } = this;
     const targets = this.whole(target);
@@ -229,7 +229,7 @@ class CodeMap {
   }
 
   /**
-   * The numbers of an answer, counted as `codezen breaks` prints them: uses and places in code,
+   * The numbers of an answer, counted as `codemozo breaks` prints them: uses and places in code,
    * tests apart, and what is not proven.
    */
   totals({ direct, indirect, notProven }) {

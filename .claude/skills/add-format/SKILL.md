@@ -1,9 +1,9 @@
 ---
 name: add-format
-description: Add a file format to CodeZen, as Helm, Terraform or a CI workflow, from the branch to the pull request. Use when someone asks to add or support a config file or other format that is not code, as "/add-format Helm".
+description: Add a file format to CodeMozo, as Helm, Terraform or a CI workflow, from the branch to the pull request. Use when someone asks to add or support a config file or other format that is not code, as "/add-format Helm".
 ---
 
-# Add a format to CodeZen
+# Add a format to CodeMozo
 
 The person you work with may not write code. Do the work yourself, explain each step in one or two plain
 sentences before you start it, and stop to ask only where this guide says so. `CLAUDE.md` holds for every step.
@@ -14,7 +14,7 @@ The format is the one the person named. If they named none, ask which.
 
 - Run `git status` and `git branch --show-current`. If there are changes that are not committed, stop and ask
   what to do with them.
-- Run `git config core.hooksPath` and `git config codezen.privateWords`. If either is empty, ask the person for
+- Run `git config core.hooksPath` and `git config codemozo.privateWords`. If either is empty, ask the person for
   the path of their private word list and set both, as `CONTRIBUTING.md` shows. Never go on without them.
 - `git switch main`, `git pull`, then `git switch -c format/<format>`. If the branch exists, ask whether to
   go on with it.
@@ -61,12 +61,12 @@ Follow step 8 of the guide:
 - Pick 5 to 10 public repositories that use the format. Show the list to the person and ask before you
   download anything.
 - Use a container with no network and the code read-only. Never build, install or run the downloaded code.
-- Build the map, list `codezen links --kind setting`, and check 50 links by hand. Look for reads with no link.
+- Build the map, list `codemozo links --kind setting`, and check 50 links by hand. Look for reads with no link.
 
 ## 5. Pull request
 
 - Run `git log -p main..HEAD > /tmp/x.txt && .githooks/check-private-names /tmp/x.txt`.
 - Push the branch: `git push -u origin format/<format>`. Ask the person first.
-- Open the pull request with the template filled in: what CodeZen now reads, the numbers of the hand check,
+- Open the pull request with the template filled in: what CodeMozo now reads, the numbers of the hand check,
   what it still misses and why, and the core rules it needs.
 - Tell the person the link, and that a maintainer will review and merge it.

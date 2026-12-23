@@ -1,7 +1,7 @@
 # judge.rb <work> <out>: what each name in the Ruby code means, by Ruby's own parser (Prism) and
 # Sorbet's language server with every file checked as `typed: true`. Static only: no code is run.
 #
-# defs.tsv  file, name, kind, line, start, end   (name as CodeZen writes it: `A.B.method`)
+# defs.tsv  file, name, kind, line, start, end   (name as CodeMozo writes it: `A.B.method`)
 # refs.tsv  file, line, column, name, kind, outer function, meaning ("" = the judge does not know,
 #           "outside" = code that is not in the corpus, else file::name)
 # bases.tsv child, parent (file::name)
@@ -106,7 +106,7 @@ DEFS.each { |d| BY_QUAL[d.name] << d }
 BY_START = Hash.new { |h, k| h[k] = [] }
 DEFS.each { |d| BY_START[[d.file, d.start]] << d if d.kind == "function" }
 
-# A class written in several files is where the first file by path has it, as CodeZen says.
+# A class written in several files is where the first file by path has it, as CodeMozo says.
 # A repository sees its own files and the gems of others: files in a `lib` folder, not in one of
 # tests or examples. A class that many files open is at the first of them that the repository sees.
 def gem?(f)

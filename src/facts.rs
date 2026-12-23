@@ -372,7 +372,7 @@ pub struct Module {
     pub column_defs: Vec<ColumnDef>,
     /// Columns that SQL in the file names
     pub columns: Vec<ColumnUse>,
-    /// The tool that wrote the file, as its first lines say, when CodeZen reads that tool's code its own way
+    /// The tool that wrote the file, as its first lines say, when CodeMozo reads that tool's code its own way
     #[serde(skip)]
     pub made_by: Option<&'static str>,
     /// The contract that a tool wrote the file from, as its first lines say: `// source: harbor/ship.proto`

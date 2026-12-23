@@ -1,9 +1,9 @@
-//! The tests that reach a change, in the invented harbor. CodeZen lists them, with the command
+//! The tests that reach a change, in the invented harbor. CodeMozo lists them, with the command
 //! that the repository's own files give for them, and never runs one.
 
-use codezen::breaks::{Breaks, Change, Graph};
-use codezen::mcp::Server;
-use codezen::{index, store, tested};
+use codemozo::breaks::{Breaks, Change, Graph};
+use codemozo::mcp::Server;
+use codemozo::{index, store, tested};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,11 +31,11 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-tested-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-tested-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     let at = Copy(folder);
-    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codezen.answers.toml"), true).unwrap();
+    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codemozo.answers.toml"), true).unwrap();
     at
 }
 
@@ -57,7 +57,7 @@ impl Copy {
 
 /// `repository file:line name reach distance sureness`
 fn listed(answer: &Breaks) -> Vec<String> {
-    let line = |t: &codezen::breaks::Test| format!("{} {}:{} {} {} {} {}", t.repository, t.file, t.line, t.name, t.reach, t.distance, t.sureness);
+    let line = |t: &codemozo::breaks::Test| format!("{} {}:{} {} {} {} {}", t.repository, t.file, t.line, t.name, t.reach, t.distance, t.sureness);
     answer.tests.iter().map(line).collect()
 }
 
@@ -109,7 +109,7 @@ fn the_command_of_a_test_comes_from_the_files_of_its_repository() {
     assert!(commands("tests/test_ropes.py").is_empty());
     let text = answer.tests_text(false);
     let expected = "\
-TESTS that reach it: 3. CodeZen lists them and never runs them
+TESTS that reach it: 3. CodeMozo lists them and never runs them
   bollard-kit
     tests/test_ropes.py:5  test_splice calls splice
   bollard-app
@@ -126,7 +126,7 @@ TESTS that reach it: 3. CodeZen lists them and never runs them
 
 #[test]
 fn a_command_is_of_a_test_only_when_it_can_run_that_test() {
-    use codezen::tested::runs_test;
+    use codemozo::tested::runs_test;
     let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_string).collect() };
     // The folder of the command, the words of its program, and the path of the test
     assert!(runs_test("", &words("pytest tests"), "tests/test_yard.py"));
@@ -148,7 +148,7 @@ fn a_command_is_of_a_test_only_when_it_can_run_that_test() {
 fn the_command_and_the_tool_list_the_same_tests() {
     let at = copy("same");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_codezen")).arg("tests").args(args).arg("--map").arg(at.map()).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("tests").args(args).arg("--map").arg(at.map()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
@@ -227,6 +227,6 @@ fn go_and_rust_keep_tests_beside_the_code() {
     let is_test = |path: &str| -> i64 { db.query_row("SELECT is_test FROM file WHERE path = ?1", [path], |r| r.get(0)).unwrap() };
     assert_eq!((is_test("src/knot/tests.rs"), is_test("src/knot/tests/ropes.rs"), is_test("src/knot.rs"), is_test("src/timing.rs")), (1, 1, 0, 0));
     // `go test` and `cargo test` are commands of such tests.
-    assert!(codezen::tested::runs_test("", &["go".to_string(), "test".to_string(), "./...".to_string()], "knot/knot_test.go"));
-    assert!(codezen::tested::runs_test("", &["cargo".to_string(), "test".to_string()], "src/hull.rs"));
+    assert!(codemozo::tested::runs_test("", &["go".to_string(), "test".to_string(), "./...".to_string()], "knot/knot_test.go"));
+    assert!(codemozo::tested::runs_test("", &["cargo".to_string(), "test".to_string()], "src/hull.rs"));
 }

@@ -2,7 +2,7 @@
 # It stops after the typer (-Ystop-after:typer), expands no macros (-Ymacro-expand:none), loads no
 # compiler plugins, never runs sbt or Mill, and never runs the code. Its class path holds only the
 # Scala library.
-# Build: docker build -t codezen-judge-scala judges/scala
+# Build: docker build -t codemozo-judge-scala judges/scala
 FROM eclipse-temurin:21-jdk
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 ARG SCALA=2.13.16

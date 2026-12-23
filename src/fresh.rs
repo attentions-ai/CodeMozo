@@ -76,7 +76,7 @@ impl Fresh {
 
     /// What changed, in one sentence, for an answer that comes from the old map. Nothing when
     /// the map is as new as the code, or when it cannot be known. `again` is how to make the map
-    /// again, as "Run `codezen index` again".
+    /// again, as "Run `codemozo index` again".
     pub fn warning(&self, again: &str) -> Option<String> {
         if !self.stale {
             return None;

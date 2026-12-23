@@ -1,12 +1,12 @@
 #!/bin/sh
-# maps.sh <corpus folder> <results folder> [all|codezen|graphify|cbm]
+# maps.sh <corpus folder> <results folder> [all|codemozo|graphify|cbm]
 #
-# Builds the maps of CodeZen, Graphify and codebase-memory-mcp (CBM) for one corpus folder, which
+# Builds the maps of CodeMozo, Graphify and codebase-memory-mcp (CBM) for one corpus folder, which
 # holds one folder per repository, as fetch.sh makes it. The last argument picks one tool; the
 # default is all three. The maps go to the results folder:
 #
-#   cz.json          CodeZen's links (`codezen links`)
-#   cz.db            CodeZen's map, for columns_judge.py and rules_score.py
+#   cz.json          CodeMozo's links (`codemozo links`)
+#   cz.db            CodeMozo's map, for columns_judge.py and rules_score.py
 #   g1.json          Graphify, all repositories read as one folder
 #   g2.json          Graphify, each repository read alone, then the maps merged
 #   cbm-all.db       CBM, all repositories read as one folder
@@ -17,14 +17,14 @@
 # mounted read-only, and their work in memory. Graphify runs with GRAPHIFY_BACKEND=none, so it never
 # asks a language model. Environment:
 #
-#   TOOLS_IMAGE   the image with the three tools (default: codezen-accuracy-tools)
-#   CODEZEN       a CodeZen program built for Linux, used in place of the one in the image (optional)
+#   TOOLS_IMAGE   the image with the three tools (default: codemozo-accuracy-tools)
+#   CODEMOZO       a CodeMozo program built for Linux, used in place of the one in the image (optional)
 #   TMP_SIZE      the size of the container's /tmp, in memory (default: 8g)
 #
 # Inside the container this script runs again, as `maps.sh --inside <tool>`.
 
 if [ "$1" != --inside ]; then
-  [ $# -ge 2 ] || { echo "usage: maps.sh <corpus folder> <results folder> [all|codezen|graphify|cbm]" >&2; exit 2; }
+  [ $# -ge 2 ] || { echo "usage: maps.sh <corpus folder> <results folder> [all|codemozo|graphify|cbm]" >&2; exit 2; }
   code=$(cd "$1" && pwd) || exit 1
   mkdir -p "$2" && out=$(cd "$2" && pwd) || exit 1
   kit=$(cd "$(dirname "$0")" && pwd) || exit 1
@@ -32,11 +32,11 @@ if [ "$1" != --inside ]; then
   set -- docker run --rm --network none --tmpfs "/tmp:size=${TMP_SIZE:-8g},exec" \
     -v "$code:/code:ro" -v "$out:/out" -v "$kit:/kit:ro" \
     -e HOME=/tmp/home -e GRAPHIFY_BACKEND=none -w /tmp --user "$(id -u):$(id -g)"
-  if [ -n "$CODEZEN" ]; then
-    bin=$(cd "$(dirname "$CODEZEN")" && pwd)/$(basename "$CODEZEN") || exit 1
-    set -- "$@" -v "$bin:/opt/codezen/codezen:ro" -e PATH=/opt/codezen:/usr/local/bin:/usr/bin:/bin
+  if [ -n "$CODEMOZO" ]; then
+    bin=$(cd "$(dirname "$CODEMOZO")" && pwd)/$(basename "$CODEMOZO") || exit 1
+    set -- "$@" -v "$bin:/opt/codemozo/codemozo:ro" -e PATH=/opt/codemozo:/usr/local/bin:/usr/bin:/bin
   fi
-  exec "$@" --entrypoint sh "${TOOLS_IMAGE:-codezen-accuracy-tools}" /kit/maps.sh --inside "$which"
+  exec "$@" --entrypoint sh "${TOOLS_IMAGE:-codemozo-accuracy-tools}" /kit/maps.sh --inside "$which"
 fi
 
 # ---------- inside the container ----------
@@ -50,10 +50,10 @@ want() { [ "$which" = all ] || [ "$which" = "$1" ]; }
 src=/tmp/work/repos; mkdir -p "$src" /tmp/home /tmp/gs
 for r in /code/*/; do tar c -C /code --exclude=.git --exclude=node_modules "$(basename "$r")" | tar x -C "$src"; done
 
-if want codezen; then
+if want codemozo; then
   # `--answers /none`: no file of answers given by hand
-  t=$(now); codezen index "$src" --map /tmp/cz.db --answers /none 2>&1 | head -1; took codezen "$t"
-  codezen links --map /tmp/cz.db > /out/cz.json
+  t=$(now); codemozo index "$src" --map /tmp/cz.db --answers /none 2>&1 | head -1; took codemozo "$t"
+  codemozo links --map /tmp/cz.db > /out/cz.json
   cp /tmp/cz.db /out/cz.db
 fi
 

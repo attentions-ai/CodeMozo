@@ -2,9 +2,9 @@
 //! parameter breaks the callers, a new path breaks the web calls, and a change inside breaks
 //! nothing. What the map cannot tell is not proven.
 
-use codezen::ask::Answers;
-use codezen::breaks::{Breaks, Change, Graph, Show};
-use codezen::{link, store, world};
+use codemozo::ask::Answers;
+use codemozo::breaks::{Breaks, Change, Graph, Show};
+use codemozo::{link, store, world};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -17,7 +17,7 @@ struct Harbor {
 fn harbor(test: &str) -> Harbor {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
     let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
-    let path = std::env::temp_dir().join(format!("codezen-impact-{test}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("codemozo-impact-{test}-{}.db", std::process::id()));
     store::save(&map, &path).unwrap();
     let db = store::open(&path).unwrap();
     let graph = Graph::load(&db).unwrap();

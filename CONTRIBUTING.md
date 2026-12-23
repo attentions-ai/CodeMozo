@@ -26,7 +26,7 @@ This is the most useful thing to report. Write the smallest piece of code that s
 right answer is. Please invent the names, and never paste private code into an issue.
 
 If you want to fix it yourself, add that code to `tests/worlds` with its right answer first, and see the
-test fail. Then change CodeZen until it passes.
+test fail. Then change CodeMozo until it passes.
 
 ## Private names
 
@@ -37,7 +37,7 @@ A check runs before each commit. Turn it on once:
 
 ```bash
 git config core.hooksPath .githooks
-git config codezen.privateWords ~/.config/codezen/private-words.txt
+git config codemozo.privateWords ~/.config/codemozo/private-words.txt
 ```
 
 The word list has one case-insensitive regular expression per line. Keep it outside this repository.
@@ -48,12 +48,12 @@ put the names that are private to you in a list of your own.
 
 ## Tests
 
-`cargo test` scores CodeZen against the invented repositories in `tests/worlds`. Each line that uses
+`cargo test` scores CodeMozo against the invented repositories in `tests/worlds`. Each line that uses
 something carries its right answer as a comment, so a missing link and an extra link both fail.
 
-The page of `codezen view` works out its answers in JavaScript. One test compares them with
-`codezen breaks`. It needs Node.js, or the engine that comes with macOS, and says so when it finds neither.
+The page of `codemozo view` works out its answers in JavaScript. One test compares them with
+`codemozo breaks`. It needs Node.js, or the engine that comes with macOS, and says so when it finds neither.
 
 ## Licence
 
-What you contribute is shared under the same [Apache License 2.0](LICENSE) as the rest of CodeZen.
+What you contribute is shared under the same [Apache License 2.0](LICENSE) as the rest of CodeMozo.

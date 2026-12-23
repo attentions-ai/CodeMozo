@@ -7,7 +7,7 @@ $files = ['DEF' => [], 'REF' => [], 'BASE' => []];
 $other = 0;
 foreach ($json['files'] ?? [] as $file => $result) {
     foreach ($result['messages'] as $m) {
-        if (($m['identifier'] ?? '') !== 'codezen.fact') { $other++; continue; }
+        if (($m['identifier'] ?? '') !== 'codemozo.fact') { $other++; continue; }
         [$what, $row] = explode("\t", $m['message'], 2);
         $files[$what][$row] = true;
     }

@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/pictures/banner.svg" alt="CodeZen. Catch what your AI coding agent missed." width="100%">
+  <img src="docs/pictures/banner.svg" alt="CodeMozo. Catch what your AI coding agent missed." width="100%">
 </h1>
 
 <p align="center">
@@ -42,7 +42,7 @@ across repositories, APIs, databases and message queues
 </p>
 
 A change in one repository often breaks code in another one. A search by name does not find it: the
-caller is behind a client class, a gateway, a web call, a queue or a setting. CodeZen reads all your
+caller is behind a client class, a gateway, a web call, a queue or a setting. CodeMozo reads all your
 repositories together, makes one map of them, and keeps the lines that prove every link.
 
 ![From the question, to what breaks, to the lines that prove it](docs/pictures/demo.gif)
@@ -53,44 +53,44 @@ You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. In a copy of 
 
 ```bash
 cargo install --path .            # 1. install
-codezen index ~/code              # 2. map the folder that holds your repositories
-codezen breaks Ship.sail          # 3. ask what breaks when it changes (use a name from your code)
+codemozo index ~/code              # 2. map the folder that holds your repositories
+codemozo breaks Ship.sail          # 3. ask what breaks when it changes (use a name from your code)
 ```
 
-To use it from Claude Code or Codex, run `codezen install` and restart the assistant. It sets up
+To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
 the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
 it finds the map.
 
 > [!TIP]
 > No code of your own at hand? Try the small invented repositories that come with it:
-> `codezen index tests/worlds/harbor`, then `codezen breaks book_berth`.
+> `codemozo index tests/worlds/harbor`, then `codemozo breaks book_berth`.
 
 ## What you can do
 
 | You want to know | Ask |
 |---|---|
-| Where is the code for this? | `codezen search "book berth"` |
-| What breaks when I change it? | `codezen breaks book_berth` |
-| What breaks when I only rename it? | `codezen breaks book_berth --change rename` |
-| What should I know before I edit it? | `codezen context book_berth` |
-| Which tests reach it, and how do I run them? | `codezen tests book_berth` |
-| What does this whole branch break? | `git diff main...HEAD \| codezen breaks --patch -` |
-| I edited the code. Which callers did I leave behind? | `git diff HEAD \| codezen check` |
-| How far can I trust this map? | `codezen status` |
-| Show me all of it as a picture. | `codezen view` |
+| Where is the code for this? | `codemozo search "book berth"` |
+| What breaks when I change it? | `codemozo breaks book_berth` |
+| What breaks when I only rename it? | `codemozo breaks book_berth --change rename` |
+| What should I know before I edit it? | `codemozo context book_berth` |
+| Which tests reach it, and how do I run them? | `codemozo tests book_berth` |
+| What does this whole branch break? | `git diff main...HEAD \| codemozo breaks --patch -` |
+| I edited the code. Which callers did I leave behind? | `git diff HEAD \| codemozo check` |
+| How far can I trust this map? | `codemozo status` |
+| Show me all of it as a picture. | `codemozo view` |
 
 The names are from the invented repositories of the tip above, so you can run each line as it is.
 
 > [!IMPORTANT]
 > **Every answer comes with proof.** Each link keeps the files and lines that prove it, and says
 > whether it is certain or likely. Two things with the same name are never linked because of the
-> name. What CodeZen cannot prove is listed apart, as not proven.
+> name. What CodeMozo cannot prove is listed apart, as not proven.
 
 <details>
 <summary><strong>See an answer</strong></summary>
 
 ```text
-$ codezen breaks book_berth
+$ codemozo breaks book_berth
 book_berth
   function in berths/app/routes/berth_routes.py:28
 
@@ -119,19 +119,19 @@ each use is linked, `--all` shows every place, and `--json` is for other program
 ## With an AI assistant
 
 An assistant edits the callers it can see. The ones in another file or another repository stay as
-they were. CodeZen gives the assistant the map, at the moments that matter:
+they were. CodeMozo gives the assistant the map, at the moments that matter:
 
 <p align="center">
-  <img src="docs/pictures/moments.svg" alt="Before an edit: codezen context. After an edit: codezen check. Before a merge: codezen breaks with a patch." width="100%">
+  <img src="docs/pictures/moments.svg" alt="Before an edit: codemozo context. After an edit: codemozo check. Before a merge: codemozo breaks with a patch." width="100%">
 </p>
 
 ```bash
-codezen install --plan    # says what would change, and writes nothing
-codezen install           # sets up Claude Code and Codex
+codemozo install --plan    # says what would change, and writes nothing
+codemozo install           # sets up Claude Code and Codex
 ```
 
 Then restart the assistant. The first of the three happens by itself: a hook runs before each edit.
-The other two are tools that the assistant calls, and its skill says when. Any other assistant that speaks MCP can start `codezen mcp` itself.
+The other two are tools that the assistant calls, and its skill says when. Any other assistant that speaks MCP can start `codemozo mcp` itself.
 
 <details>
 <summary><strong>Everything the assistant gets</strong></summary>
@@ -146,17 +146,17 @@ The other two are tools that the assistant calls, and its skill says when. Any o
 </details>
 
 <details>
-<summary><strong>What <code>codezen install</code> writes, and where</strong></summary>
+<summary><strong>What <code>codemozo install</code> writes, and where</strong></summary>
 
 | | Claude Code | Codex |
 |---|---|---|
 | **Server** | `~/.claude.json` | its own part of `~/.codex/config.toml` |
 | **Hooks** | `~/.claude/settings.json`, before Edit, MultiEdit and Write | `config.toml`, or `hooks.json` when there is one, before `apply_patch` |
-| **Skill** | `~/.claude/skills/codezen/` | `~/.agents/skills/codezen/`, and a line in `~/.codex/AGENTS.md` |
-| **Agents** | `codezen-scout`, `codezen-verifier`, `codezen-auditor` in `~/.claude/agents/` | `codezen_scout`, `codezen_verifier`, `codezen_auditor` in `~/.codex/agents/` |
+| **Skill** | `~/.claude/skills/codemozo/` | `~/.agents/skills/codemozo/`, and a line in `~/.codex/AGENTS.md` |
+| **Agents** | `codemozo-scout`, `codemozo-verifier`, `codemozo-auditor` in `~/.claude/agents/` | `codemozo_scout`, `codemozo_verifier`, `codemozo_auditor` in `~/.codex/agents/` |
 
 It changes only what is its own. In a file that other things are in too, it changes only its own
-entry. A file that it did not write is left alone. `codezen uninstall` takes out what it wrote and
+entry. A file that it did not write is left alone. `codemozo uninstall` takes out what it wrote and
 nothing else.
 
 </details>
@@ -164,18 +164,18 @@ nothing else.
 <details>
 <summary><strong>Where the assistant finds the map, and when the map is old</strong></summary>
 
-The tools and the hooks use `CODEZEN_MAP` when it is set, and else `codezen.db` in the working folder
-or the nearest folder above it. So run `codezen index ~/code` in `~/code`, and every session inside it
+The tools and the hooks use `CODEMOZO_MAP` when it is set, and else `codemozo.db` in the working folder
+or the nearest folder above it. So run `codemozo index ~/code` in `~/code`, and every session inside it
 finds the map.
 
-When the code changed after the map was made, every answer says so first. Run `codezen index` again:
+When the code changed after the map was made, every answer says so first. Run `codemozo index` again:
 it reads only the files that changed.
 
 </details>
 
 ## The view
 
-`codezen view` writes the whole map as one web page. It needs no server and has no access to the
+`codemozo view` writes the whole map as one web page. It needs no server and has no access to the
 network, so it can be sent like a document.
 
 ![What breaks when book_berth changes](docs/pictures/what-breaks.png)
@@ -183,7 +183,7 @@ network, so it can be sent like a document.
 - **It starts with a question:** what do you want to change? Type the name of a function, a class, a
   file, a table, a setting, a route or a repository.
 - **What breaks comes first.** The uses that can break, the places that may behave differently, and
-  the tests that reach it, by repository, with the same numbers as `codezen breaks`.
+  the tests that reach it, by repository, with the same numbers as `codemozo breaks`.
 - **Why** opens the proof of a row: each step, with its file and line.
 - **Connections** is the second tab: what it uses and who uses it, with a colour for each kind of
   link.
@@ -221,11 +221,11 @@ calls that each tool found, inside a repository and between repositories.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/between-dark.svg">
-    <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeZen 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of nine languages." width="880">
+    <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeMozo 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of nine languages." width="880">
   </picture>
 </p>
 
-| Language | CodeZen | CodeGraph | codebase-memory-mcp | GitNexus | Graphify |
+| Language | CodeMozo | CodeGraph | codebase-memory-mcp | GitNexus | Graphify |
 |---|---|---|---|---|---|
 | Go | **98.9% / 99.5%** | 97.2% / 86.6% | 89.8% / 86.5% | 72.0% / 35.6% | 56.9% / 22.7% |
 | Java | **98.1% / 98.7%** | 85.7% / 86.2% | 79.7% / 78.2% | 64.6% / 53.6% | 73.5% / 64.7% |
@@ -247,7 +247,7 @@ with care.
 > **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others
 > read more languages, install with one command, and run on Windows.
 
-`cargo test` scores CodeZen against [invented repositories](tests/worlds/README.md) where every line
+`cargo test` scores CodeMozo against [invented repositories](tests/worlds/README.md) where every line
 has its right answer: all 3,430 links in 79 small repositories, and no wrong one. Your code can still
 hold something it gets wrong. If you find a wrong or missing link, please
 [tell us](CONTRIBUTING.md#a-wrong-or-missing-link).
@@ -265,7 +265,7 @@ hold something it gets wrong. If you find a wrong or missing link, please
 ## Privacy
 
 > [!NOTE]
-> The map stays on your computer. CodeZen works offline, never runs the code it reads, and never
+> The map stays on your computer. CodeMozo works offline, never runs the code it reads, and never
 > changes it.
 
 The map holds names, places, the paths of web calls and the first line of
@@ -287,7 +287,7 @@ For a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-CodeZen is free to use, change and share under the [Apache License 2.0](LICENSE).
+CodeMozo is free to use, change and share under the [Apache License 2.0](LICENSE).
 
 It builds two tree-sitter grammars that are not on crates.io, each under the MIT License: one for
 PowerBuilder in [`grammars/powerscript`](grammars/powerscript), which started from the grammar by

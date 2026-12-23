@@ -1,4 +1,4 @@
-"""A judge for PowerScript, written apart from CodeZen: its own tokenizer, its own reading of objects,
+"""A judge for PowerScript, written apart from CodeMozo: its own tokenizer, its own reading of objects,
 and PowerBuilder's rules for names. No compiler for PowerBuilder runs here, so this is the reference.
 
     python3 -I judge.py <corpus of text files> <out folder>

@@ -1,9 +1,9 @@
 //! `breaks` about a whole change: a patch names what it touches, and one answer says what
 //! breaks in every repository. The changes here are invented, in the invented harbor.
 
-use codezen::change::{self, How, Review};
-use codezen::mcp::Server;
-use codezen::{index, store};
+use codemozo::change::{self, How, Review};
+use codemozo::mcp::Server;
+use codemozo::{index, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,7 +31,7 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-change-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-change-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     let at = Copy(folder);
@@ -47,7 +47,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codezen.answers.toml"), true).unwrap();
+        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
     }
 
     fn file(&self, repository: &str, path: &str) -> PathBuf {
@@ -132,7 +132,7 @@ REMOVED: every use breaks
     assert!(text.contains("\nPARAMETERS CHANGED: callers break\n  function dim_lamp  app/lamps.py:19\n    BREAKS: nothing that was read\n    NOT PROVEN: 1 use, look at them yourself\n"), "{text}");
     assert!(text.contains("\nCHANGED INSIDE: uses may behave differently\n  function list_lamps  app/lamps.py:14\n"), "{text}");
     assert!(text.contains("\nNOT USED by code that was read\n  function read_shelf  app/lamps.py:24\n"), "{text}");
-    let proof = review.text(codezen::breaks::Show { proof: true, all: false });
+    let proof = review.text(codemozo::breaks::Show { proof: true, all: false });
     assert!(proof.contains("route set here"), "{proof}");
 }
 
@@ -239,7 +239,7 @@ fn the_command_and_the_tool_give_the_same_answer() {
     let file = at.0.join("change.patch");
     std::fs::write(&file, &patch).unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_codezen")).arg("breaks").args(args).arg("--map").arg(at.map()).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("breaks").args(args).arg("--map").arg(at.map()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };

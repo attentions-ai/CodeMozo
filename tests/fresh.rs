@@ -1,9 +1,9 @@
 //! When the code changed since the map was made, every answer says so, and `status` says what the
 //! map holds and how far to trust it.
 
-use codezen::hook::hook;
-use codezen::mcp::Server;
-use codezen::{fresh, index, status, store};
+use codemozo::hook::hook;
+use codemozo::mcp::Server;
+use codemozo::{fresh, index, status, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,7 +33,7 @@ fn copy_all(from: &Path, to: &Path) {
 const REPOSITORIES: [&str; 5] = ["berths", "cargo", "harbor-kit", "signal-api", "harbor-deploy"];
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-fresh-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-fresh-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
     for repo in REPOSITORIES {
@@ -54,7 +54,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.code()], "", &self.map(), &self.0.join("codezen.answers.toml"), true).unwrap();
+        index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
     }
 
     fn check(&self) -> fresh::Fresh {
@@ -78,7 +78,7 @@ impl Copy {
 
     /// What the command prints
     fn command(&self, args: &[&str]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_codezen")).args(args).arg("--map").arg(self.map()).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).args(args).arg("--map").arg(self.map()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     }
@@ -100,7 +100,7 @@ fn a_map_as_new_as_the_code_gives_no_warning() {
     let at = copy("new");
     let fresh = at.check();
     assert!(fresh.known && !fresh.stale && fresh.made_at.is_some(), "{fresh:?}");
-    assert_eq!(fresh.warning("Run `codezen index` again"), None);
+    assert_eq!(fresh.warning("Run `codemozo index` again"), None);
     for text in [at.tool("breaks", json!({ "name": "book_berth" })), at.tool("find", json!({ "name": "book_berth" })), at.command(&["breaks", "book_berth"])] {
         assert!(!text.contains("older than the code"), "{text}");
     }
@@ -142,7 +142,7 @@ fn every_answer_says_when_the_code_changed() {
 
     // The command
     let text = at.command(&["breaks", "book_berth"]);
-    assert!(text.starts_with(OLDER) && text.contains("Run `codezen index` again"), "{text}");
+    assert!(text.starts_with(OLDER) && text.contains("Run `codemozo index` again"), "{text}");
     let answer: Value = serde_json::from_str(&at.command(&["breaks", "book_berth", "--json"])).unwrap();
     assert_eq!(answer["map"]["stale"], true);
     assert_eq!(answer["map"]["repositories"][0], json!({ "repository": "berths", "changed": 1, "new": 0, "deleted": 0 }));
@@ -180,7 +180,7 @@ fn a_new_repository_and_a_new_answer_are_changes() {
     at.index();
     assert!(!at.check().stale);
 
-    std::fs::write(at.0.join("codezen.answers.toml"), "[cargo]\npapers_url = \"outside\"\n").unwrap();
+    std::fs::write(at.0.join("codemozo.answers.toml"), "[cargo]\npapers_url = \"outside\"\n").unwrap();
     let fresh = at.check();
     assert!(fresh.stale && fresh.answers_changed, "{fresh:?}");
     assert!(fresh.warning("x").unwrap().contains("the answers changed"));
@@ -198,7 +198,7 @@ fn index_with_no_folder_reads_the_same_folders_again() {
     assert!(!at.check().stale);
 
     // A map of a folder that was named from the working folder still finds the code from elsewhere.
-    let out = Command::new(env!("CARGO_BIN_EXE_codezen")).args(["index", "code", "--map", "near.db"]).current_dir(&at.0).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).args(["index", "code", "--map", "near.db"]).current_dir(&at.0).output().unwrap();
     assert!(out.status.success());
     let fresh = fresh::check(&store::open(&at.0.join("near.db")).unwrap());
     assert!(fresh.known && !fresh.stale && fresh.gone_repositories.is_empty(), "{fresh:?}");
@@ -207,7 +207,7 @@ fn index_with_no_folder_reads_the_same_folders_again() {
 #[test]
 fn status_says_how_far_to_trust_the_map() {
     let at = copy("status");
-    let status = status::status(&at.map(), &at.0.join("codezen.answers.toml")).unwrap();
+    let status = status::status(&at.map(), &at.0.join("codemozo.answers.toml")).unwrap();
     assert_eq!(status.repositories, ["berths", "cargo", "harbor-deploy", "harbor-kit", "signal-api"]);
     let kinds: Vec<(&str, usize)> = status.kinds.iter().map(|k| (k.name.as_str(), k.count)).collect();
     assert_eq!(kinds[0].0, "Python");
@@ -224,16 +224,16 @@ fn status_says_how_far_to_trust_the_map() {
     // The command, the tool and the JSON say the same.
     let text = at.command(&["status"]);
     let l = &status.links;
-    assert!(text.contains("Made less than a minute ago by codezen"), "{text}");
+    assert!(text.contains("Made less than a minute ago by codemozo"), "{text}");
     assert!(text.contains("The code did not change since then"), "{text}");
     assert!(text.contains("5 repositories: berths, cargo, harbor-deploy, harbor-kit, signal-api"), "{text}");
     assert!(text.contains(&format!("{} files: Python ", status.files)), "{text}");
     assert!(text.contains(&format!("{} links: {} certain, {} likely, {} between repositories", l.all, l.certain, l.likely, l.between)), "{text}");
     assert!(text.contains(&format!("{} unresolved uses", status.unresolved.all)), "{text}");
-    assert!(text.contains(" not in the code. If you know them, run `codezen ask`"), "{text}");
+    assert!(text.contains(" not in the code. If you know them, run `codemozo ask`"), "{text}");
     assert!(text.lines().count() < 20, "{text}");
     let tool = at.tool("status", json!({}));
-    assert_eq!(tool.replace("The `questions` tool lists them", "If you know them, run `codezen ask`"), text);
+    assert_eq!(tool.replace("The `questions` tool lists them", "If you know them, run `codemozo ask`"), text);
     let json: Value = serde_json::from_str(&at.command(&["status", "--json"])).unwrap();
     assert_eq!(json["links"]["likely"], l.likely);
     assert_eq!(json["fresh"]["stale"], false);
@@ -242,7 +242,7 @@ fn status_says_how_far_to_trust_the_map() {
     // An answer takes its question off the count.
     let asked = store::questions(&store::open(&at.map()).unwrap()).unwrap();
     let first = &asked[0];
-    std::fs::write(at.0.join("codezen.answers.toml"), format!("[{}]\n{} = \"outside\"\n", first.repository, first.name)).unwrap();
-    let after = status::status(&at.map(), &at.0.join("codezen.answers.toml")).unwrap();
+    std::fs::write(at.0.join("codemozo.answers.toml"), format!("[{}]\n{} = \"outside\"\n", first.repository, first.name)).unwrap();
+    let after = status::status(&at.map(), &at.0.join("codemozo.answers.toml")).unwrap();
     assert_eq!(after.questions.addresses + after.questions.databases + 1, open);
 }

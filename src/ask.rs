@@ -74,7 +74,7 @@ impl Answers {
             let all = settings.iter().map(|(k, v)| (k.clone(), toml::Value::String(v.write()))).collect();
             table.insert(repo.clone(), toml::Value::Table(all));
         }
-        let start = "# Where addresses go that are not in the code. CodeZen reads it when you run `codezen index`.\n\n";
+        let start = "# Where addresses go that are not in the code. CodeMozo reads it when you run `codemozo index`.\n\n";
         std::fs::write(path, format!("{start}{}", toml::to_string(&table)?))
             .with_context(|| format!("cannot write {}", path.display()))
     }
@@ -181,7 +181,7 @@ mod tests {
     fn the_file_keeps_every_answer() {
         let text = "[cargo]\npapers_url = \"document-store/document-desk\"\nweather_url = \"outside\"\n";
         let answers = Answers::parse(text).unwrap();
-        let path = std::env::temp_dir().join(format!("codezen-answers-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("codemozo-answers-{}.toml", std::process::id()));
         answers.save(&path).unwrap();
         assert_eq!(Answers::load(&path).unwrap(), answers);
         std::fs::remove_file(&path).unwrap();

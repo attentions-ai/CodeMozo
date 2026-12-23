@@ -1,4 +1,4 @@
-//! CodeZen reads many repositories together and links every use to what it uses, with proof.
+//! CodeMozo reads many repositories together and links every use to what it uses, with proof.
 
 pub mod ask;
 pub mod breaks;

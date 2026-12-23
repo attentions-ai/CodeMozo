@@ -1,10 +1,10 @@
 //! `check` after an edit: the uses of what a change breaks that the change did not edit, in
 //! every repository. The changes here are invented, in the invented harbor.
 
-use codezen::change::How;
-use codezen::check::{self, Check};
-use codezen::mcp::Server;
-use codezen::{index, store};
+use codemozo::change::How;
+use codemozo::check::{self, Check};
+use codemozo::mcp::Server;
+use codemozo::{index, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,7 +32,7 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-check-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-check-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     let at = Copy(folder);
@@ -46,7 +46,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codezen.answers.toml"), true).unwrap();
+        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
     }
 
     fn file(&self, repository: &str, path: &str) -> PathBuf {
@@ -100,7 +100,7 @@ fn a_use_in_another_repository_that_the_change_leaves_is_listed() {
     assert_eq!(check.left[0].how, How::Parameters);
     assert_eq!(check.left[0].target.name, "Bowline");
     let text = check.text(false);
-    assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 2 uses are not changed.\n"), "{text}");
+    assert!(text.starts_with("CodeMozo check of the change in rope-kit: 1 thing changed so that its uses break. 2 uses are not changed.\n"), "{text}");
     assert!(text.contains("\nfunction Bowline  rope-kit/knot/knot.go:11  PARAMETERS CHANGED\n"), "{text}");
     assert!(text.contains("  in files that the change does not touch\n    rope-app/main.go:35  main\n"), "{text}");
     assert!(text.ends_with("\nIN TESTS\n    rope-kit/knot/knot_test.go:7  TestBowline  uses Bowline\n"), "{text}");
@@ -119,7 +119,7 @@ fn a_change_of_both_sides_leaves_nothing() {
     assert_eq!((check.breaking, check.edited), (1, 2));
     assert!(check.left.is_empty() && check.notes.is_empty(), "{:?} {:?}", places(&check), check.notes);
     let text = check.text(false);
-    assert_eq!(text, "CodeZen check of the change in rope-app, rope-kit: 1 thing changed so that its uses break. Both uses are on lines that the change edits. Nothing is left.\n");
+    assert_eq!(text, "CodeMozo check of the change in rope-app, rope-kit: 1 thing changed so that its uses break. Both uses are on lines that the change edits. Nothing is left.\n");
 
     // The same when the working folder has the change already, as after an edit.
     [KIT, APP, TEST].iter().for_each(|(r, p, old, new)| at.apply(r, p, old, new));
@@ -132,7 +132,7 @@ fn a_change_of_both_sides_leaves_nothing() {
 fn a_use_in_a_changed_file_of_a_repository_with_no_patch_is_not_called_left() {
     let at = copy("unseen");
     // The assistant changed the kit and the app, and asks with the patch of the kit alone, as
-    // `git diff HEAD | codezen check` in the kit gives it.
+    // `git diff HEAD | codemozo check` in the kit gives it.
     let patch = at.patch(KIT.0, KIT.1, KIT.2, KIT.3);
     let app = at.patch(APP.0, APP.1, APP.2, APP.3);
     [KIT, APP].iter().for_each(|(r, p, old, new)| at.apply(r, p, old, new));
@@ -142,7 +142,7 @@ fn a_use_in_a_changed_file_of_a_repository_with_no_patch_is_not_called_left() {
     let unseen: Vec<String> = check.unseen.iter().map(|l| format!("{} {}:{}", l.at.repository, l.at.file, l.at.line)).collect();
     assert_eq!(unseen, ["rope-app main.go:35"]);
     let text = check.text(false);
-    assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 1 use is not changed. 1 use could not be checked.\n"), "{text}");
+    assert!(text.starts_with("CodeMozo check of the change in rope-kit: 1 thing changed so that its uses break. 1 use is not changed. 1 use could not be checked.\n"), "{text}");
     let part = "\nNOT SEEN: 1 use is in a file that changed after the map was made, and rope-app gave no patch. It may be done.\n    rope-app/main.go:35  main\n  Give the patch of rope-app too, after this one.\n";
     assert!(text.contains(part), "{text}");
     assert!(!text.contains("does not touch\n    rope-app"), "{text}");
@@ -160,7 +160,7 @@ fn a_new_name_of_a_route_leaves_its_web_callers_alone() {
     let check = at.check(&at.patch("berths", "app/routes/berth_routes.py", "def book_berth(", "def reserve_berth("));
     assert_eq!(check.breaking, 1);
     assert!(check.left.is_empty() && check.unseen.is_empty(), "{}", check.text(false));
-    assert_eq!(check.text(false), "CodeZen check of the change in berths: 1 thing changed so that its uses break. No use of it that was read breaks.\n");
+    assert_eq!(check.text(false), "CodeMozo check of the change in berths: 1 thing changed so that its uses break. No use of it that was read breaks.\n");
 }
 
 #[test]
@@ -184,9 +184,9 @@ fn a_caller_that_gets_another_type_back_may_break() {
     assert_eq!(places(&check), ["rope-app main.go:35 maybe"]);
     assert_eq!((check.tests_may, check.not_proven), (1, 0));
     let text = check.text(false);
-    assert!(text.starts_with("CodeZen check of the change in rope-kit: 1 thing changed so that its uses break. 1 use that the change did not edit may break.\n"), "{text}");
+    assert!(text.starts_with("CodeMozo check of the change in rope-kit: 1 thing changed so that its uses break. 1 use that the change did not edit may break.\n"), "{text}");
     assert!(text.contains("  may break (gets what it gives back), in files that the change does not touch\n    rope-app/main.go:35  main\n"), "{text}");
-    assert!(text.ends_with("\nTESTS that may break: 1 place. `codezen tests` lists them.\n"), "{text}");
+    assert!(text.ends_with("\nTESTS that may break: 1 place. `codemozo tests` lists them.\n"), "{text}");
 
     // The app now reads the knot in another way, on the line below the call. The change edits the
     // function of the use, so the use is looked at and not listed.
@@ -203,7 +203,7 @@ fn a_change_inside_leaves_nothing_to_do() {
     let check = at.check(&at.patch(KIT.0, KIT.1, "return Knot{Name: \"bowline\"}", "return Knot{Name: \"Bowline\"}"));
     assert_eq!((check.breaking, check.inside), (0, 1));
     assert!(check.left.is_empty());
-    assert_eq!(check.text(false), "CodeZen check of the change in rope-kit: nothing changed in a way that breaks a use. 1 thing changed only inside.\n");
+    assert_eq!(check.text(false), "CodeMozo check of the change in rope-kit: nothing changed in a way that breaks a use. 1 thing changed only inside.\n");
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn the_command_and_the_tool_give_the_same_answer() {
     let file = at.0.join("change.patch");
     std::fs::write(&file, &patch).unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_codezen")).arg("check").args(args).arg("--map").arg(at.map()).current_dir(&at.0).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("check").args(args).arg("--map").arg(at.map()).current_dir(&at.0).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };

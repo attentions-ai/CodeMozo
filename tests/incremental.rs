@@ -1,6 +1,6 @@
 //! An update of the map after an edit must give the very map that reading everything again gives.
 
-use codezen::index;
+use codemozo::index;
 use std::path::{Path, PathBuf};
 
 /// A copy of the invented repositories that a test may change
@@ -26,7 +26,7 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     Copy(folder)

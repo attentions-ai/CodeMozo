@@ -1,12 +1,12 @@
 # Adding a format
 
-This is how to add a file format to CodeZen: a file that is not code but says how code runs, as a `.env` file,
+This is how to add a file format to CodeMozo: a file that is not code but says how code runs, as a `.env` file,
 Docker Compose, Kubernetes or Helm. With Claude Code, type `/add-format <format>` and it walks
 you through these steps. Read `CLAUDE.md` first: its rules hold for every step.
 
 ## What a format gives
 
-CodeZen answers "if I change this, what breaks?". A format helps when its files and the code depend on each
+CodeMozo answers "if I change this, what breaks?". A format helps when its files and the code depend on each
 other. Today that is **settings**: code reads `LOG_LEVEL`, and a file gives it a value. Rename the setting in
 the code, and the file no longer sets it. Rename it in the file, and the code no longer gets it.
 
@@ -162,7 +162,7 @@ There is no compiler that judges settings, so the check is by hand:
 
 1. Pick 5 to 10 public repositories that use your format and read their settings. Ask before you download
    anything. Never build or run what you download.
-2. Build CodeZen's map and list its setting links: `codezen links --kind setting`.
+2. Build CodeMozo's map and list its setting links: `codemozo links --kind setting`.
 3. Check 50 of them by hand: is each one a real read of a setting that this file gives to this code? Then
    look for reads that have no link and should.
 

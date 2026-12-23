@@ -1,7 +1,7 @@
-//! `codezen install` sets CodeZen up in Claude Code and Codex, changes only its own part of the
-//! files that other things share, and `codezen uninstall` leaves them as they were.
+//! `codemozo install` sets CodeMozo up in Claude Code and Codex, changes only its own part of the
+//! files that other things share, and `codemozo uninstall` leaves them as they were.
 
-use codezen::install::{Act, Client, How, Outcome, Place, agent, report, run};
+use codemozo::install::{Act, Client, How, Outcome, Place, agent, report, run};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ impl Drop for Home {
 
 impl Home {
     fn new(test: &str) -> Home {
-        let home = std::env::temp_dir().join(format!("codezen-install-{test}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("codemozo-install-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Home(home)
@@ -30,7 +30,7 @@ impl Home {
             claude: None,
             codex: None,
             path: Vec::new(),
-            program: PathBuf::from(env!("CARGO_BIN_EXE_codezen")),
+            program: PathBuf::from(env!("CARGO_BIN_EXE_codemozo")),
         }
     }
 
@@ -92,37 +92,37 @@ fn it_sets_up_both_tools_and_a_second_time_changes_nothing() {
     let done = run(&place, &BOTH, INSTALL, false);
     assert!(acts(&done[0]).iter().all(|a| a.starts_with("add ")), "{:?}", acts(&done[0]));
     assert_eq!(acts(&done[1]).len(), 7, "{:?}", acts(&done[1]));
-    let program = env!("CARGO_BIN_EXE_codezen");
+    let program = env!("CARGO_BIN_EXE_codemozo");
 
     // Claude Code: the server, the hooks, the skill and the agents, with its own names for the tools
-    let server = &home.json(".claude.json")["mcpServers"]["codezen"];
+    let server = &home.json(".claude.json")["mcpServers"]["codemozo"];
     assert_eq!(server, &json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} }));
     let hooks = &home.json(".claude/settings.json")["hooks"];
     assert_eq!(hooks["PreToolUse"][0]["matcher"], "Edit|MultiEdit|Write");
-    let skill = home.get(".claude/skills/codezen/SKILL.md");
-    assert!(skill.contains("`mcp__codezen__<tool>`") && skill.contains("`codezen-verifier`"), "{skill}");
-    let scout = home.get(".claude/agents/codezen-scout.md");
-    assert!(scout.starts_with("---\nname: codezen-scout\n"), "{scout}");
-    assert!(scout.contains("tools: Read, Grep, Glob, mcp__codezen__status, mcp__codezen__context, mcp__codezen__find, mcp__codezen__breaks\n"));
+    let skill = home.get(".claude/skills/codemozo/SKILL.md");
+    assert!(skill.contains("`mcp__codemozo__<tool>`") && skill.contains("`codemozo-verifier`"), "{skill}");
+    let scout = home.get(".claude/agents/codemozo-scout.md");
+    assert!(scout.starts_with("---\nname: codemozo-scout\n"), "{scout}");
+    assert!(scout.contains("tools: Read, Grep, Glob, mcp__codemozo__status, mcp__codemozo__context, mcp__codemozo__find, mcp__codemozo__breaks\n"));
 
     // Codex: its own TOML, a line in AGENTS.md, the skill where Codex reads skills, and its agents
     let config = home.toml(".codex/config.toml");
-    assert_eq!(config["mcp_servers"]["codezen"]["command"].as_str(), Some(program));
-    assert_eq!(config["mcp_servers"]["codezen"]["env_vars"][0].as_str(), Some("CODEZEN_MAP"));
+    assert_eq!(config["mcp_servers"]["codemozo"]["command"].as_str(), Some(program));
+    assert_eq!(config["mcp_servers"]["codemozo"]["env_vars"][0].as_str(), Some("CODEMOZO_MAP"));
     assert_eq!(config["hooks"]["PreToolUse"][0]["matcher"].as_str(), Some("apply_patch"));
     let pointer = home.get(".codex/AGENTS.md");
-    assert!(pointer.contains("use the `codezen` skill"));
-    // CodeZen reads many languages, so the line that sends Codex to it names none.
+    assert!(pointer.contains("use the `codemozo` skill"));
+    // CodeMozo reads many languages, so the line that sends Codex to it names none.
     assert!(pointer.contains("in any language") && !pointer.contains("Python"), "{pointer}");
-    let skill = home.get(".agents/skills/codezen/SKILL.md");
-    assert!(skill.contains("In Codex the tools come from the `codezen` MCP server.") && skill.contains("`codezen_auditor`"));
-    assert!(!skill.contains("mcp__codezen__") && !skill.contains("codezen-"), "{skill}");
-    let scout = home.toml(".codex/agents/codezen-scout.toml");
-    assert_eq!(scout["name"].as_str(), Some("codezen_scout"));
+    let skill = home.get(".agents/skills/codemozo/SKILL.md");
+    assert!(skill.contains("In Codex the tools come from the `codemozo` MCP server.") && skill.contains("`codemozo_auditor`"));
+    assert!(!skill.contains("mcp__codemozo__") && !skill.contains("codemozo-"), "{skill}");
+    let scout = home.toml(".codex/agents/codemozo-scout.toml");
+    assert_eq!(scout["name"].as_str(), Some("codemozo_scout"));
     let instructions = scout["developer_instructions"].as_str().unwrap();
     assert!(instructions.starts_with("Level: quick.") && instructions.contains("such as `rg`"), "{instructions}");
     assert!(!instructions.contains("Read, Grep and Glob"), "{instructions}");
-    assert!(agent(Client::Codex, "auditor").unwrap().contains("name = \"codezen_auditor\""));
+    assert!(agent(Client::Codex, "auditor").unwrap().contains("name = \"codemozo_auditor\""));
 
     // Again: everything is as it should be, and no file changes
     let before = home.all();
@@ -146,7 +146,7 @@ fn the_hook_that_it_writes_runs() {
         .args(["-c", command.as_str().unwrap()])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .env_remove("CODEZEN_MAP")
+        .env_remove("CODEMOZO_MAP")
         .spawn()
         .unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), event.as_bytes()).unwrap();
@@ -192,48 +192,48 @@ fn a_table_that_codex_adds_inside_its_part_is_kept() {
     home.put(".codex/config.toml", "model = \"gpt-5\"\n");
     let place = home.place();
     run(&place, &[Client::Codex], INSTALL, false);
-    // Codex adds a table after the last one, which is in CodeZen's part.
-    let text = home.get(".codex/config.toml").replace("# <<< codezen <<<", "[projects.\"/work\"]\ntrust_level = \"trusted\"\n# <<< codezen <<<");
+    // Codex adds a table after the last one, which is in CodeMozo's part.
+    let text = home.get(".codex/config.toml").replace("# <<< codemozo <<<", "[projects.\"/work\"]\ntrust_level = \"trusted\"\n# <<< codemozo <<<");
     home.put(".codex/config.toml", &text);
-    assert_eq!(acts(&run(&place, &[Client::Codex], INSTALL, false)[0])[0], "update the codezen MCP server");
+    assert_eq!(acts(&run(&place, &[Client::Codex], INSTALL, false)[0])[0], "update the codemozo MCP server");
     let config = home.toml(".codex/config.toml");
     assert_eq!(config["projects"]["/work"]["trust_level"].as_str(), Some("trusted"));
-    assert!(config["mcp_servers"].get("codezen").is_some());
+    assert!(config["mcp_servers"].get("codemozo").is_some());
     run(&place, &[Client::Codex], UNINSTALL, false);
     assert_eq!(home.get(".codex/config.toml"), "model = \"gpt-5\"\n\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n");
 }
 
 #[test]
-fn files_that_somebody_edited_or_that_codezen_did_not_write_are_left_alone() {
+fn files_that_somebody_edited_or_that_codemozo_did_not_write_are_left_alone() {
     let home = Home::new("alone");
     let place = home.place();
-    home.put(".claude.json", r#"{"mcpServers": {"codezen": {"command": "npx", "args": ["other"]}}}"#);
-    home.put(".claude/agents/codezen-auditor.md", "---\nname: codezen-auditor\n---\nMine\n");
+    home.put(".claude.json", r#"{"mcpServers": {"codemozo": {"command": "npx", "args": ["other"]}}}"#);
+    home.put(".claude/agents/codemozo-auditor.md", "---\nname: codemozo-auditor\n---\nMine\n");
     let done = run(&place, &[Client::ClaudeCode], INSTALL, false);
-    assert!(matches!(find(&done[0], "the codezen MCP server"), Act::Skip(why) if why.contains("--force replaces it")));
-    assert!(matches!(find(&done[0], "the codezen-auditor agent"), Act::Skip(_)));
-    assert_eq!(home.json(".claude.json")["mcpServers"]["codezen"]["command"], "npx");
-    assert_eq!(home.get(".claude/agents/codezen-auditor.md"), "---\nname: codezen-auditor\n---\nMine\n");
+    assert!(matches!(find(&done[0], "the codemozo MCP server"), Act::Skip(why) if why.contains("--force replaces it")));
+    assert!(matches!(find(&done[0], "the codemozo-auditor agent"), Act::Skip(_)));
+    assert_eq!(home.json(".claude.json")["mcpServers"]["codemozo"]["command"], "npx");
+    assert_eq!(home.get(".claude/agents/codemozo-auditor.md"), "---\nname: codemozo-auditor\n---\nMine\n");
 
-    // Somebody edits the skill: it stays, also when CodeZen is taken out.
-    let skill = ".claude/skills/codezen/SKILL.md";
+    // Somebody edits the skill: it stays, also when CodeMozo is taken out.
+    let skill = ".claude/skills/codemozo/SKILL.md";
     home.put(skill, &format!("{}\nMy note\n", home.get(skill)));
-    assert!(matches!(find(&run(&place, &[Client::ClaudeCode], INSTALL, false)[0], "the codezen skill"), Act::Skip(_)));
+    assert!(matches!(find(&run(&place, &[Client::ClaudeCode], INSTALL, false)[0], "the codemozo skill"), Act::Skip(_)));
     let out = run(&place, &[Client::ClaudeCode], UNINSTALL, false);
-    assert!(matches!(find(&out[0], "the codezen skill"), Act::Skip(why) if why.contains("--force removes it")));
-    // A server and a file that codezen did not write are never taken out.
-    assert!(matches!(find(&out[0], "the codezen MCP server"), Act::Skip(_)));
+    assert!(matches!(find(&out[0], "the codemozo skill"), Act::Skip(why) if why.contains("--force removes it")));
+    // A server and a file that codemozo did not write are never taken out.
+    assert!(matches!(find(&out[0], "the codemozo MCP server"), Act::Skip(_)));
     assert!(home.get(skill).ends_with("My note\n"));
-    assert!(home.0.join(".claude/agents/codezen-auditor.md").exists());
+    assert!(home.0.join(".claude/agents/codemozo-auditor.md").exists());
 
     // --force replaces them, and removes the edited skill.
     let forced = run(&place, &[Client::ClaudeCode], force(INSTALL), false);
-    assert_eq!(find(&forced[0], "the codezen MCP server"), &Act::Update);
-    assert!(home.get(".claude/agents/codezen-auditor.md").contains("Made by codezen install"));
+    assert_eq!(find(&forced[0], "the codemozo MCP server"), &Act::Update);
+    assert!(home.get(".claude/agents/codemozo-auditor.md").contains("Made by codemozo install"));
     home.put(skill, &format!("{}\nMy note\n", home.get(skill)));
     run(&place, &[Client::ClaudeCode], force(UNINSTALL), false);
     assert!(!home.0.join(".claude/skills").exists());
-    assert!(home.json(".claude.json")["mcpServers"].get("codezen").is_none());
+    assert!(home.json(".claude.json")["mcpServers"].get("codemozo").is_none());
 }
 
 #[test]
@@ -290,8 +290,8 @@ fn it_finds_the_tools_that_are_on_this_computer() {
 #[test]
 fn the_command_takes_tools_by_name() {
     let home = Home::new("command");
-    let codezen = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_codezen"))
+    let codemozo = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_codemozo"))
             .args(args)
             .env("HOME", &home.0)
             .env_remove("CODEX_HOME")
@@ -299,16 +299,16 @@ fn the_command_takes_tools_by_name() {
             .output()
             .unwrap()
     };
-    let plan = codezen(&["install", "--clients", "codex", "--plan"]);
+    let plan = codemozo(&["install", "--clients", "codex", "--plan"]);
     assert!(plan.status.success());
     let said = String::from_utf8_lossy(&plan.stdout);
-    assert!(said.contains("Codex\n  add     the codezen MCP server") && !said.contains("Claude"), "{said}");
+    assert!(said.contains("Codex\n  add     the codemozo MCP server") && !said.contains("Claude"), "{said}");
     assert!(!Path::new(&home.0).join(".codex").exists());
-    let wrong = codezen(&["install", "--clients", "cursor"]);
+    let wrong = codemozo(&["install", "--clients", "cursor"]);
     assert!(!wrong.status.success());
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("no tool is named cursor"));
     // With no tool on the computer, it says so.
-    let none = Command::new(env!("CARGO_BIN_EXE_codezen"))
+    let none = Command::new(env!("CARGO_BIN_EXE_codemozo"))
         .arg("install")
         .env("HOME", &home.0)
         .env("PATH", "")

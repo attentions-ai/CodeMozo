@@ -21,7 +21,7 @@ for r in "$@"; do
     ref=$(git ls-remote "https://github.com/$repo" HEAD | cut -f1); [ -n "$ref" ] || ref=HEAD
   fi
   t=$(mktemp -d)
-  curl -sfL -A "codezen-corpus" "https://codeload.github.com/$repo/tar.gz/$ref" | tar xz --no-same-owner -C "$t"
+  curl -sfL -A "codemozo-corpus" "https://codeload.github.com/$repo/tar.gz/$ref" | tar xz --no-same-owner -C "$t"
   top=$(ls "$t"); mv "$t/$top" "$dir/$n"; rmdir "$t"
   echo "$repo $ref $(du -sk "$dir/$n" | cut -f1) KB" >> "$dir/SOURCES"
 done

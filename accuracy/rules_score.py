@@ -1,4 +1,4 @@
-"""Scores the call links of CodeZen, Graphify and CBM for a language that has no judge that knows types.
+"""Scores the call links of CodeMozo, Graphify and CBM for a language that has no judge that knows types.
 
     python3 -I rules_score.py <language> <corpus folder> <results folder>
 
@@ -25,7 +25,7 @@ and by the hand checks.
 
 Environment, all optional:
   SHEET=<file>       write a sample of each tool's unclear links, without the tools' names, to check by hand
-  SHEET_TOOLS=...    the tools to sample, as CodeZen,Graphify,CBM
+  SHEET_TOOLS=...    the tools to sample, as CodeMozo,Graphify,CBM
   PER=n              how many links of each tool to sample (12), or to print with MISSED (10)
   LABELS=<file>      the hand checks: one line per link, its key from the sheet, a tab, right or wrong
   JSON=<file>        write the totals as JSON
@@ -57,7 +57,7 @@ def text(f, n):
     return ls[n - 1] if 0 < n <= len(ls) else ""
 
 def short(label, arity=False):
-    """`arity`: the name may end in how many arguments it takes, as CodeZen's Elixir `f/2`"""
+    """`arity`: the name may end in how many arguments it takes, as CodeMozo's Elixir `f/2`"""
     s = str(label).strip(".()").split("(")[0]
     if LANG == "objc":
         # `-spin:`, `+policyWithMode:`, `-[Winch spin:]`: the first part of the selector
@@ -71,11 +71,11 @@ defs = defaultdict(set)      # (file, name) -> lines, from every tool
 calls = defaultdict(set)     # tool -> {(file, line, name, target file, target line)}
 quals = {}                   # (file, line) -> qualified names that tools give the definition
 
-# ---------- CodeZen ----------
+# ---------- CodeMozo ----------
 db = sqlite3.connect(f"file:{R}/cz.db?immutable=1", uri=True) if os.path.exists(f"{R}/cz.db") else None
 for l in json.load(open(f"{R}/cz.json")):
     if l["kind"] == "call" and mine(l["from"]):
-        calls["CodeZen"].add((l["from"], l["line"], short(l["name"], LANG == "elixir"), l["to"], l.get("to_line", 0)))
+        calls["CodeMozo"].add((l["from"], l["line"], short(l["name"], LANG == "elixir"), l["to"], l.get("to_line", 0)))
         quals.setdefault((l["to"], l.get("to_line", 0)), set()).add(l["name"])
 
 # ---------- Graphify ----------
@@ -112,7 +112,7 @@ for s, t, props in cb.execute("select source_id,target_id,properties from edges 
     if mine(ff) and p.get("line") and tf:
         calls["CBM"].add((ff, p["line"], tn, tf, tl))
 
-# CodeZen's own definitions count too: every tool's view of what is defined is pooled.
+# CodeMozo's own definitions count too: every tool's view of what is defined is pooled.
 if db:
     q = "select r.name || '/' || f.path, s.line, s.name from symbol s join file f on f.id = s.file join repository r on r.id = f.repository where s.kind != 'module'"
     for path, line, name in db.execute(q):
@@ -333,7 +333,7 @@ print(f"{LANG}: {len({c[0] for cs in calls.values() for c in cs})} files with ca
 inside_truth = {u for u, ts in truth.items() if any(t[0] == u[0] for t in ts)}
 print(f"  {'tool':9} {'calls':>6} {'inside':>7} {'leave':>6} {'right':>6} {'wrong':>6} {'unclear':>8} {'wrong %':>8} {'recall in':>9} {'recall all':>10} {'est. wrong':>10}")
 out = {}
-for tool in ("CodeZen", "Graphify", "CBM"):
+for tool in ("CodeMozo", "Graphify", "CBM"):
     cs = calls.get(tool, set())
     v = Counter(verdicts[c][0] for c in cs)
     inside = sum(c[0] == c[3] for c in cs)
@@ -374,7 +374,7 @@ if os.environ.get("SHEET"):
     random.seed(7)
     n = int(os.environ.get("PER", "12"))
     picked = set()
-    for tool in os.environ.get("SHEET_TOOLS", "CodeZen,Graphify,CBM").split(","):
+    for tool in os.environ.get("SHEET_TOOLS", "CodeMozo,Graphify,CBM").split(","):
         todo = sorted(c for c in calls.get(tool, ()) if verdicts[c][0] == "unclear" and key(c) not in labels)
         picked.update(random.sample(todo, min(n, len(todo))))
     picked = sorted(picked)

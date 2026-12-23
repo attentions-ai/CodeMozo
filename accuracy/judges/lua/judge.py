@@ -15,7 +15,7 @@ Nothing that the corpus holds runs:
   `noice.nvim/lua/noice/source/notify.lua`. Neovim's own API, `vim`, is not in the corpus: its uses
   have no meaning.
 
-LuaLS says where a name is defined. This script names those places as CodeZen names them, so that
+LuaLS says where a name is defined. This script names those places as CodeMozo names them, so that
 score.py can find them by their line and their last name:
 
 - `function Boat.new()` and `function Boat:weigh()` are `Boat.new` and `Boat.weigh`. A function in a
@@ -27,7 +27,7 @@ score.py can find them by their line and their last name:
   class library makes with `local Buoy = Object("Buoy")`, is a `class` when the file gives it
   functions, and a `variable` when the file returns it.
 - A table of a class that gets functions, as `M.position = {}` with `M.position.save = function`, is
-  a class inside it, `M.position`, as CodeZen reads it. Its functions are `M.position.save`.
+  a class inside it, `M.position`, as CodeMozo reads it. Its functions are `M.position.save`.
 - A field is `Class.name`, at the first place that sets it: `Class.name = ...` at the top of the file,
   a key of the table, `self.name = ...` in a function of the class, a key of a table that `setmetatable`
   makes an object of the class, or a `---@field`. LuaLS gives every place that sets a field: they are all
@@ -69,7 +69,7 @@ CODE = f"{WORK}/code"
 LUALS = os.environ.get("LUALS", "/opt/luals/bin/lua-language-server")
 WINDOW = int(os.environ.get("WINDOW", "64"))
 PARSER = Parser(Language(tree_sitter_lua.language()))
-# CodeZen leaves out larger files, as made by a tool.
+# CodeMozo leaves out larger files, as made by a tool.
 LARGE = 1 << 20
 
 SETTINGS = {

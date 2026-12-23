@@ -1,5 +1,5 @@
-name: codezen_judge_dart
-description: What the Dart analyzer says each name means, to measure CodeZen.
+name: codemozo_judge_dart
+description: What the Dart analyzer says each name means, to measure CodeMozo.
 publish_to: none
 
 environment:

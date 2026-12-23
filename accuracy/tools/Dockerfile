@@ -1,17 +1,17 @@
-# The image with the three tools that maps.sh compares: CodeZen, built from this repository,
+# The image with the three tools that maps.sh compares: CodeMozo, built from this repository,
 # Graphify 0.9.130 from PyPI, and codebase-memory-mcp 0.13.0 from its GitHub release.
 #
-# Build it from the top folder of this repository, with the commit of CodeZen you want to measure:
-#   docker build -f accuracy/tools/Dockerfile -t codezen-accuracy-tools .
+# Build it from the top folder of this repository, with the commit of CodeMozo you want to measure:
+#   docker build -f accuracy/tools/Dockerfile -t codemozo-accuracy-tools .
 # For the database code, Graphify was run with its optional grammar for SQL:
-#   docker build -f accuracy/tools/Dockerfile --build-arg GRAPHIFY_SQL=1 -t codezen-accuracy-tools-sql .
+#   docker build -f accuracy/tools/Dockerfile --build-arg GRAPHIFY_SQL=1 -t codemozo-accuracy-tools-sql .
 #
-# The two base images are on the same Debian release, so that CodeZen runs in the second one.
+# The two base images are on the same Debian release, so that CodeMozo runs in the second one.
 
-FROM rust:1-bookworm AS codezen
+FROM rust:1-bookworm AS codemozo
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked && cp target/release/codezen /codezen
+RUN cargo build --release --locked && cp target/release/codemozo /codemozo
 
 FROM python:3.12-slim-bookworm
 ARG GRAPHIFY=0.9.130
@@ -32,6 +32,6 @@ RUN set -e; arch=${TARGETARCH:-$(dpkg --print-architecture)}; \
     find . -type f -name codebase-memory-mcp -exec install -m 755 {} /usr/local/bin/codebase-memory-mcp \; ; \
     test -x /usr/local/bin/codebase-memory-mcp; \
     cd / && rm -rf /tmp/cbm
-COPY --from=codezen /codezen /usr/local/bin/codezen
+COPY --from=codemozo /codemozo /usr/local/bin/codemozo
 RUN useradd -m u
 USER u

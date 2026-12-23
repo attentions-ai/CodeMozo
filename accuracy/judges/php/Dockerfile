@@ -2,7 +2,7 @@
 # reads the code with static reflection. judge.neon loads no bootstrap or autoload file of the code it
 # reads, so none of that code runs. Composer installs only PHPStan, with scripts and plugins off.
 # The code must be mounted at /corpus: judge.neon and Judge.php use that path.
-# Build: docker build -t codezen-judge-php judges/php
+# Build: docker build -t codemozo-judge-php judges/php
 FROM php:8.3-cli
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /judge

@@ -1,6 +1,6 @@
 # The Java judge: javac parses and type-checks only. Judge.java gives javac `-proc:none`, so no
 # annotation processor of the code it reads ever runs. Keep that option.
-# Build: docker build -t codezen-judge-java judges/java
+# Build: docker build -t codemozo-judge-java judges/java
 FROM eclipse-temurin:21-jdk
 WORKDIR /judge
 COPY Judge.java ./

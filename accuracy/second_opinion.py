@@ -1,14 +1,14 @@
-"""Compare CodeZen's calls with Jedi, a separate tool that also works out Python types.
+"""Compare CodeMozo's calls with Jedi, a separate tool that also works out Python types.
 
 pip install jedi
-codezen links --kind call > links.json
+codemozo links --kind call > links.json
 python second_opinion.py FOLDER links.json [--only PREFIX] [--sample 4000] [--show 20]
 
 It picks calls at random and asks Jedi where each one goes. Jedi is not always right, and it stays
-silent more often than CodeZen. So this is no score: it finds the places worth checking by hand.
+silent more often than CodeMozo. So this is no score: it finds the places worth checking by hand.
 
 agree      both name the same function or class
-only jedi  CodeZen has no link there
+only jedi  CodeMozo has no link there
 differ     they name different ones
 only here  Jedi does not know
 """

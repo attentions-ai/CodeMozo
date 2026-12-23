@@ -4,7 +4,7 @@
 # /ra.json keeps rust-analyzer from running any code it reads: build scripts and proc macros are off,
 # and so is `cargo check`. Keep these settings.
 #
-# Build: docker build -t codezen-judge-rust judges/rust
+# Build: docker build -t codemozo-judge-rust judges/rust
 FROM rust:1-slim
 RUN rustup component add rust-analyzer rust-src
 RUN printf '{"cargo":{"buildScripts":{"enable":false},"features":[]},"procMacro":{"enable":false},"checkOnSave":false}\n' > /ra.json

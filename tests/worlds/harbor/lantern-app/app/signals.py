@@ -13,7 +13,7 @@ def fetch_tides():
     return httpx.get(f"{settings.tide_table_url}/today").json()  # => ref app/config.py::settings; field app/config.py::Settings.tide_table_url
 
 
-# The pilots' service has no route that CodeZen reads, but its contract says what it answers.
+# The pilots' service has no route that CodeMozo reads, but its contract says what it answers.
 def fetch_boardings(pilot_id: int):
     return httpx.get(f"{settings.pilot_url}/v2/pilots/{pilot_id}/boardings").json()  # => ref app/config.py::settings; field app/config.py::Settings.pilot_url; web pilot-api:api/swagger.json::GET /pilots/{pilotId}/boardings
 

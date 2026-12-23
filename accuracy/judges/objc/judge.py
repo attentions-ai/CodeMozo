@@ -55,7 +55,7 @@ MAKERS = {"alloc", "new", "allocWithZone:"}
 
 
 def files_of(repo):
-    """The files of a repository. A link to another file is not read: CodeZen reads none."""
+    """The files of a repository. A link to another file is not read: CodeMozo reads none."""
     out = []
     for d, ds, fs in os.walk(f"{ROOT}/{repo}"):
         ds[:] = [x for x in ds if x not in SKIP]

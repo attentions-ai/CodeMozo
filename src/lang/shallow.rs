@@ -1,4 +1,4 @@
-//! The shallow tier: languages that CodeZen reads only for what each file defines, what it
+//! The shallow tier: languages that CodeMozo reads only for what each file defines, what it
 //! imports, and the calls that stay inside the file. A call that leaves the file is reported as
 //! unknown, never guessed by name.
 //!

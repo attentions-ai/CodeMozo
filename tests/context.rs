@@ -1,10 +1,10 @@
 //! One answer with what an assistant needs before it edits, inside a limit of size. The code is
 //! the invented harbor.
 
-use codezen::breaks::Change;
-use codezen::context::{self, Ask, Context};
-use codezen::mcp::Server;
-use codezen::{index, store};
+use codemozo::breaks::Change;
+use codemozo::context::{self, Ask, Context};
+use codemozo::mcp::Server;
+use codemozo::{index, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,11 +31,11 @@ fn copy_all(from: &Path, to: &Path) {
 }
 
 fn copy(test: &str) -> Copy {
-    let folder = std::env::temp_dir().join(format!("codezen-context-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-context-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     let at = Copy(folder);
-    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codezen.answers.toml"), true).unwrap();
+    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codemozo.answers.toml"), true).unwrap();
     at
 }
 
@@ -45,7 +45,7 @@ impl Copy {
     }
 
     fn ask(&self, ask: Ask) -> Context {
-        context::context(&store::open(&self.map()).unwrap(), &Ask { here: &self.0, ..ask }, "Run `codezen index` again").unwrap()
+        context::context(&store::open(&self.map()).unwrap(), &Ask { here: &self.0, ..ask }, "Run `codemozo index` again").unwrap()
     }
 }
 
@@ -70,7 +70,7 @@ fn one_answer_holds_the_definition_the_uses_the_tests_and_what_is_not_proven() {
         "bollard-app/app/yard.py:5  tie calls splice\n    4  def tie(rope):\n    5      return splice(rope, 2)",
         "\nKEEPS WORKING: 1 use that names it and does not call it\n",
         "\nREACHED THROUGH THESE: 2 places in 1 repository may behave differently\n",
-        "\nTESTS that reach it: 3. CodeZen lists them and never runs them\n",
+        "\nTESTS that reach it: 3. CodeMozo lists them and never runs them\n",
         "bollard-kit/tests/test_ropes.py:5  test_splice calls splice\n",
         "bollard-app/tests/test_yard.py:5  test_tie -> tie -> splice\n",
         "run with: `make test`  (bollard-app/Makefile:5: pytest tests)\n",
@@ -177,7 +177,7 @@ fn what_is_tied_to_it_and_an_old_map_are_said() {
 fn the_command_and_the_tool_give_the_same_context() {
     let at = copy("same");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_codezen")).arg("context").args(args).arg("--map").arg(at.map()).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("context").args(args).arg("--map").arg(at.map()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
@@ -197,7 +197,7 @@ fn the_command_and_the_tool_give_the_same_context() {
     };
     let (tool, failed) = call(json!({ "name": "splice", "change": "parameters", "limit": 600 }));
     assert!(!failed, "{tool}");
-    assert_eq!(tool, text.replace("Run `codezen index` again", "Run the `index` tool again"));
+    assert_eq!(tool, text.replace("Run `codemozo index` again", "Run the `index` tool again"));
     // A name that means several things is asked for again, and nothing is guessed.
     let (tool, failed) = call(json!({ "name": "BerthService.get" }));
     assert!(failed && tool.contains("can be any of these") && tool.contains("berths/app/service/berth_service.py::BerthService.get"), "{tool}");
@@ -218,7 +218,7 @@ fn the_command_and_the_tool_give_the_same_context() {
     assert!(short.contains("\nDEFINITION  bollard-kit/bollard_kit/ropes.py:2-3\n") && short.contains("The limit is 1500.") && long.contains("The limit is 4000."), "{short}");
     assert!(short.len() < long.len(), "{} and {}", short.len(), long.len());
     let (tool, _) = call(json!({ "name": "splice" }));
-    assert_eq!(tool, short.replace("Run `codezen index` again", "Run the `index` tool again"));
+    assert_eq!(tool, short.replace("Run `codemozo index` again", "Run the `index` tool again"));
     let (tool, _) = call(json!({ "name": "splice", "code": true }));
-    assert_eq!(tool, long.replace("Run `codezen index` again", "Run the `index` tool again"));
+    assert_eq!(tool, long.replace("Run `codemozo index` again", "Run the `index` tool again"));
 }

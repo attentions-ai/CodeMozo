@@ -1,12 +1,12 @@
 # Accuracy
 
-How many of the real uses CodeZen links, and how many of its links are wrong, measured on public code. The same
+How many of the real uses CodeMozo links, and how many of its links are wrong, measured on public code. The same
 measurement was run on two other tools that map code, [Graphify](https://github.com/Graphify-Labs/graphify) and
 [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) (CBM below).
 
 ## How it was measured
 
-- **When.** December 2026, with CodeZen 0.1.0 (commit `7274100`), Graphify 0.9.130 and codebase-memory-mcp 0.13.0.
+- **When.** December 2026, with CodeMozo 0.1.0 (commit `7274100`), Graphify 0.9.130 and codebase-memory-mcp 0.13.0.
 - **What.** 193 public repositories in 31 languages, listed [at the end](#the-repositories). The repositories of a
   language are read together, as one folder. Graphify and CBM can also read each repository alone and then join the
   maps, but that found no links between repositories, so their one-folder result is shown.
@@ -16,7 +16,7 @@ measurement was run on two other tools that map code, [Graphify](https://github.
 - **Wrong** is the share of a tool's links, among those the judge can decide, that point somewhere else. It is
   counted on a sample of each tool's links.
 - **Inside** a repository and **between** repositories are counted apart, because finding what breaks in other
-  repositories is what CodeZen is for.
+  repositories is what CodeMozo is for.
 - One scorer reads the output of all three tools. Graphify and CBM start a method at its first line, which can be
   an attribute or a comment above it, and the scorer allows for that, so they are not marked down for it.
 
@@ -35,11 +35,11 @@ measurement was run on two other tools that map code, [Graphify](https://github.
 | Ruby | 16 | Sorbet |
 | C | 9 | libclang |
 | C++ | 7 | libclang |
-| PowerBuilder | 8 | A resolver written only for this test, with its own reader of `.pbl` libraries. It shares no code with CodeZen. |
+| PowerBuilder | 8 | A resolver written only for this test, with its own reader of `.pbl` libraries. It shares no code with CodeMozo. |
 
 ## Calls
 
-Each cell is CodeZen / Graphify / CBM.
+Each cell is CodeMozo / Graphify / CBM.
 
 | Language | Uses inside | Found inside | Uses between | Found between | Wrong inside | Wrong between |
 |---|---:|---|---:|---|---|---|
@@ -62,11 +62,11 @@ A dash means there was nothing to count: the tool made no such links, or no call
 repositories. A sample of fewer than 20 links is shown as a count. Graphify and CBM read no PowerBuilder, and Graphify
 reads Apex only as text.
 
-Over all 14 languages, the judged links between repositories that were wrong: CodeZen 5 of 2,342, Graphify 190 of 737, CBM 1,408 of 2,530.
+Over all 14 languages, the judged links between repositories that were wrong: CodeMozo 5 of 2,342, Graphify 190 of 737, CBM 1,408 of 2,530.
 
 ## Fields
 
-Reads and writes of the fields and properties of a class, where the judge names them. Each cell is CodeZen /
+Reads and writes of the fields and properties of a class, where the judge names them. Each cell is CodeMozo /
 Graphify / CBM.
 
 | Language | Found inside | Found between | Wrong |
@@ -79,7 +79,7 @@ Graphify / CBM.
 
 ## Imports
 
-Imports of a function or class, where the judge names them. Each cell is CodeZen / Graphify / CBM.
+Imports of a function or class, where the judge names them. Each cell is CodeMozo / Graphify / CBM.
 
 | Language | Found inside | Found between |
 |---|---|---|
@@ -90,17 +90,17 @@ Imports of a function or class, where the judge names them. Each cell is CodeZen
 | PHP | 100 / 100 / 94.4 | 99.5 / 100 / 84.1 |
 | Rust | 97.8 / 75.0 / 85.7 | 99.2 / 56.5 / 77.1 |
 
-Graphify finds two more PHP imports between repositories than CodeZen does.
+Graphify finds two more PHP imports between repositories than CodeMozo does.
 
 ## Lighter support
 
 These 17 languages have no judge that knows types, so a rule decides each link where the code gives one clear
-answer. The links it could not decide were sampled, about 20 of CodeZen's and 8 of each other tool's per language,
+answer. The links it could not decide were sampled, about 20 of CodeMozo's and 8 of each other tool's per language,
 and checked by hand without knowing which tool made them: 516 links. **Wrong** is an estimate: the links the rule
 found wrong, plus the share found wrong by hand times the links the rule could not decide. A 0 means that none of the
 checked links was wrong.
 
-**All** counts the calls that leave the file too. Each cell is CodeZen / Graphify / CBM.
+**All** counts the calls that leave the file too. Each cell is CodeMozo / Graphify / CBM.
 
 | Language | Found inside | Found, all | Wrong |
 |---|---|---|---|
@@ -123,15 +123,15 @@ checked links was wrong.
 | F# | 98.2 / - / 59.2 | 97.4 / - / 56.4 | 0 / - / 6.7% |
 
 Graphify reads none of Haskell, OCaml, R, Dart, Erlang, Elm and F#. In Swift CBM links more of all calls than
-CodeZen, but about a quarter of its Swift links are wrong.
+CodeMozo, but about a quarter of its Swift links are wrong.
 
 ## Databases
 
 Links from SQL to the table it uses, and from a foreign key to the table it points to.
 
 - **The judge** is a checker written only for this test. It reads SQL with [sqlglot](https://github.com/tobymao/sqlglot),
-  a parser of SQL that CodeZen does not use, Python with Python's own parser, and the strings and model annotations of
-  C#, Java and TypeScript with a scanner of its own. It shares no code with CodeZen. It follows the same rules for
+  a parser of SQL that CodeMozo does not use, Python with Python's own parser, and the strings and model annotations of
+  C#, Java and TypeScript with a scanner of its own. It shares no code with CodeMozo. It follows the same rules for
   which table a name means, given in [the design](design.md#databases), so it checks the reading, not the rules.
 - **The code**, listed [at the end](#the-repositories):
   - **CKAN**: CKAN and nine of its extensions, with the FastAPI full-stack template. Python with SQLAlchemy and
@@ -143,7 +143,7 @@ Links from SQL to the table it uses, and from a foreign key to the table it poin
 - **Found** counts the uses the judge names. CBM keeps no line for its table links, so all three
   tools are also counted by file and table: a tool finds a use when it links that file to that table.
 
-Each cell is CodeZen / Graphify / CBM. Graphify was run with its optional grammar for SQL.
+Each cell is CodeMozo / Graphify / CBM. Graphify was run with its optional grammar for SQL.
 
 | Code | Uses | Found at the line | Found by file and table |
 |---|---:|---|---|
@@ -151,13 +151,13 @@ Each cell is CodeZen / Graphify / CBM. Graphify was run with its optional gramma
 | Sample databases | 704 | 99.1 / 10.5 / - | 100 / 17.2 / 88.2 |
 | Models | 474 | 100 / 1.1 / - | 100 / 9.4 / 24.5 |
 
-- **Between repositories.** In CKAN, 47 uses go from an extension to a table that CKAN defines. CodeZen links all
+- **Between repositories.** In CKAN, 47 uses go from an extension to a table that CKAN defines. CodeMozo links all
   of them to that table.
 - **Wrong.** The judge cannot read every statement, such as SQL written for one database system only, so it cannot
-  decide all of CodeZen's links. Those it could not decide were checked by hand: all 32 in CKAN, and 30 in the
+  decide all of CodeMozo's links. Those it could not decide were checked by hand: all 32 in CKAN, and 30 in the
   sample databases and 25 in the models code, picked at random. None was wrong.
-- **Missed.** The 6 uses CodeZen misses are `CREATE TABLE ... PARTITION OF payment` in pagila: the grammar of SQL
-  that CodeZen uses drops the name of the parent table.
+- **Missed.** The 6 uses CodeMozo misses are `CREATE TABLE ... PARTITION OF payment` in pagila: the grammar of SQL
+  that CodeMozo uses drops the name of the parent table.
 - **Only SQL files.** Graphify and CBM linked tables only from `.sql` files here, not from SQL in the code or from
   model classes.
 
@@ -168,10 +168,10 @@ Links from SQL to the column it names, in a table that `CREATE TABLE`, a migrati
 - **The judge** reads the `.sql` files of the sample databases with sqlglot, takes the columns of each table from
   `CREATE TABLE`, and asks sqlglot's scopes which table each column of a query is in. It names 728 uses of a
   column of a known table.
-- **Found.** CodeZen links 644 of them (88.5%) to the right column at their line. All 84 it misses are in one
+- **Found.** CodeMozo links 644 of them (88.5%) to the right column at their line. All 84 it misses are in one
   file, the yugabytedb schema of sakila, which writes the key of each table before its columns. The grammar of
-  SQL that CodeZen uses loses the columns after it.
-- **Wrong.** The judge could decide 677 of CodeZen's 1,343 column links there. None was wrong. The rest are in
+  SQL that CodeMozo uses loses the columns after it.
+- **Wrong.** The judge could decide 677 of CodeMozo's 1,343 column links there. None was wrong. The rest are in
   statements it cannot read, such as stored procedures.
 - **Checked by hand.** Of 80 column links picked at random in CKAN and in the models code, 3 were wrong: a
   subquery that read a temporary table made by `CREATE TABLE ... AS`, and two queries linked to every model of
@@ -182,12 +182,12 @@ Links from SQL to the column it names, in a table that `CREATE TABLE`, a migrati
 
 ## Where the others are ahead
 
-- **More languages.** Graphify reads about 40 and CBM lists about 165. CodeZen reads 31.
-- **AI assistants.** Both are made to be asked by AI assistants. CodeZen does not offer that yet.
-- **After a change.** Both update their map. CodeZen reads all the code again: the 570,000 lines of the Java
+- **More languages.** Graphify reads about 40 and CBM lists about 165. CodeMozo reads 31.
+- **AI assistants.** Both are made to be asked by AI assistants. CodeMozo does not offer that yet.
+- **After a change.** Both update their map. CodeMozo reads all the code again: the 570,000 lines of the Java
   repositories take 6 seconds on a laptop.
 - **More than code.** They also read documents or infrastructure files.
-- **Windows and install.** Both run on Windows and install without a compiler. CodeZen has not been tried on
+- **Windows and install.** Both run on Windows and install without a compiler. CodeMozo has not been tried on
   Windows, and it is built from source.
 
 ## The repositories

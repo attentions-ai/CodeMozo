@@ -60,7 +60,7 @@ def descriptors(sym):
 
 
 def clean_type(t):
-    """The name CodeZen gives the type of an impl block: `Fat<V, 1>` is Fat, `&'a [u8]` is [u8]"""
+    """The name CodeMozo gives the type of an impl block: `Fat<V, 1>` is Fat, `&'a [u8]` is [u8]"""
     t = t.strip("`").strip()
     changed = True
     while changed:
@@ -79,7 +79,7 @@ INLINE = set()  # (package, module path) of each module written inside a file, a
 
 
 def qual(sym):
-    """`Type.method` as CodeZen names it: the modules of files left out, a module written inside a
+    """`Type.method` as CodeMozo names it: the modules of files left out, a module written inside a
     file kept, an impl block named by its type"""
     parts, path = [], []
     package = tuple(sym.split(" ", 4)[:4])

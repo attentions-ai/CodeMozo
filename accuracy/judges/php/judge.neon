@@ -10,6 +10,6 @@ parameters:
     reportUnmatchedIgnoredErrors: false
 services:
     -
-        class: CodeZenJudge\Judge
+        class: CodeMozoJudge\Judge
         tags:
             - phpstan.rules.rule

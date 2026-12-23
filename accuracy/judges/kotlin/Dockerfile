@@ -1,6 +1,6 @@
 # The Kotlin judge: the front end of the Kotlin compiler 2.1.21 type-checks the Kotlin code, with the
 # Java sources beside it. It never runs Gradle or annotation processors, and never runs the code.
-# Build: docker build -t codezen-judge-kotlin judges/kotlin
+# Build: docker build -t codemozo-judge-kotlin judges/kotlin
 FROM eclipse-temurin:21-jdk
 RUN apt-get update && apt-get install -y --no-install-recommends unzip curl && rm -rf /var/lib/apt/lists/*
 ARG KOTLIN=2.1.21

@@ -6,9 +6,9 @@
 # (`runtime.plugin`): judge.py turns it off, and it gives LuaLS a copy of only the `.lua` files of the
 # corpus, so that no settings file of a repository (`.luarc.json`) can turn it on. Keep it so.
 #
-# Build: docker build -t codezen-judge-lua judges/lua
+# Build: docker build -t codemozo-judge-lua judges/lua
 # Run:   docker run --rm --network none -v $W/corpus/lua:/corpus:ro -v $W/judged/lua:/out \
-#          --tmpfs /work:size=2g codezen-judge-lua /corpus /out /work
+#          --tmpfs /work:size=2g codemozo-judge-lua /corpus /out /work
 FROM python:3.12.12-slim-bookworm
 ARG TARGETARCH
 ARG LUALS=3.19.4

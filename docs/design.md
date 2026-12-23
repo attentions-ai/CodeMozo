@@ -10,7 +10,7 @@
 | Linker | Turns facts into links: inside a repository, across repositories, then web calls, tables, settings and the commands that start a file. |
 | Questions | Lists addresses that are not in the code, with likely answers, and keeps what the user says. |
 | Store | Keeps the map in one SQLite file. |
-| Kept facts | Keeps the facts of each file next to the map, in `codezen.db.facts`, so that a file that did not change is not read again. |
+| Kept facts | Keeps the facts of each file next to the map, in `codemozo.db.facts`, so that a file that did not change is not read again. |
 | Freshness | Says whether the code changed since the map was made, without reading the code again. |
 | Answer | Walks links backwards and prints text or JSON. |
 | Change | Reads a patch and answers for everything that the change removes or touches. |
@@ -53,7 +53,7 @@ the method and path of a web call that stayed unclear, and the name of the setti
   `poetry.lock` and `uv.lock`. Each of these is a symbol of the kind `package`, named by the package
   and the version as the file writes it, as `harbor-kit 1.4.0` and `harbor-kit ==1.2.0`. A link of
   the kind `package` goes from the line that asks to the manifest that names the package, so
-  `codezen breaks "harbor-kit 1.4.0"` lists every file that asks for the package, each with its
+  `codemozo breaks "harbor-kit 1.4.0"` lists every file that asks for the package, each with its
   version. A name is the same package only among the files of one tool, and Python compares names
   without case and with `-`, `_` and `.` as one. A manifest that asks for a package of its own name is a
   sample named after that package, and is not it. A `package.json` with `"private": true` is never published, as a sample named after the
@@ -217,7 +217,7 @@ the method and path of a web call that stayed unclear, and the name of the setti
   so are the types they hold. Each pair is a `field` link from the page's field to the answer's, so a
   field that a route stops sending reaches the code that reads it. A call that only may go to the
   route gives pairs that are only maybe, kept apart as unresolved. A route of Flask answers with
-  the object that `jsonify` gets. An answer that is a dict has no fields that CodeZen knows.
+  the object that `jsonify` gets. An answer that is a dict has no fields that CodeMozo knows.
 - **Answers that a page keeps.** A page often keeps the answer in a state and reads it later:
   `const [ship, setShip] = useState(null)`, then `setShip(res.data)` or `setShip(await res.json())`
   in an effect, then `ship.name` in what it draws. The linker follows the answer of a web call of
@@ -338,7 +338,7 @@ that SQL, in every repository.
 
 ## Questions
 
-Some addresses are only in the settings of a running system. CodeZen never guesses them. It lists
+Some addresses are only in the settings of a running system. CodeMozo never guesses them. It lists
 each one as a question, with the calls that use it and the answers that fit. An address that a file of
 settings already gives as a service's, as `http://signal-api:8000`, is no question, even when no route
 of that service fits the call: an answer could say nothing new. Answering is optional:
@@ -376,7 +376,7 @@ How the lists are made:
 
 ## The kind of change
 
-`codezen breaks NAME --change KIND`, and `change` of the `breaks` tool, list only what that kind of
+`codemozo breaks NAME --change KIND`, and `change` of the `breaks` tool, list only what that kind of
 change breaks. Without a kind, every use that can break is listed, as before.
 
 - **rename, remove.** Every use breaks: calls, imports, references, fields that are read, SQL that
@@ -402,12 +402,12 @@ Uses that the kind spares are counted under KEEPS WORKING with the reason, and u
 code are under RUNS IT. Where the map cannot tell, the use is under NOT PROVEN. It is never moved to
 the list of what breaks by a guess.
 
-The page of `codezen view` does not ask by kind. It answers as `breaks` does without a kind.
+The page of `codemozo view` does not ask by kind. It answers as `breaks` does without a kind.
 
 ## The tests that reach a change
 
-`codezen tests NAME`, `codezen tests --patch`, the `tests` tool, which gives the same answer, and
-`tests` of the `breaks` tool list the tests that reach a change. CodeZen lists them and never runs one.
+`codemozo tests NAME`, `codemozo tests --patch`, the `tests` tool, which gives the same answer, and
+`tests` of the `breaks` tool list the tests that reach a change. CodeMozo lists them and never runs one.
 
 - A test is code in a file that the map marks as a test: a folder named `tests`, `test`, `__tests__`,
   `e2e` or `spec`, or a file named as a test, such as `test_x.py`, `x_test.py`, `x.spec.ts` or
@@ -422,7 +422,7 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
   first, with the whole way. Each is certain only when every step is.
 - With a kind of change, a direct test is listed whether or not the kind breaks it. A test that
   breaks must run, and a test that keeps working shows that it still does.
-- **The command.** CodeZen reads `package.json`, `Makefile` and the workflows under
+- **The command.** CodeMozo reads `package.json`, `Makefile` and the workflows under
   `.github/workflows` of the repository when the answer is made. A script, a target or a step is
   named when its words run a known test tool, such as `pytest`, `jest`, `vitest`, `go test`,
   `cargo test` or `mvn test`, and the folder it runs in holds the test. It is shown with its file and
@@ -431,7 +431,7 @@ The page of `codezen view` does not ask by kind. It answers as `breaks` does wit
 
 ## Before an edit: one answer inside a limit
 
-`codezen context NAME` or `--patch`, and the `context` tool, give one answer for an assistant that is
+`codemozo context NAME` or `--patch`, and the `context` tool, give one answer for an assistant that is
 about to edit. It is the first tool in the list, and its description says to call it once, before
 the edit.
 
@@ -463,7 +463,7 @@ the edit.
 
 ## After an edit: what the change left
 
-`git diff HEAD | codezen check`, and the `check` tool, answer one question after an edit: which uses
+`git diff HEAD | codemozo check`, and the `check` tool, answer one question after an edit: which uses
 of what the change breaks did the change not edit? An assistant often changes the callers it sees and
 leaves the ones in another file or another repository. The check is the second tool in the list.
 
@@ -493,11 +493,11 @@ leaves the ones in another file or another repository. The check is the second t
   changed are counted in one line, and `breaks` lists them.
 - **The map must be of the code before the change.** So the map is not made again between the edit
   and the check. When the map has the change already, the answer says that it could not check.
-- CodeZen reads the patch and never runs git.
+- CodeMozo reads the patch and never runs git.
 
 ## Search: the places that a few words name
 
-`codezen search "remove slip"`, and the `search` tool, are for the time before a name is known.
+`codemozo search "remove slip"`, and the `search` tool, are for the time before a name is known.
 The other answers need a name. This one finds it.
 
 - **It finds words, not meaning.** No model reads the code. The same question gives the same
@@ -529,9 +529,9 @@ What it does not do:
 
 ## A whole change
 
-`codezen breaks --patch` answers about a change instead of one name, for the person who reviews a
+`codemozo breaks --patch` answers about a change instead of one name, for the person who reviews a
 merge request. The change is a patch in the unified format: `git diff main...HEAD` for the commits of
-a branch, `git diff HEAD` for the working folder, or a file. CodeZen reads the patch and never runs
+a branch, `git diff HEAD` for the working folder, or a file. CodeMozo reads the patch and never runs
 git. The `breaks` tool takes the same text as `patch`.
 
 - **What a change touches.** The old lines of each hunk are looked up in the map. The smallest
@@ -577,16 +577,16 @@ opposite order changes the maps of 11 of the 41 folders of public code that the 
 For that reason the files are not linked at the same time on several cores, and nothing is linked
 again in part. The time comes down in ways that cannot change a link: a quicker hash for the tables
 of the linker, a quicker allocator, and names around a function that are shared until one of them
-changes, instead of copied for each function. `CODEZEN_TIMES=1 codezen index ...` prints where the
+changes, instead of copied for each function. `CODEMOZO_TIMES=1 codemozo index ...` prints where the
 time goes.
 
 ## Reading only what changed
 
-- `codezen index` keeps the facts of each file next to the map, in `codezen.db.facts`. The key of a
-  file is the hash of its text, its path, its repository, the version of CodeZen, and everything
+- `codemozo index` keeps the facts of each file next to the map, in `codemozo.db.facts`. The key of a
+  file is the hash of its text, its path, its repository, the version of CodeMozo, and everything
   outside the file that its reader depends on: the modules of Go, the macros of C and C++, the
   targets of Swift, the classes that Apex knows. A file with the same key is not read again. The key
-  also holds a number of the build, which changes with any change to the code of CodeZen, to a
+  also holds a number of the build, which changes with any change to the code of CodeMozo, to a
   grammar or to a dependency, so that a new reader never gets the facts of an old one.
 - The kept facts hold strings of the code, which the map does not. The file is for the computer that
   made it, and `.gitignore` leaves it out.
@@ -597,14 +597,14 @@ time goes.
 - The rule that is tested: the map of an update is the map of a full read, row for row. A test walks
   an invented repository through an edit, a new file, a deleted file, a new name for a file, and a
   change of a Compose file, of `.env`, of a contract, of a C header and of `go.mod`.
-- `codezen index` with no folder reads the folders of the last time. `--read-all` reads everything and
-  keeps nothing. A kept file that cannot be read, or that another version of CodeZen wrote, is started
+- `codemozo index` with no folder reads the folders of the last time. `--read-all` reads everything and
+  keeps nothing. A kept file that cannot be read, or that another version of CodeMozo wrote, is started
   again.
 
 ## An old map
 
 - The map keeps the path of each repository, the size and time of every file it depends on, and the
-  hash of every file of code. To find out whether the code changed, CodeZen walks the folders and
+  hash of every file of code. To find out whether the code changed, CodeMozo walks the folders and
   compares sizes and times. It opens a file only when its time changed and its size did not, to see
   whether the text is really different. Nothing is parsed.
 - When something changed, `breaks`, every tool of the MCP server and the hooks say so before the
@@ -616,7 +616,7 @@ time goes.
 
 ## Status
 
-`codezen status`, and the `status` tool, say in a few lines how far to trust the map: when it was made
+`codemozo status`, and the `status` tool, say in a few lines how far to trust the map: when it was made
 and by which version, whether the code changed since, the repositories, the files by language and
 format, the links that are certain and likely and by kind, the unresolved uses with their five most
 common reasons, and how many questions wait for an answer. `--json` gives the same numbers.
@@ -630,7 +630,7 @@ as HTML.
 - The page opens with a question: "What do you want to change?". Typing a name finds a function, a
   class, a file, a table, a column, a setting, an operation of a contract, a package or a repository.
   A table is also found by the name of the class that it is. Choosing one opens its answer.
-- "What breaks" is the first tab of everything. It shows the same lists as `codezen breaks`, with the
+- "What breaks" is the first tab of everything. It shows the same lists as `codemozo breaks`, with the
   same numbers: the uses that can break and the places that may behave differently, each grouped by
   repository, with certain rows before likely ones; the tests that reach it, apart from code; and the
   uses that are not proven. Each row keeps its proof under "Why".
@@ -663,7 +663,7 @@ is loaded by the user's file.
 Stored procedures, gRPC in Java and JavaScript, the fields of what an
 operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
 page gives to another, linking only what a change can reach, what a caller does with the answer of a
-function, the kind of change in the page of `codezen view`, a route's new path read from a patch,
+function, the kind of change in the page of `codemozo view`, a route's new path read from a patch,
 tests that stand in a file of code, a patch over several repositories, and reading a range of commits without `git diff`.
 
 Not read yet: a constraint written before the columns of `CREATE TABLE`, after which the grammar

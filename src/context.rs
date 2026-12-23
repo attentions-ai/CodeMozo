@@ -459,7 +459,7 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
     tested::commands(db, &mut tests);
     let mut head = match tests.len() {
         0 => "\nTESTS that reach it: none that was read\n".to_string(),
-        n => format!("\nTESTS that reach it: {n}. CodeZen lists them and never runs them\n"),
+        n => format!("\nTESTS that reach it: {n}. CodeMozo lists them and never runs them\n"),
     };
     if tests.is_empty() {
         out.add("tests", 0, &head, Vec::new());

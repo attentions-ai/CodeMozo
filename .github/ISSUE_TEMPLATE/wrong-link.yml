@@ -1,5 +1,5 @@
 name: A wrong or missing link
-description: CodeZen links something it should not, or misses something it should find
+description: CodeMozo links something it should not, or misses something it should find
 body:
   - type: markdown
     attributes:
@@ -15,12 +15,12 @@ body:
   - type: textarea
     id: answers
     attributes:
-      label: What CodeZen says, and what is right
-      description: The output of `codezen breaks NAME --proof` helps most.
+      label: What CodeMozo says, and what is right
+      description: The output of `codemozo breaks NAME --proof` helps most.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version
-      description: The output of `codezen --version`
+      description: The output of `codemozo --version`

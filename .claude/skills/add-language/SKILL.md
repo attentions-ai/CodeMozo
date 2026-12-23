@@ -1,9 +1,9 @@
 ---
 name: add-language
-description: Add a language to CodeZen at full depth, or move one from the shallow depth to full depth, from the branch to the pull request. Use when someone asks to add, support or improve a programming language in CodeZen, as "/add-language Swift".
+description: Add a language to CodeMozo at full depth, or move one from the shallow depth to full depth, from the branch to the pull request. Use when someone asks to add, support or improve a programming language in CodeMozo, as "/add-language Swift".
 ---
 
-# Add a language to CodeZen
+# Add a language to CodeMozo
 
 The person you work with may not write code. Do the work yourself, explain each step in one or two plain
 sentences before you start it, and stop to ask only where this guide says so. `CLAUDE.md` holds for every step.
@@ -14,7 +14,7 @@ The language is the one the person named. If they named none, ask which.
 
 - Run `git status` and `git branch --show-current`. If there are changes that are not committed, stop and ask
   what to do with them.
-- Run `git config core.hooksPath` and `git config codezen.privateWords`. If either is empty, ask the person for
+- Run `git config core.hooksPath` and `git config codemozo.privateWords`. If either is empty, ask the person for
   the path of their private word list and set both, as `CONTRIBUTING.md` shows. Never go on without them.
 - `git switch main`, `git pull`, then `git switch -c lang/<language>`. If the branch exists, ask whether to
   go on with it.
@@ -69,9 +69,9 @@ Follow step 9 of the guide and `accuracy/README.md`:
   before you download anything.
 - Use a container with no network and the code read-only. Never build, install or run the downloaded code.
 - Find or write the judge. If none can work without running code, use `accuracy/rules_score.py` and say so.
-- Score CodeZen, Graphify and codebase-memory-mcp.
+- Score CodeMozo, Graphify and codebase-memory-mcp.
 
-If CodeZen is below the goal (95% found between repositories, 96% inside, under 1% wrong), look at a sample of
+If CodeMozo is below the goal (95% found between repositories, 96% inside, under 1% wrong), look at a sample of
 what it missed and what it got wrong, fix what your folder can fix, and score again. Write down the rest.
 
 Commit the judge and the corpus list: "Measure <Language> against <judge>".
@@ -81,6 +81,6 @@ Commit the judge and the corpus list: "Measure <Language> against <judge>".
 - Run `.githooks/check-private-names` on the text of the pull request, and `git log -p main..HEAD` through it:
   `git log -p main..HEAD > /tmp/x.txt && .githooks/check-private-names /tmp/x.txt`.
 - Push the branch: `git push -u origin lang/<language>`. Ask the person first.
-- Open the pull request with the template filled in: what CodeZen now understands in this language, the numbers
+- Open the pull request with the template filled in: what CodeMozo now understands in this language, the numbers
   of all three tools inside and between repositories, what it still misses and why, and the core rules it needs.
 - Tell the person the link, and that a maintainer will review and merge it.
