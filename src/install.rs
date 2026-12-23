@@ -1,4 +1,4 @@
-//! Sets CodeZen up in AI coding tools: the MCP server, the hooks, the skill and the three agents,
+//! Sets CodeMozo up in AI coding tools: the MCP server, the hooks, the skill and the three agents,
 //! each in the tool's own files and format. The skill and the agents are written once, in
 //! `install/`, as Claude Code reads them, and made into what Codex reads from there.
 //!
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-/// A tool that CodeZen can be set up in
+/// A tool that CodeMozo can be set up in
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Client {
     ClaudeCode,
@@ -54,7 +54,7 @@ pub struct Place {
     pub codex: Option<PathBuf>,
     /// The folders of `PATH`
     pub path: Vec<PathBuf>,
-    /// The codezen program
+    /// The codemozo program
     pub program: PathBuf,
 }
 
@@ -67,7 +67,7 @@ impl Place {
             claude: var("CLAUDE_CONFIG_DIR"),
             codex: var("CODEX_HOME"),
             path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
-            program: std::env::current_exe().context("cannot find the codezen program")?,
+            program: std::env::current_exe().context("cannot find the codemozo program")?,
         })
     }
 
@@ -126,11 +126,11 @@ impl Place {
 /// What to do
 #[derive(Clone, Copy, Debug)]
 pub struct How {
-    /// Take CodeZen out instead of putting it in
+    /// Take CodeMozo out instead of putting it in
     pub remove: bool,
     /// Put the hooks in too. Without them, the hooks that are there are taken out.
     pub hooks: bool,
-    /// Replace files and entries that codezen did not write or that somebody edited, and remove
+    /// Replace files and entries that codemozo did not write or that somebody edited, and remove
     /// files that somebody edited
     pub force: bool,
 }
@@ -163,7 +163,7 @@ impl Act {
 #[derive(Clone, Debug)]
 pub struct Step {
     pub act: Act,
-    /// What the thing is, such as "the codezen MCP server"
+    /// What the thing is, such as "the codemozo MCP server"
     pub what: String,
     pub path: PathBuf,
     /// The new text of the file, or nothing to delete it. Left out when the file stays as it is.
@@ -263,14 +263,14 @@ const AGENTS: [(&str, &str); 3] = [
     ("auditor", include_str!("install/auditor.md")),
 ];
 /// The lines of the skill that name the tools and the agents as Claude Code names them
-const CLAUDE_TOOLS_LINE: &str = "In Claude Code the tools are named `mcp__codezen__<tool>`.";
-const CLAUDE_AGENTS_LINE: &str = "The agents `codezen-scout`, `codezen-verifier` and `codezen-auditor`";
+const CLAUDE_TOOLS_LINE: &str = "In Claude Code the tools are named `mcp__codemozo__<tool>`.";
+const CLAUDE_AGENTS_LINE: &str = "The agents `codemozo-scout`, `codemozo-verifier` and `codemozo-auditor`";
 
 /// The name of an agent. Codex's own agents are named with `_`, and Claude Code's with `-`.
 fn agent_name(client: Client, level: &str) -> String {
     match client {
-        Client::ClaudeCode => format!("codezen-{level}"),
-        Client::Codex => format!("codezen_{level}"),
+        Client::ClaudeCode => format!("codemozo-{level}"),
+        Client::Codex => format!("codemozo_{level}"),
     }
 }
 
@@ -280,7 +280,7 @@ pub fn skill(client: Client) -> Result<String> {
         Client::ClaudeCode => Ok(SKILL.to_string()),
         Client::Codex => {
             let [a, b, c] = AGENTS.map(|(level, _)| agent_name(client, level));
-            let text = swap(SKILL, CLAUDE_TOOLS_LINE, "In Codex the tools come from the `codezen` MCP server.")?;
+            let text = swap(SKILL, CLAUDE_TOOLS_LINE, "In Codex the tools come from the `codemozo` MCP server.")?;
             swap(&text, CLAUDE_AGENTS_LINE, &format!("The agents `{a}`, `{b}` and `{c}`"))
         }
     }
@@ -297,8 +297,8 @@ pub fn agent(client: Client, level: &str) -> Result<String> {
             // files with commands.
             let source = swap(
                 source,
-                "Use only the CodeZen tools you have, Read, Grep and Glob.",
-                "Use only the CodeZen tools and commands that only read, such as `rg`, `sed -n` and `cat`.",
+                "Use only the CodeMozo tools you have, Read, Grep and Glob.",
+                "Use only the CodeMozo tools and commands that only read, such as `rg`, `sed -n` and `cat`.",
             )?;
             let (head, body) =
                 source.strip_prefix("---\n").and_then(|s| s.split_once("\n---\n")).context("an agent has no front matter")?;
@@ -327,14 +327,14 @@ fn toml_string(text: &str) -> String {
     toml::Value::String(text.to_string()).to_string()
 }
 
-/// The words that start the line that says codezen made a file
-const MADE: &str = "Made by codezen install, hash ";
+/// The words that start the line that says codemozo made a file
+const MADE: &str = "Made by codemozo install, hash ";
 
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The text with a line that says codezen made it, after its front matter
+/// The text with a line that says codemozo made it, after its front matter
 fn stamp_markdown(text: &str) -> String {
     let line = format!(
         "<!-- {MADE}{:016x}. It updates and removes this file until somebody edits it. -->\n",
@@ -355,7 +355,7 @@ fn stamp_toml(text: &str) -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Owner {
-    /// codezen made it, and nobody edited it since
+    /// codemozo made it, and nobody edited it since
     Ours,
     Edited,
     Foreign,
@@ -388,7 +388,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
     let folder = path.parent().context("a file has no folder")?;
     std::fs::create_dir_all(folder).with_context(|| format!("cannot make {}", folder.display()))?;
     let name = path.file_name().context("a file has no name")?.to_string_lossy();
-    let temp = folder.join(format!(".{name}.codezen-{}", std::process::id()));
+    let temp = folder.join(format!(".{name}.codemozo-{}", std::process::id()));
     std::fs::write(&temp, text).with_context(|| format!("cannot write {}", temp.display()))?;
     let done = std::fs::metadata(&path)
         .map_or(Ok(()), |meta| std::fs::set_permissions(&temp, meta.permissions()))
@@ -399,7 +399,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
     done.with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// A file that is CodeZen's alone, such as the skill, somewhere in the folder `stays`. `want` is
+/// A file that is CodeMozo's alone, such as the skill, somewhere in the folder `stays`. `want` is
 /// its text, or nothing to take it out.
 fn own_file(path: PathBuf, stays: &Path, what: String, want: Option<String>, force: bool) -> Result<Option<Step>> {
     let replace = want.is_some();
@@ -418,14 +418,14 @@ fn own_file(path: PathBuf, stays: &Path, what: String, want: Option<String>, for
             Owner::Foreign if force && replace => (done, Some(want)),
             Owner::Foreign => {
                 let force = if replace { ". --force replaces it" } else { "" };
-                (Act::Skip(format!("codezen install did not write it{force}")), None)
+                (Act::Skip(format!("codemozo install did not write it{force}")), None)
             }
         },
     };
     Ok(Some(Step { act, what, path, write, stays: Some(stays.to_path_buf()) }))
 }
 
-/// A JSON file that other things are in too, such as `~/.claude.json`. `edit` changes CodeZen's
+/// A JSON file that other things are in too, such as `~/.claude.json`. `edit` changes CodeMozo's
 /// part and says what it did. The rest stays as it was, in the same order.
 fn json_file(
     path: PathBuf,
@@ -476,16 +476,16 @@ fn ascii(json: &str) -> String {
     out
 }
 
-/// Whether a command starts the codezen program
-fn is_codezen(program: &str) -> bool {
-    Path::new(program).file_stem().is_some_and(|s| s == "codezen")
+/// Whether a command starts the codemozo program
+fn is_codemozo(program: &str) -> bool {
+    Path::new(program).file_stem().is_some_and(|s| s == "codemozo")
 }
 
 fn is_our_server(server: &Value) -> bool {
-    server.get("command").and_then(Value::as_str).is_some_and(is_codezen) && server.get("args") == Some(&json!(["mcp"]))
+    server.get("command").and_then(Value::as_str).is_some_and(is_codemozo) && server.get("args") == Some(&json!(["mcp"]))
 }
 
-/// One hook that CodeZen puts in
+/// One hook that CodeMozo puts in
 struct Hook {
     event: &'static str,
     matcher: Option<&'static str>,
@@ -522,7 +522,7 @@ fn hook_command(program: &Path) -> String {
     format!("{} hook", shell_word(&program.to_string_lossy()))
 }
 
-/// Whether a hook runs `codezen hook`
+/// Whether a hook runs `codemozo hook`
 fn is_our_hook(handler: &Value) -> bool {
     let Some(command) = handler.get("command").and_then(Value::as_str) else { return false };
     let command = command.trim();
@@ -530,10 +530,10 @@ fn is_our_hook(handler: &Value) -> bool {
         Some(quoted) => quoted.split_once('\''),
         None => command.split_once(char::is_whitespace),
     };
-    split.is_some_and(|(program, rest)| is_codezen(program) && rest.trim() == "hook")
+    split.is_some_and(|(program, rest)| is_codemozo(program) && rest.trim() == "hook")
 }
 
-/// Takes CodeZen's hooks out of the `hooks` of a JSON file and, with `add`, puts them in again at
+/// Takes CodeMozo's hooks out of the `hooks` of a JSON file and, with `add`, puts them in again at
 /// the end. Says how many there were.
 fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], command: &str, add: bool) -> Result<usize> {
     let mut had = 0;
@@ -601,35 +601,35 @@ fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
     let program = place.program.to_string_lossy().into_owned();
     let server = json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} });
     steps.extend(json_file(place.claude_json(), |root| {
-        let now = root.get("mcpServers").and_then(|s| s.get("codezen")).cloned();
+        let now = root.get("mcpServers").and_then(|s| s.get("codemozo")).cloned();
         let ours = now.as_ref().is_some_and(is_our_server);
         let act = match (&now, how.remove) {
             (None, true) => return Ok(None),
             (Some(_), true) if ours => Act::Remove,
-            (Some(_), true) => Act::Skip("codezen install did not write this server".into()),
+            (Some(_), true) => Act::Skip("codemozo install did not write this server".into()),
             (None, false) => Act::Add,
             (Some(now), false) if *now == server => Act::Keep,
             (Some(_), false) if ours || how.force => Act::Update,
             (Some(_), false) => {
-                Act::Skip("a server named codezen is there, and codezen install did not write it. --force replaces it".into())
+                Act::Skip("a server named codemozo is there, and codemozo install did not write it. --force replaces it".into())
             }
         };
         match act {
             Act::Add | Act::Update => {
                 let servers = root.entry("mcpServers").or_insert_with(|| json!({}));
-                servers.as_object_mut().context("its mcpServers are not a JSON object")?.insert("codezen".into(), server);
+                servers.as_object_mut().context("its mcpServers are not a JSON object")?.insert("codemozo".into(), server);
             }
             Act::Remove => {
-                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.remove("codezen"));
+                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.remove("codemozo"));
             }
             Act::Keep | Act::Skip(_) => {}
         }
-        Ok(Some((act, "the codezen MCP server".to_string())))
+        Ok(Some((act, "the codemozo MCP server".to_string())))
     })?);
     steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, hook_command(&place.program), how)?);
     let skill = (!how.remove).then(|| skill(Client::ClaudeCode)).transpose()?;
-    let skill_path = dir.join("skills/codezen/SKILL.md");
-    steps.extend(own_file(skill_path, &dir, "the codezen skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
+    let skill_path = dir.join("skills/codemozo/SKILL.md");
+    steps.extend(own_file(skill_path, &dir, "the codemozo skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
     for (level, _) in AGENTS {
         let name = agent_name(Client::ClaudeCode, level);
         let text = (!how.remove).then(|| agent(Client::ClaudeCode, level)).transpose()?;
@@ -639,18 +639,18 @@ fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
     Ok(steps)
 }
 
-/// The lines around CodeZen's part of a file that other things are in too
-const BEGIN: &str = "# >>> codezen >>>";
-const END: &str = "# <<< codezen <<<";
-const POINTER_BEGIN: &str = "<!-- codezen:start -->";
-const POINTER_END: &str = "<!-- codezen:end -->";
+/// The lines around CodeMozo's part of a file that other things are in too
+const BEGIN: &str = "# >>> codemozo >>>";
+const END: &str = "# <<< codemozo <<<";
+const POINTER_BEGIN: &str = "<!-- codemozo:start -->";
+const POINTER_END: &str = "<!-- codemozo:end -->";
 
 /// What Codex reads in every session, so that it knows when to use the skill
 const POINTER: &str = "Before you change a function, class, method, table or file that other code may use, in any \
-                       language, and when you are asked what a change breaks, use the `codezen` skill and the tools \
-                       of the `codezen` MCP server. Call its `context` tool first.";
+                       language, and when you are asked what a change breaks, use the `codemozo` skill and the tools \
+                       of the `codemozo` MCP server. Call its `context` tool first.";
 
-/// Where CodeZen's part of a text file is: from the start of its first line to the end of its last
+/// Where CodeMozo's part of a text file is: from the start of its first line to the end of its last
 struct Block {
     start: usize,
     end: usize,
@@ -677,7 +677,7 @@ fn find_block(text: &str, begin: &str, end: &str) -> Result<Option<Block>> {
     }
 }
 
-/// The text with CodeZen's part made `part`, or taken out. A new part goes at the end, after a
+/// The text with CodeMozo's part made `part`, or taken out. A new part goes at the end, after a
 /// blank line, and taking it out takes that blank line too.
 fn put_block(text: &str, found: Option<&Block>, part: Option<&str>) -> String {
     match (found, part) {
@@ -701,11 +701,11 @@ fn put_block(text: &str, found: Option<&Block>, part: Option<&str>) -> String {
     }
 }
 
-/// The tables in CodeZen's part of `config.toml` that are not CodeZen's. Codex can add a table
+/// The tables in CodeMozo's part of `config.toml` that are not CodeMozo's. Codex can add a table
 /// after the last one in the file, which puts it inside the part; it is kept.
 fn others_tables(part: &str) -> String {
     let ours = |header: &str| {
-        header == "[mcp_servers.codezen]"
+        header == "[mcp_servers.codemozo]"
             || CODEX_HOOKS
                 .iter()
                 .any(|h| header == format!("[[hooks.{}]]", h.event) || header == format!("[[hooks.{}.hooks]]", h.event))
@@ -727,13 +727,13 @@ fn others_tables(part: &str) -> String {
     kept
 }
 
-/// CodeZen's part of `config.toml`
+/// CodeMozo's part of `config.toml`
 fn codex_part(program: &str, server: bool, command: Option<&str>) -> String {
-    let mut part = format!("{BEGIN}\n# Made by codezen install. `codezen uninstall` takes this part out.\n");
+    let mut part = format!("{BEGIN}\n# Made by codemozo install. `codemozo uninstall` takes this part out.\n");
     if server {
         // Codex passes on to a server only the variables that it names.
         part.push_str(&format!(
-            "[mcp_servers.codezen]\ncommand = {}\nargs = [\"mcp\"]\nenv_vars = [\"CODEZEN_MAP\"]\n",
+            "[mcp_servers.codemozo]\ncommand = {}\nargs = [\"mcp\"]\nenv_vars = [\"CODEMOZO_MAP\"]\n",
             toml_string(program)
         ));
     }
@@ -762,12 +762,12 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     let found = find_block(&now, BEGIN, END).with_context(|| format!("in {}", path.display()))?;
     let part = found.as_ref().map_or("", |b| &now[b.start..b.end]);
     let kept = others_tables(part);
-    let (had_server, had_hooks) = (part.contains("[mcp_servers.codezen]"), part.contains("[[hooks."));
-    // The file without CodeZen's part, which must be TOML by itself
+    let (had_server, had_hooks) = (part.contains("[mcp_servers.codemozo]"), part.contains("[[hooks."));
+    // The file without CodeMozo's part, which must be TOML by itself
     let rest = put_block(&now, found.as_ref(), Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
     let rest_table: toml::Table =
         toml::from_str(&rest).with_context(|| format!("cannot read {} as TOML", path.display()))?;
-    let theirs = rest_table.get("mcp_servers").and_then(|s| s.get("codezen")).is_some();
+    let theirs = rest_table.get("mcp_servers").and_then(|s| s.get("codemozo")).is_some();
 
     let program = place.program.to_string_lossy().into_owned();
     let server = !how.remove && !theirs;
@@ -780,11 +780,11 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
         rest
     };
     let table: toml::Table = toml::from_str(&new).map_err(|e| {
-        anyhow!("{} would not be TOML with CodeZen's part in it, so it is left as it is: {e}", path.display())
+        anyhow!("{} would not be TOML with CodeMozo's part in it, so it is left as it is: {e}", path.display())
     })?;
-    let command_is = table.get("mcp_servers").and_then(|s| s.get("codezen")).and_then(|s| s.get("command"));
+    let command_is = table.get("mcp_servers").and_then(|s| s.get("codemozo")).and_then(|s| s.get("command"));
     if server && command_is.and_then(toml::Value::as_str) != Some(program.as_str()) {
-        bail!("{} has a codezen server that CodeZen's part cannot replace", path.display());
+        bail!("{} has a codemozo server that CodeMozo's part cannot replace", path.display());
     }
 
     let changed = new != now;
@@ -797,12 +797,12 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     };
     let mut steps = Vec::new();
     let server_act = if theirs && !how.remove {
-        Some(Act::Skip("it has a codezen server that codezen install did not write".into()))
+        Some(Act::Skip("it has a codemozo server that codemozo install did not write".into()))
     } else {
         act(had_server, server)
     };
     if let Some(act) = server_act {
-        steps.push(Step { act, what: "the codezen MCP server".into(), path: path.clone(), write: None, stays: None });
+        steps.push(Step { act, what: "the codemozo MCP server".into(), path: path.clone(), write: None, stays: None });
     }
     if let Some(act) = act(had_hooks, hooks) {
         steps.push(Step { act, what: hooks_what(&CODEX_HOOKS), path: path.clone(), write: None, stays: None });
@@ -813,7 +813,7 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     Ok(steps)
 }
 
-/// CodeZen's lines in a text file such as `AGENTS.md`. The file goes when nothing else is in it.
+/// CodeMozo's lines in a text file such as `AGENTS.md`. The file goes when nothing else is in it.
 fn text_block(path: PathBuf, what: &str, lines: Option<&str>) -> Result<Option<Step>> {
     let now = read(&path)?;
     let text = now.clone().unwrap_or_default();
@@ -833,7 +833,7 @@ fn text_block(path: PathBuf, what: &str, lines: Option<&str>) -> Result<Option<S
 
 fn codex(place: &Place, how: How) -> Result<Vec<Step>> {
     let dir = place.codex_dir();
-    // When the hooks of Codex are in `hooks.json`, CodeZen's go there too.
+    // When the hooks of Codex are in `hooks.json`, CodeMozo's go there too.
     let hooks_json = dir.join("hooks.json");
     let in_json = hooks_json.is_file();
     let mut steps = codex_config(dir.join("config.toml"), place, how, !in_json)?;
@@ -843,12 +843,12 @@ fn codex(place: &Place, how: How) -> Result<Vec<Step>> {
     let pointer = (!how.remove).then_some(POINTER);
     steps.extend(text_block(dir.join("AGENTS.md"), "a line about the skill", pointer)?);
     let skill = (!how.remove).then(|| skill(Client::Codex)).transpose()?;
-    let skill_path = place.home.join(".agents/skills/codezen/SKILL.md");
-    steps.extend(own_file(skill_path, &place.home, "the codezen skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
+    let skill_path = place.home.join(".agents/skills/codemozo/SKILL.md");
+    steps.extend(own_file(skill_path, &place.home, "the codemozo skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
     for (level, _) in AGENTS {
         let name = agent_name(Client::Codex, level);
         let text = (!how.remove).then(|| agent(Client::Codex, level)).transpose()?;
-        let path = dir.join(format!("agents/codezen-{level}.toml"));
+        let path = dir.join(format!("agents/codemozo-{level}.toml"));
         steps.extend(own_file(path, &dir, format!("the {name} agent"), text.map(|t| stamp_toml(&t)), how.force)?);
     }
     Ok(steps)
@@ -864,19 +864,19 @@ mod tests {
             assert_eq!(owner(&stamped), Owner::Ours, "{stamped}");
             assert_eq!(owner(&stamped.replace('x', "y")), Owner::Edited, "{stamped}");
         }
-        assert!(stamp_markdown("---\nname: x\n---\nbody\n").starts_with("---\nname: x\n---\n<!-- Made by codezen"));
+        assert!(stamp_markdown("---\nname: x\n---\nbody\n").starts_with("---\nname: x\n---\n<!-- Made by codemozo"));
         assert_eq!(owner("---\nname: x\n---\nbody\n"), Owner::Foreign);
     }
 
     #[test]
     fn a_word_for_the_shell_is_quoted_when_it_must_be() {
-        assert_eq!(shell_word("/home/a/.cargo/bin/codezen"), "/home/a/.cargo/bin/codezen");
-        assert_eq!(shell_word("/Users/a b/codezen"), "'/Users/a b/codezen'");
+        assert_eq!(shell_word("/home/a/.cargo/bin/codemozo"), "/home/a/.cargo/bin/codemozo");
+        assert_eq!(shell_word("/Users/a b/codemozo"), "'/Users/a b/codemozo'");
         assert_eq!(shell_word("/x/it's"), r"'/x/it'\''s'");
-        for command in ["/bin/codezen hook", "'/a b/codezen' hook", "codezen hook"] {
+        for command in ["/bin/codemozo hook", "'/a b/codemozo' hook", "codemozo hook"] {
             assert!(is_our_hook(&json!({ "command": command })), "{command}");
         }
-        for command in ["/bin/codezen mcp", "sh /opt/tools/codezen.sh hook", "/bin/other hook"] {
+        for command in ["/bin/codemozo mcp", "sh /opt/tools/codemozo.sh hook", "/bin/other hook"] {
             assert!(!is_our_hook(&json!({ "command": command })), "{command}");
         }
     }

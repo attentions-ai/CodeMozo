@@ -3,7 +3,7 @@
 # never runs the code. Judge.java turns off every global AST transformation, so @Grab downloads
 # nothing, and will not load the ASTTest transformation, the one of Groovy that runs code of the file
 # it reads. The class path holds only the JDK, Groovy's own jars and the judge. Keep these settings.
-# Build: docker build -t codezen-judge-groovy judges/groovy
+# Build: docker build -t codemozo-judge-groovy judges/groovy
 FROM eclipse-temurin:21-jdk
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 ARG GROOVY=5.1.3

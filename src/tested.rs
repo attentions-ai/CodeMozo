@@ -1,5 +1,5 @@
 //! Names the command that runs a test, from the files of the test's own repository: a script of
-//! `package.json`, a task of a Makefile, or a step of a workflow. CodeZen reads these files as
+//! `package.json`, a task of a Makefile, or a step of a workflow. CodeMozo reads these files as
 //! text and never runs a test.
 //!
 //! A command is of a test when its program is a tool that runs tests in the language of the

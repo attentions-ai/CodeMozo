@@ -41,7 +41,7 @@ def customs(body: dict) -> dict:
 
 
 def weigh_here() -> dict:
-    # The address is only a host, which says nothing of whose it is. CodeZen asks about the host.
+    # The address is only a host, which says nothing of whose it is. CodeMozo asks about the host.
     return httpx.post("http://localhost:8040/crate_weight/measure").json()  # ??
 
 

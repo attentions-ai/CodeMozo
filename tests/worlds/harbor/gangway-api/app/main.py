@@ -44,7 +44,7 @@ def read_watch(gangway_id: int) -> Watch:  # => ref ::Watch
     return Watch(keeper="", name="")  # => call ::Watch
 
 
-# The answer is a dict, which has no fields that CodeZen knows.
+# The answer is a dict, which has no fields that CodeMozo knows.
 @app.get("/gangways/{gangway_id}/log")  # => ref ::app
 def read_log(gangway_id: int):
     return {"lines": []}

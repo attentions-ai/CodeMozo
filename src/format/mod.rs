@@ -1,4 +1,4 @@
-//! Every file format CodeZen reads besides code: files that say how the code runs, as the settings
+//! Every file format CodeMozo reads besides code: files that say how the code runs, as the settings
 //! that a `.env` file or Docker Compose gives it. Each format lives in its own folder and describes
 //! itself in a [`Spec`]: which files are its own and how to read one into a [`Config`].
 //!
@@ -60,7 +60,7 @@ pub fn folder(path: &str) -> &str {
 
 macro_rules! formats {
     ($($format:ident => $spec:path),* $(,)?) => {
-        /// A file format that CodeZen reads
+        /// A file format that CodeMozo reads
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Format {
             $($format),*

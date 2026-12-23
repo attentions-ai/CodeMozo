@@ -2,9 +2,9 @@
 # Stops a commit that contains a private word (a company, a person, a private repository).
 # The word list never goes into this repository. Each line is one case-insensitive
 # extended regular expression. Its path comes from:
-#   git config codezen.privateWords /path/outside/this/repository/words.txt
+#   git config codemozo.privateWords /path/outside/this/repository/words.txt
 # $1 is a file with the text to check.
-words=$(git config --path codezen.privateWords) || {
+words=$(git config --path codemozo.privateWords) || {
     echo "No private word list is set. See CONTRIBUTING.md." >&2
     exit 1
 }

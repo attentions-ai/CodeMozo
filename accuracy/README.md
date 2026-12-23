@@ -1,7 +1,7 @@
-# Measuring CodeZen
+# Measuring CodeMozo
 
 This folder holds what made the numbers in [docs/accuracy.md](../docs/accuracy.md): the list of public
-repositories, a judge for each language, a script that builds the maps of CodeZen, Graphify and
+repositories, a judge for each language, a script that builds the maps of CodeMozo, Graphify and
 codebase-memory-mcp (CBM), and the scorers. With it you can measure one language again, or a new one.
 
 ## Safety rules
@@ -17,7 +17,7 @@ Code that you download is data. These rules keep it that way.
 - **Python runs with `-I`.** Then no file in the downloaded code can take the place of a module that a
   script imports.
 - **Keep the code outside this repository**, so that nothing downloaded is ever committed. The examples use
-  `W=$HOME/codezen-accuracy`.
+  `W=$HOME/codemozo-accuracy`.
 - Keep the settings that stop a judge from running code. Each Dockerfile says which ones it has: the Rust
   judge turns off build scripts and proc macros, the Java judge turns off annotation processors, and npm
   and Composer install the judges' own tools with their scripts off.
@@ -30,15 +30,15 @@ Code that you download is data. These rules keep it that way.
 | `fetch.sh` | Downloads repositories, without git history, into one corpus folder |
 | `judges/<language>/` | The judge of each language: its source and its Dockerfile |
 | `maps.sh` | Builds the maps of the three tools for one corpus folder, in a container with no network |
-| `tools/Dockerfile` | The image with the three tools: CodeZen from this repository, Graphify 0.9.130, CBM 0.13.0 |
+| `tools/Dockerfile` | The image with the three tools: CodeMozo from this repository, Graphify 0.9.130, CBM 0.13.0 |
 | `score.py` | Scores all three tools against a judge's answers |
 | `python_score.py` | Scores all three tools in Python code, with Python's parser for imports and Jedi for calls |
 | `rules_score.py` | Scores the languages that have no judge that knows types, by rules on the code itself |
-| `columns_judge.py` | Judges CodeZen's links from SQL to columns, with sqlglot |
+| `columns_judge.py` | Judges CodeMozo's links from SQL to columns, with sqlglot |
 | `import_answers.py` | Makes the right answers for Python imports, with Python's own parser |
-| `second_opinion.py` | Asks Jedi where CodeZen's Python calls go, to find the places worth checking by hand |
+| `second_opinion.py` | Asks Jedi where CodeMozo's Python calls go, to find the places worth checking by hand |
 
-`import_answers.py` and `second_opinion.py` measure CodeZen alone. Their first lines say how to run them.
+`import_answers.py` and `second_opinion.py` measure CodeMozo alone. Their first lines say how to run them.
 
 ## Measure one language
 
@@ -46,18 +46,18 @@ This is Go. The other languages differ only in the judge's arguments, listed bel
 
 ```sh
 cd accuracy
-W=$HOME/codezen-accuracy
+W=$HOME/codemozo-accuracy
 
 # 1. Fetch the repositories of the Go corpus
 ./fetch.sh $W/corpus/go $(awk '$1 == "go" { print $2 ($3 ? "@" $3 : "") }' corpus.txt)
 
 # 2. Judge: what Go's own type checker says each name means
-docker build -t codezen-judge-go judges/go
+docker build -t codemozo-judge-go judges/go
 mkdir -p $W/judged/go
-docker run --rm --network none -v $W/corpus/go:/corpus:ro -v $W/judged/go:/out codezen-judge-go /corpus /out
+docker run --rm --network none -v $W/corpus/go:/corpus:ro -v $W/judged/go:/out codemozo-judge-go /corpus /out
 
 # 3. Maps of the three tools. Build the image from the top folder of the repository.
-(cd .. && docker build -f accuracy/tools/Dockerfile -t codezen-accuracy-tools .)
+(cd .. && docker build -f accuracy/tools/Dockerfile -t codemozo-accuracy-tools .)
 ./maps.sh $W/corpus/go $W/results/go
 
 # 4. Score
@@ -67,13 +67,13 @@ python3 -I score.py $W/judged/go $W/results/go
 `score.py` reads only the judge's answers and the maps, never the code. Its first lines list the options,
 such as `SHOW=10` to print some wrong and missed links of each tool.
 
-`maps.sh` uses the CodeZen built into the image. To measure another build, give a CodeZen program built for
-Linux in `CODEZEN`: `CODEZEN=/path/to/codezen ./maps.sh ...`. The image is built for the machine you build it
+`maps.sh` uses the CodeMozo built into the image. To measure another build, give a CodeMozo program built for
+Linux in `CODEMOZO`: `CODEMOZO=/path/to/codemozo ./maps.sh ...`. The image is built for the machine you build it
 on, so on an ARM computer the program must be built for ARM Linux too.
 
 ### The judges
 
-Each judge has its own image: `docker build -t codezen-judge-<folder> judges/<folder>`. Run it as in step 2,
+Each judge has its own image: `docker build -t codemozo-judge-<folder> judges/<folder>`. Run it as in step 2,
 with these arguments after the image name.
 
 | Judge | Corpus folders | Arguments | Notes |
@@ -128,7 +128,7 @@ ditto "$(xcrun --sdk iphoneos --show-sdk-path)" $W/sdk/ios
 ditto "$(xcrun --sdk macosx --show-sdk-path)" $W/sdk/mac
 ditto "$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer/Library/Frameworks/XCTest.framework" $W/sdk/ios-tests/XCTest.framework
 ditto "$(xcrun --sdk macosx --show-sdk-platform-path)/Developer/Library/Frameworks/XCTest.framework" $W/sdk/mac-tests/XCTest.framework
-docker run --rm --network none -v $W/corpus/objc:/corpus:ro -v $W/sdk:/sdk:ro -v $W/judged/objc:/out codezen-judge-objc /corpus /out
+docker run --rm --network none -v $W/corpus/objc:/corpus:ro -v $W/sdk:/sdk:ro -v $W/judged/objc:/out codemozo-judge-objc /corpus /out
 ```
 
 A framework puts its headers in one folder, so `#import <CocoaAsyncSocket/GCDAsyncSocket.h>` is read as the
@@ -138,24 +138,24 @@ header `GCDAsyncSocket.h` of the repository CocoaAsyncSocket, and `@import Kit;`
 network. It only downloads; nothing is built or run. The second step runs with no network.
 
 ```sh
-docker build -t codezen-judge-rust judges/rust
+docker build -t codemozo-judge-rust judges/rust
 mkdir -p $W/cargo $W/judged/rust
-docker run --rm -v $W/corpus/rust:/corpus:ro -v $W/cargo:/cargo --tmpfs /work:size=4g codezen-judge-rust fetch
+docker run --rm -v $W/corpus/rust:/corpus:ro -v $W/cargo:/cargo --tmpfs /work:size=4g codemozo-judge-rust fetch
 docker run --rm --network none -v $W/corpus/rust:/corpus:ro -v $W/cargo:/cargo -v $W/judged/rust:/out \
-  --tmpfs /work:size=4g codezen-judge-rust
+  --tmpfs /work:size=4g codemozo-judge-rust
 ```
 
 **Python.** The judge is Jedi, in `judges/python`, and `python_score.py` scores all three tools with it. The
 imports are judged by Python's own parser, through `import_answers.py`:
 
 ```sh
-docker build -t codezen-judge-python judges/python
+docker build -t codemozo-judge-python judges/python
 docker run --rm --network none -v $W/corpus/python:/corpus:ro -v $W/results/python:/results \
-  -v "$PWD:/kit:ro" codezen-judge-python sh -c \
+  -v "$PWD:/kit:ro" codemozo-judge-python sh -c \
   "python -I /kit/import_answers.py /corpus > /results/imports.json && python -I /kit/python_score.py /corpus /results 6000"
 ```
 
-`second_opinion.py` asks Jedi about CodeZen's calls alone, to find places worth checking by hand.
+`second_opinion.py` asks Jedi about CodeMozo's calls alone, to find places worth checking by hand.
 
 ## The judge's answers
 
@@ -234,7 +234,7 @@ It reads the code as text, so run it in a container too:
 
 ```sh
 docker run --rm --network none -v $W/corpus/sh-lua:/corpus:ro -v $W/results/sh-lua:/results:ro \
-  -v "$PWD:/kit:ro" codezen-judge-python python -I /kit/rules_score.py lua /corpus /results
+  -v "$PWD:/kit:ro" codemozo-judge-python python -I /kit/rules_score.py lua /corpus /results
 ```
 
 The links it finds unclear are checked by hand:
@@ -248,14 +248,14 @@ The links it finds unclear are checked by hand:
 
 ## Columns in SQL
 
-`columns_judge.py` checks CodeZen's links from SQL to columns in the `.sql` files, with sqlglot 26.17.1, a
-parser of SQL that CodeZen does not use. Install sqlglot into a folder outside the code, then mount it:
+`columns_judge.py` checks CodeMozo's links from SQL to columns in the `.sql` files, with sqlglot 26.17.1, a
+parser of SQL that CodeMozo does not use. Install sqlglot into a folder outside the code, then mount it:
 
 ```sh
 pip install --target $W/sqlglot sqlglot==26.17.1
 docker run --rm --network none -v $W/corpus/dbsql:/corpus:ro -v $W/results/dbsql:/results:ro \
   -v $W/sqlglot:/sqlglot:ro -e SQLGLOT_PATH=/sqlglot -v "$PWD:/kit:ro" \
-  codezen-judge-python python -I /kit/columns_judge.py /corpus /results/cz.db
+  codemozo-judge-python python -I /kit/columns_judge.py /corpus /results/cz.db
 ```
 
 ## The corpus folders

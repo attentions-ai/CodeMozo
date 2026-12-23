@@ -1,7 +1,7 @@
 //! Answers an AI assistant over the Model Context Protocol, on standard input and output.
 //!
 //! Each line is one JSON-RPC message. Most tools only read the map. `index`, `answer` and `view`
-//! write the same files as the commands of the same name, and replace only such a file that CodeZen
+//! write the same files as the commands of the same name, and replace only such a file that CodeMozo
 //! made. No tool runs or changes the code it reads.
 
 use crate::ask::{Answer, Answers};
@@ -17,23 +17,23 @@ use std::path::{Path, PathBuf};
 /// Versions of the protocol that this server speaks, the newest first
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "CodeZen reads many repositories together, in many languages, and makes one map of them. \
+const INSTRUCTIONS: &str = "CodeMozo reads many repositories together, in many languages, and makes one map of them. \
 It answers: if I change this function, class, method or file, what breaks, in every repository, and why? \
 Call `status` first. Without a map, make one with `index`. Then call `context` before you change something \
 that other code may use: it gives the definition, what breaks, the tests and what is not proven in one answer \
 that fits a limit of size. Call `breaks` when you need every use of one thing. When an answer starts with \"The map is older than the code\", run `index` again: \
 it reads only the files that changed. DIRECT uses can break when the name or the parameters change, INDIRECT places \
 may behave differently, and NOT PROVEN uses could be this one, so look at them yourself. Every link keeps \
-the lines that prove it, and says whether it is certain or likely. CodeZen never guesses by name alone.";
+the lines that prove it, and says whether it is certain or likely. CodeMozo never guesses by name alone.";
 
-const ANSWERS: &str = "codezen.answers.toml";
+const ANSWERS: &str = "codemozo.answers.toml";
 
 /// How a tool says to make the map again
 const AGAIN: &str = "Run the `index` tool again";
-const PAGE: &str = "codezen.html";
+const PAGE: &str = "codemozo.html";
 
 /// What `map` means in every tool that reads the map
-const MAP: &str = "The map to read. Without it: the map the server was started with, else codezen.db in \
+const MAP: &str = "The map to read. Without it: the map the server was started with, else codemozo.db in \
 the working folder or the nearest folder above it";
 
 pub struct Server {
@@ -119,7 +119,7 @@ impl Server {
         let (text, failed) = match catch_unwind(AssertUnwindSafe(run)) {
             Ok(Ok(text)) => (text, false),
             Ok(Err(e)) => (format!("{e:#}"), true),
-            Err(_) => (format!("CodeZen stopped inside {name}. Please report it, with the call that did this"), true),
+            Err(_) => (format!("CodeMozo stopped inside {name}. Please report it, with the call that did this"), true),
         };
         Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
     }
@@ -327,7 +327,7 @@ impl Server {
         }
     }
 
-    /// The tests that reach one thing or a whole change, as `codezen tests` lists them. It lists them
+    /// The tests that reach one thing or a whole change, as `codemozo tests` lists them. It lists them
     /// and never runs one.
     fn tests(&self, args: &Value) -> Result<String> {
         let all = flag(args, "all")?;
@@ -424,7 +424,7 @@ impl Server {
     fn view(&self, args: &Value) -> Result<String> {
         let map = self.map_to_read(args)?;
         let page = text(args, "page")?.map_or_else(|| map.with_file_name(PAGE), |p| self.path(p));
-        let made_here = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("<title>CodeZen</title>"));
+        let made_here = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("<title>CodeMozo</title>"));
         may_write(&page, ".html", made_here)?;
         std::fs::write(&page, view::page(&store::open(&map)?)?)
             .with_context(|| format!("cannot write {}", page.display()))?;
@@ -435,21 +435,21 @@ impl Server {
     }
 }
 
-/// Whether a tool may write this file: one whose name ends as CodeZen's files do, that is not
-/// there yet or that CodeZen made. An assistant can name any path, and a tool must never put a
+/// Whether a tool may write this file: one whose name ends as CodeMozo's files do, that is not
+/// there yet or that CodeMozo made. An assistant can name any path, and a tool must never put a
 /// map, an answer or a page in place of code or of anything else.
-fn may_write(path: &Path, ending: &str, made_by_codezen: impl Fn(&Path) -> bool) -> Result<()> {
+fn may_write(path: &Path, ending: &str, made_by_codemozo: impl Fn(&Path) -> bool) -> Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if !name.ends_with(ending) {
-        bail!("CodeZen writes only a file whose name ends with {ending}, not {}", path.display());
+        bail!("CodeMozo writes only a file whose name ends with {ending}, not {}", path.display());
     }
-    if path.exists() && !made_by_codezen(path) {
-        bail!("{} is there and CodeZen did not make it, so it is left as it is", path.display());
+    if path.exists() && !made_by_codemozo(path) {
+        bail!("{} is there and CodeMozo did not make it, so it is left as it is", path.display());
     }
     Ok(())
 }
 
-/// What the code does not say and waits for an answer, as `codezen index` says it: addresses of
+/// What the code does not say and waits for an answer, as `codemozo index` says it: addresses of
 /// web calls, and the database of a repository's SQL. Nothing when there is none.
 fn not_in_code<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let (databases, addresses): (Vec<&str>, Vec<&str>) = names.partition(|n| *n == tables::DATABASE);
@@ -480,7 +480,7 @@ fn initialize(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "codezen", "title": "CodeZen", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "codemozo", "title": "CodeMozo", "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     })
 }
@@ -539,7 +539,7 @@ fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
     let answers = json!({
         "type": "string",
-        "description": "The file with answers about addresses. Without it: codezen.answers.toml next to the map",
+        "description": "The file with answers about addresses. Without it: codemozo.answers.toml next to the map",
     });
     let looks = json!({ "readOnlyHint": true, "openWorldHint": false });
     // Every kind of link that the map holds, so that none is left out when a kind is added
@@ -602,7 +602,7 @@ fn tools() -> Value {
                 your change breaks that your change did not edit, in every repository, as file and line: a caller in \
                 another file or another repository that still has the old name or the old parameters. The answer is \
                 short, and says so when nothing is left. Give it what `git diff HEAD` prints in each repository that \
-                you changed, one after the other. With a shell, `git diff HEAD | codezen check` does the same and \
+                you changed, one after the other. With a shell, `git diff HEAD | codemozo check` does the same and \
                 costs less. Do not run `index` between your edit and this check: the map must be of the code before \
                 the change.",
             "inputSchema": {
@@ -640,7 +640,7 @@ fn tools() -> Value {
         {
             "name": "index",
             "title": "Make the map",
-            "description": "Reads the code of repositories, in every language that CodeZen knows, and writes the map, codezen.db. A folder that holds .git is one \
+            "description": "Reads the code of repositories, in every language that CodeMozo knows, and writes the map, codemozo.db. A folder that holds .git is one \
                 repository, and any other folder is a folder of repositories. Run it again after the code changes: \
                 without `folders` it reads the folders of the last time, and only the files that changed are read \
                 again. It reads the code and never runs or changes it.",
@@ -653,7 +653,7 @@ fn tools() -> Value {
                         "description": "Repositories, or folders of repositories. Without it: the folders that the map was made from",
                     },
                     "only": { "type": "string", "description": "Read only repositories whose name starts with this" },
-                    "map": { "type": "string", "description": "The file to write. Without it: codezen.db in the working folder" },
+                    "map": { "type": "string", "description": "The file to write. Without it: codemozo.db in the working folder" },
                     "answers": answers,
                 },
             },
@@ -738,7 +738,7 @@ fn tools() -> Value {
                         "type": "boolean",
                         "description": "List each test that reaches it: first the tests that use it, then the tests that \
                             reach it through other code, with the command that the repository's own files give for \
-                            them. CodeZen lists them and never runs one",
+                            them. CodeMozo lists them and never runs one",
                     },
                     "proof": { "type": "boolean", "description": "Show the files and lines that prove each direct use" },
                     "all": { "type": "boolean", "description": "Show every place, however many there are" },
@@ -758,7 +758,7 @@ fn tools() -> Value {
             "description": "The tests that reach a function, class, method or file, or a whole change: first the tests \
                 that use it, then the tests that reach it through other code, each with its file and line and the \
                 command that the repository's own files give for it, as `make test`. Call it after a change, to \
-                know which tests to run. CodeZen lists them and never runs one. A test that is not listed may \
+                know which tests to run. CodeMozo lists them and never runs one. A test that is not listed may \
                 still reach the change by a way that the map does not prove. Give `name` for one thing, or \
                 `patch` for a whole change, as `git diff` prints it.",
             "inputSchema": {
@@ -784,7 +784,7 @@ fn tools() -> Value {
                         "description": "The repository that the patch is of. Needed only when several have files at its paths",
                     },
                     "all": { "type": "boolean", "description": "Show every test, however many there are" },
-                    "json": { "type": "boolean", "description": "Answer in JSON, as `codezen tests --json` does" },
+                    "json": { "type": "boolean", "description": "Answer in JSON, as `codemozo tests --json` does" },
                     "map": map,
                 },
             },
@@ -817,7 +817,7 @@ fn tools() -> Value {
             "description": "Web calls whose address comes from a setting, such as `papers_url`, so the code does not \
                 say which service they reach. And repositories whose SQL uses tables that neither they nor the \
                 models they use define, so the code does not say which database it is: these have the name \
-                `database`. Each has the lines that use it and the likely answers. CodeZen does not guess, so \
+                `database`. Each has the lines that use it and the likely answers. CodeMozo does not guess, so \
                 these are not linked until somebody answers.",
             "inputSchema": { "type": "object", "properties": { "map": map, "answers": answers } },
             "annotations": looks,
@@ -826,7 +826,7 @@ fn tools() -> Value {
             "name": "answer",
             "title": "Say where an address or a database goes",
             "description": "Keeps the answer to one of the `questions`: where an address goes, or which repository \
-                defines the tables of a database. Only give an answer that the user gave you: CodeZen never \
+                defines the tables of a database. Only give an answer that the user gave you: CodeMozo never \
                 guesses, and neither should you. Run `index` again to use it.",
             "inputSchema": {
                 "type": "object",
@@ -852,7 +852,7 @@ fn tools() -> Value {
         {
             "name": "view",
             "title": "Write the page",
-            "description": "Writes the whole map as one web page that works offline, codezen.html next to the map. \
+            "description": "Writes the whole map as one web page that works offline, codemozo.html next to the map. \
                 It holds the names of the code, so it should be shared only with people who may see them.",
             "inputSchema": {
                 "type": "object",

@@ -1,7 +1,7 @@
 //! Answers `breaks` about a whole change, for the person who reviews a merge request.
 //!
 //! The change comes as a patch: what `git diff` prints, for a range of commits or for the working
-//! folder. CodeZen reads the patch and never runs git. The lines of the patch say which functions,
+//! folder. CodeMozo reads the patch and never runs git. The lines of the patch say which functions,
 //! classes, fields, routes, columns, settings and commands the change removes or touches, and
 //! each of them gets the answer of `breaks`.
 //!

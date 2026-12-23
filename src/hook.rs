@@ -3,7 +3,7 @@
 //!
 //! - **SessionStart, SubagentStart:** where the map is, and when to ask what breaks.
 //! - **PreToolUse** of Edit, MultiEdit or Write (Claude Code) or `apply_patch` (Codex) on a file of
-//!   code in a language that CodeZen reads: what other code uses the functions and classes that the
+//!   code in a language that CodeMozo reads: what other code uses the functions and classes that the
 //!   edit changes.
 //!
 //! It never stops the assistant, and when anything goes wrong it says nothing.
@@ -37,15 +37,15 @@ pub fn hook(event: &str, map: Option<&Path>) -> Option<String> {
 }
 
 /// How a hook says to make the map again
-const AGAIN: &str = "Run the codezen `index` tool again";
+const AGAIN: &str = "Run the codemozo `index` tool again";
 
 fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     let Some(map) = map else {
-        // Only a session in code that CodeZen reads hears about a map it does not have.
+        // Only a session in code that CodeMozo reads hears about a map it does not have.
         return (session && has_code(here)).then(|| {
             format!(
-                "CodeZen: there is no map in {} or a folder above it. To learn what breaks in every repository \
-                 when the code changes, make one with the codezen `index` tool. Give it a repository, or a \
+                "CodeMozo: there is no map in {} or a folder above it. To learn what breaks in every repository \
+                 when the code changes, make one with the codemozo `index` tool. Give it a repository, or a \
                  folder of repositories.",
                 here.display()
             )
@@ -53,19 +53,19 @@ fn start(map: Option<PathBuf>, here: &Path, session: bool) -> Option<String> {
     };
     let db = match store::open(&map) {
         Ok(db) => db,
-        Err(e) => return Some(format!("CodeZen: {e:#}")),
+        Err(e) => return Some(format!("CodeMozo: {e:#}")),
     };
     let c = store::counts(&db).ok()?;
     let older = fresh::check(&db).warning(AGAIN).map(|w| format!(" {w}")).unwrap_or_default();
     Some(format!(
-        "CodeZen map: {} ({} repositories, {} files, {} links, {} of them between repositories), made {} ago. \
-         Before you change a function, class, method or file that other code may use, call the codezen \
+        "CodeMozo map: {} ({} repositories, {} files, {} links, {} of them between repositories), made {} ago. \
+         Before you change a function, class, method or file that other code may use, call the codemozo \
          `context` tool first: one answer with the definition, what breaks, the tests and what is not proven. \
          Ask the `breaks` tool for every use of one thing. Name it as `Class.method`, `path/file::name`, `path/file:line` or \
          `path/file`. \
          DIRECT uses can break when the name or the parameters change, INDIRECT places may behave differently, \
          and NOT PROVEN uses must be checked by hand. After your edits, before you say that you are done, \
-         run `git diff HEAD | codezen check` once (for several repositories, the diff of each one after the \
+         run `git diff HEAD | codemozo check` once (for several repositories, the diff of each one after the \
          other): it lists the uses that your change left as they were. Run `index` again only after that \
          check.{older}",
         map.display(),
@@ -93,7 +93,7 @@ fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBu
     if said.is_empty() {
         return None;
     }
-    let mut out = format!("CodeZen: this edit changes code that other code uses. The map was made {} ago.\n", age?);
+    let mut out = format!("CodeMozo: this edit changes code that other code uses. The map was made {} ago.\n", age?);
     let more = said.len().saturating_sub(MOST);
     for line in said.into_iter().take(MOST) {
         out.push_str(&format!("- {line}\n"));
@@ -102,7 +102,7 @@ fn before_edit(event: &Value, here: &Path, near: impl Fn(&Path) -> Option<PathBu
         out.push_str(&format!("- and {more} more\n"));
     }
     out.push_str(
-        "If the edit changes a name or the parameters, ask the codezen `context` tool about it, or `breaks` with \
+        "If the edit changes a name or the parameters, ask the codemozo `context` tool about it, or `breaks` with \
          `proof`, and change those places too.",
     );
     if let Some(older) = older {
@@ -118,7 +118,7 @@ struct Change {
     lines: Vec<(u32, u32)>,
 }
 
-/// The files of code that an edit changes, in the languages that CodeZen reads. Claude Code edits
+/// The files of code that an edit changes, in the languages that CodeMozo reads. Claude Code edits
 /// with Edit, MultiEdit and Write, and Codex with a patch, through `apply_patch`. A new file is
 /// left out: nothing can use it yet.
 fn changes(event: &Value, here: &Path) -> Option<Vec<Change>> {
@@ -282,7 +282,7 @@ pub(crate) fn spans(source: &str, old: &str, every: bool) -> Vec<(u32, u32)> {
     if every { found.collect() } else { found.take(1).collect() }
 }
 
-/// Whether a folder has code that CodeZen reads near the top. It looks at a few thousand files at
+/// Whether a folder has code that CodeMozo reads near the top. It looks at a few thousand files at
 /// most.
 fn has_code(folder: &Path) -> bool {
     let hidden = |name: &str| {

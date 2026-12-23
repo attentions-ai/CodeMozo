@@ -1,7 +1,7 @@
 <?php
 // What PHPStan knows about every definition and every use. Each fact is reported as an error
-// with the identifier codezen.fact, whose message is one tab-separated row.
-namespace CodeZenJudge;
+// with the identifier codemozo.fact, whose message is one tab-separated row.
+namespace CodeMozoJudge;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
@@ -83,7 +83,7 @@ final class Judge implements Rule
 
     private function fact(string $what, array $row, int $line): \PHPStan\Rules\IdentifierRuleError
     {
-        return RuleErrorBuilder::message($what . "\t" . implode("\t", $row))->identifier('codezen.fact')->line($line)->build();
+        return RuleErrorBuilder::message($what . "\t" . implode("\t", $row))->identifier('codemozo.fact')->line($line)->build();
     }
 
     private function ref(Scope $scope, Node $at, string $name, string $kind, array $meanings): \PHPStan\Rules\IdentifierRuleError

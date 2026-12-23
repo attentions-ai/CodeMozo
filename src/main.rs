@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use codezen::ask::{self, Answers};
-use codezen::breaks::{self, Change, Graph, Show};
-use codezen::{change, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
+use codemozo::ask::{self, Answers};
+use codemozo::breaks::{self, Change, Graph, Show};
+use codemozo::{change, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -27,10 +27,10 @@ enum Command {
         #[arg(long)]
         only: Option<String>,
         /// The file to write
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// Your answers about addresses that are not in the code. The file does not have to exist.
-        #[arg(long, default_value = "codezen.answers.toml")]
+        #[arg(long, default_value = "codemozo.answers.toml")]
         answers: PathBuf,
         /// Read every file again, and keep nothing for the next time. Without it, what each file
         /// says is kept next to the map, and only files that changed are read again
@@ -40,10 +40,10 @@ enum Command {
     /// Show addresses that are not in the code, and ask where they go. Every answer is optional.
     Ask {
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// The file that keeps your answers
-        #[arg(long, default_value = "codezen.answers.toml")]
+        #[arg(long, default_value = "codemozo.answers.toml")]
         answers: PathBuf,
         /// Print the questions as JSON and ask nothing
         #[arg(long)]
@@ -54,7 +54,7 @@ enum Command {
     Search {
         /// The words, as `login` or `invoice total`
         words: Vec<String>,
-        /// The map to read. Without it: the nearest codezen.db in this folder or one above it
+        /// The map to read. Without it: the nearest codemozo.db in this folder or one above it
         #[arg(long)]
         map: Option<PathBuf>,
         /// Print the answer as JSON
@@ -65,13 +65,13 @@ enum Command {
         all: bool,
     },
     /// After an edit: the uses of what the change breaks that the change did not edit, in every
-    /// repository. `git diff HEAD | codezen check` for one repository. For several, print the
+    /// repository. `git diff HEAD | codemozo check` for one repository. For several, print the
     /// patch of each one after the other. The map must be of the code before the change
     Check {
         /// The patches, as `git diff` wrote them: a file, or `-` for standard input
         #[arg(default_value = "-")]
         patch: PathBuf,
-        /// The map to read. Without it: `codezen.db` in this folder or the nearest folder above
+        /// The map to read. Without it: `codemozo.db` in this folder or the nearest folder above
         #[arg(long)]
         map: Option<PathBuf>,
         /// Print JSON for other programs
@@ -84,8 +84,8 @@ enum Command {
     /// Say what breaks when you change something, in every repository, and why
     ///
     /// Ask about one thing by its name, or about a whole change with --patch:
-    /// `git diff main...HEAD | codezen breaks --patch -` for the commits of a branch, and
-    /// `git diff HEAD | codezen breaks --patch -` for the working folder. The map must be of the
+    /// `git diff main...HEAD | codemozo breaks --patch -` for the commits of a branch, and
+    /// `git diff HEAD | codemozo breaks --patch -` for the working folder. The map must be of the
     /// code before the change.
     Breaks {
         /// A name such as `Ship.sail`, or `file.py::Ship.sail`, `file.py:12` or `file.py`
@@ -106,7 +106,7 @@ enum Command {
         #[arg(long, requires = "patch")]
         repository: Option<String>,
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// Print JSON for other programs
         #[arg(long)]
@@ -149,14 +149,14 @@ enum Command {
         #[arg(long, requires = "patch")]
         repository: Option<String>,
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// Print JSON for other programs
         #[arg(long)]
         json: bool,
     },
     /// List the tests that reach a change, with the command that the repository gives for them.
-    /// CodeZen lists them and never runs one
+    /// CodeMozo lists them and never runs one
     ///
     /// First the tests that use the thing, then the tests that reach it through other code. A
     /// test is a file in a folder of tests, or with the name of a test.
@@ -174,7 +174,7 @@ enum Command {
         #[arg(long, requires = "patch")]
         repository: Option<String>,
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// Print JSON for other programs
         #[arg(long)]
@@ -187,10 +187,10 @@ enum Command {
     /// read, how sure the links are, and what stayed open
     Status {
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// The file that keeps your answers
-        #[arg(long, default_value = "codezen.answers.toml")]
+        #[arg(long, default_value = "codemozo.answers.toml")]
         answers: PathBuf,
         /// Print JSON for other programs
         #[arg(long)]
@@ -199,16 +199,16 @@ enum Command {
     /// Write one web page that shows the whole map. It works offline.
     View {
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// The page to write
-        #[arg(long, default_value = "codezen.html")]
+        #[arg(long, default_value = "codemozo.html")]
         page: PathBuf,
     },
     /// Print every link as JSON
     Links {
         /// The map to read
-        #[arg(long, default_value = "codezen.db")]
+        #[arg(long, default_value = "codemozo.db")]
         map: PathBuf,
         /// Only these kinds: import, call, ref, relation, inherits, overrides, web
         #[arg(long)]
@@ -216,17 +216,17 @@ enum Command {
     },
     /// Answer an AI assistant over MCP, on standard input and output
     Mcp {
-        /// The map to read when a call names none. Without it: CODEZEN_MAP, else codezen.db here or in a folder above
+        /// The map to read when a call names none. Without it: CODEMOZO_MAP, else codemozo.db here or in a folder above
         #[arg(long)]
         map: Option<PathBuf>,
     },
     /// Tell an AI assistant what the map knows, for one hook event as JSON on standard input
     Hook {
-        /// The map to read. Without it: CODEZEN_MAP, else codezen.db in the folder of the event or a folder above
+        /// The map to read. Without it: CODEMOZO_MAP, else codemozo.db in the folder of the event or a folder above
         #[arg(long)]
         map: Option<PathBuf>,
     },
-    /// Set CodeZen up in Claude Code and Codex: the MCP server, the hooks, the skill and the agents
+    /// Set CodeMozo up in Claude Code and Codex: the MCP server, the hooks, the skill and the agents
     Install {
         /// The tools: claude-code, codex. Without it: the ones on this computer
         #[arg(long, value_delimiter = ',')]
@@ -237,11 +237,11 @@ enum Command {
         /// Leave the hooks out, and take out the ones that are there
         #[arg(long)]
         no_hooks: bool,
-        /// Replace files and entries that codezen did not write, or that somebody edited
+        /// Replace files and entries that codemozo did not write, or that somebody edited
         #[arg(long)]
         force: bool,
     },
-    /// Take out what `codezen install` wrote
+    /// Take out what `codemozo install` wrote
     Uninstall {
         /// The tools: claude-code, codex. Without it: both
         #[arg(long, value_delimiter = ',')]
@@ -249,7 +249,7 @@ enum Command {
         /// Say what would change, and write nothing
         #[arg(long)]
         plan: bool,
-        /// Also remove files that codezen wrote and somebody edited
+        /// Also remove files that codemozo wrote and somebody edited
         #[arg(long)]
         force: bool,
     },
@@ -272,9 +272,9 @@ enum Command {
     },
 }
 
-/// The map that `CODEZEN_MAP` names, for the commands that an assistant starts
+/// The map that `CODEMOZO_MAP` names, for the commands that an assistant starts
 fn map_from_env() -> Option<PathBuf> {
-    std::env::var_os("CODEZEN_MAP").filter(|m| !m.is_empty()).map(PathBuf::from)
+    std::env::var_os("CODEMOZO_MAP").filter(|m| !m.is_empty()).map(PathBuf::from)
 }
 
 /// Installs or uninstalls, and says what happened
@@ -293,8 +293,8 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
     };
     if !how.remove && place.program_is_a_build() {
         eprintln!(
-            "The tools will start {}, a build that the next build replaces. Install codezen with \
-             `cargo install --path .` and run `codezen install` from there, so that it stays.\n",
+            "The tools will start {}, a build that the next build replaces. Install codemozo with \
+             `cargo install --path .` and run `codemozo install` from there, so that it stays.\n",
             place.program.display()
         );
     }
@@ -307,7 +307,7 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
 }
 
 /// How the command says to make the map again
-const AGAIN: &str = "Run `codezen index` again";
+const AGAIN: &str = "Run `codemozo index` again";
 
 fn kind_of(change: Option<String>) -> Result<Option<Change>> {
     change.map(|c| Change::parse(&c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()
@@ -378,10 +378,10 @@ fn main() -> Result<()> {
             if let Some(files) = files.filter(|f| f.kept > 0) {
                 println!("{} files did not change and were not read again, {} were read", files.kept, files.read);
             }
-            let databases = made.questions.iter().filter(|q| q.name == codezen::tables::DATABASE).count();
+            let databases = made.questions.iter().filter(|q| q.name == codemozo::tables::DATABASE).count();
             let addresses = made.questions.len() - databases;
             if let Some(said) = status::not_in_code(addresses, databases) {
-                println!("{said}. If you know them, run `codezen ask`");
+                println!("{said}. If you know them, run `codemozo ask`");
             }
         }
         Command::Ask { map, answers: file, json } => {
@@ -398,7 +398,7 @@ fn main() -> Result<()> {
             let given = ask::ask(&questions, &repos, &mut answers, &mut input, &mut out)?;
             if given > 0 {
                 answers.save(&file)?;
-                println!("Wrote {}. Run `codezen index` again to use it", file.display());
+                println!("Wrote {}. Run `codemozo index` again to use it", file.display());
             } else {
                 println!("Nothing changed");
             }
@@ -443,10 +443,10 @@ fn main() -> Result<()> {
             let here = std::env::current_dir()?;
             let map = match map {
                 Some(map) => map,
-                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codezen index`", here.display()))?,
+                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codemozo index`", here.display()))?,
             };
             let db = store::open(&map)?;
-            let answer = codezen::search::search(&db, &words.join(" "), if all { 0 } else { codezen::search::MOST })?;
+            let answer = codemozo::search::search(&db, &words.join(" "), if all { 0 } else { codemozo::search::MOST })?;
             if json {
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
@@ -457,10 +457,10 @@ fn main() -> Result<()> {
             let here = std::env::current_dir()?;
             let map = match map {
                 Some(map) => map,
-                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codezen index`", here.display()))?,
+                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codemozo index`", here.display()))?,
             };
             let db = store::open(&map)?;
-            let answer = codezen::check::check(&db, &patch_text(&patch)?, &here)?;
+            let answer = codemozo::check::check(&db, &patch_text(&patch)?, &here)?;
             if json {
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
@@ -471,7 +471,7 @@ fn main() -> Result<()> {
             let db = store::open(&map)?;
             let patch = patch.map(|p| patch_text(&p)).transpose()?;
             let here = std::env::current_dir()?;
-            let ask = codezen::context::Ask {
+            let ask = codemozo::context::Ask {
                 name: name.as_deref(),
                 patch: patch.as_deref(),
                 repository: repository.as_deref(),
@@ -481,7 +481,7 @@ fn main() -> Result<()> {
                 code,
                 here: &here,
             };
-            let answer = codezen::context::context(&db, &ask, AGAIN)?;
+            let answer = codemozo::context::context(&db, &ask, AGAIN)?;
             if json {
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
@@ -519,7 +519,7 @@ fn main() -> Result<()> {
             if json {
                 serde_json::to_writer(std::io::stdout().lock(), &status)?;
             } else {
-                print!("{}", status.text(AGAIN, "If you know them, run `codezen ask`"));
+                print!("{}", status.text(AGAIN, "If you know them, run `codemozo ask`"));
             }
         }
         Command::View { map, page } => {

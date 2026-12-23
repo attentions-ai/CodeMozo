@@ -88,7 +88,7 @@ export function Handed({ id, Editor }) {
   return <Editor value={held.name} onSave={setHeld} />;  // ??
 }
 
-// The answer passes through code that changes it, so the state holds no answer that CodeZen can follow.
+// The answer passes through code that changes it, so the state holds no answer that CodeMozo can follow.
 export function Tidied({ id }) {
   const [clean, setClean] = useState(null);
   useEffect(() => {

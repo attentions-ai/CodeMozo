@@ -8,6 +8,6 @@ body:
     id: what
     attributes:
       label: What happened, or what would you like?
-      description: For a crash, add the command, the full message and the output of `codezen --version`.
+      description: For a crash, add the command, the full message and the output of `codemozo --version`.
     validations:
       required: true

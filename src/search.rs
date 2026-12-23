@@ -425,7 +425,7 @@ pub fn search(db: &Connection, asked: &str, most: usize) -> Result<Search> {
 impl Search {
     /// The answer for people and assistants. `why` says for each place which words it has.
     pub fn text(&self, why: bool) -> String {
-        let head = format!("CodeZen search for `{}`: ", self.asked);
+        let head = format!("CodeMozo search for `{}`: ", self.asked);
         if self.words.is_empty() {
             return format!("{head}the question has no word to look for. Name the thing, as `login` or `invoice total`.\n");
         }

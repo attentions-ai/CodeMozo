@@ -1,6 +1,6 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>codezen</groupId>
+  <groupId>codemozo</groupId>
   <artifactId>apex-judge</artifactId>
   <version>1</version>
   <dependencies>

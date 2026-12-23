@@ -1,4 +1,4 @@
-// Builds the grammars that are not on crates.io, or not in the version CodeZen needs.
+// Builds the grammars that are not on crates.io, or not in the version CodeMozo needs.
 fn main() {
     grammar("powerscript", &["parser.c", "scanner.c"]);
     grammar("groovy", &["parser.c"]);
@@ -33,7 +33,7 @@ fn source() {
         add(path.to_string_lossy().replace('\\', "/").as_bytes());
         add(&std::fs::read(path).unwrap_or_default());
     }
-    println!("cargo:rustc-env=CODEZEN_BUILD={hash:016x}");
+    println!("cargo:rustc-env=CODEMOZO_BUILD={hash:016x}");
 }
 
 fn grammar(name: &str, files: &[&str]) {

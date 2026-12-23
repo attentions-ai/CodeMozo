@@ -45,7 +45,7 @@ impl Count {
         if self.right == 0 { 1.0 } else { self.found as f64 / self.right as f64 }
     }
 
-    /// Wrong links among all links that CodeZen made
+    /// Wrong links among all links that CodeMozo made
     pub fn wrong_share(self) -> f64 {
         let made = self.found + self.wrong;
         if made == 0 { 0.0 } else { self.wrong as f64 / made as f64 }

@@ -188,7 +188,7 @@ fn is_script(ending: &str) -> bool {
 
 /// The clients that a file of settings makes, by the name of the file, with their contract and their
 /// output as the settings write them. Their file and the contract's file are for the caller to fill in.
-/// Nothing for a file that is no settings of a tool that CodeZen knows.
+/// Nothing for a file that is no settings of a tool that CodeMozo knows.
 pub fn read(name: &str, source: &str) -> Vec<Client> {
     match name {
         "package.json" => read_scripts(source),
@@ -299,7 +299,7 @@ fn is_generator(word: &str) -> bool {
     matches!(word.rsplit('/').next().unwrap_or(word), "openapi-generator-cli" | "openapi-generator")
 }
 
-/// The generators whose clients TypeScript code calls, and whose names CodeZen knows
+/// The generators whose clients TypeScript code calls, and whose names CodeMozo knows
 fn writes_calls(generator: &str) -> bool {
     matches!(generator, "typescript-axios" | "typescript-fetch")
 }

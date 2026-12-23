@@ -13,8 +13,8 @@ name). Places are looked up by file and line, so it does not matter how a tool w
 Environment, all optional:
   SAMPLE=4000          how many links of each tool are judged right or wrong
   SHOW=n               print n wrong and n missed calls of each tool
-  MISSED=<file>        write the calls CodeZen misses: file, line, target file, target name
-  WRONG=<file>         write CodeZen's call links the judge calls wrong
+  MISSED=<file>        write the calls CodeMozo misses: file, line, target file, target name
+  WRONG=<file>         write CodeMozo's call links the judge calls wrong
   IMPORT_MISSED=<file>, IMPORT_WRONG=<file>, FIELD_MISSED=<file>, FIELD_WRONG=<file>
                        the same for imports and for uses of fields
 """
@@ -161,7 +161,7 @@ def same_family(a, b):
 
 
 # ---------- the tools ----------
-def codezen(path):
+def codemozo(path):
     out = set()
     for l in json.load(open(path)):
         kind = {"import": "import", "call": "call", "web": "web"}.get(l["kind"], "other")
@@ -228,7 +228,7 @@ def cbm(paths, separate):
 
 tools = {}
 if os.path.exists(f"{R}/cz.json"):
-    tools["CodeZen"] = codezen(f"{R}/cz.json")
+    tools["CodeMozo"] = codemozo(f"{R}/cz.json")
 if os.path.exists(f"{R}/g1.json"):
     tools["Graphify, one folder"] = graphify(f"{R}/g1.json", False)
     tools["Graphify, merged"] = graphify(f"{R}/g2.json", True)
@@ -286,7 +286,7 @@ for name, links in tools.items():
     use |= {(f, *b.split("::", 1)) for f, tf, tn in list(use) for b in twins_of.get(f"{tf}::{tn}", ())}
     have = sorted({(l[1], l[3], l[4]) for l in links if l[0] == "import" and l[4] in all_names.get(l[3], ()) and l[1] != l[3]})
     told = Counter((repo(f) == repo(tf), verdict(f, outer, tf, tn, {"import"})) for f, tf, tn in have for outer in [""])
-    if name == "CodeZen" and os.environ.get("IMPORT_WRONG"):
+    if name == "CodeMozo" and os.environ.get("IMPORT_WRONG"):
         with open(os.environ["IMPORT_WRONG"], "w") as out:
             for f, tf, tn in have:
                 if verdict(f, "", tf, tn, {"import"}) == "wrong":
@@ -294,7 +294,7 @@ for name, links in tools.items():
     text = []
     for title, same in (("inside", True), ("between", False)):
         want = {x for x in truth if (repo(x[0]) == repo(x[1])) == same}
-        if name == "CodeZen" and os.environ.get("IMPORT_MISSED"):
+        if name == "CodeMozo" and os.environ.get("IMPORT_MISSED"):
             with open(os.environ["IMPORT_MISSED"], "a") as out:
                 for x in sorted(want - use):
                     out.write("\t".join(x) + "\n")
@@ -324,7 +324,7 @@ for name, links in tools.items():
         line.append(f"{title}: found {sum(x in have for x in want) / max(1, len(want)):6.1%} (right file only {sum((x[0], x[2], x[3]) in by_file for x in want) / max(1, len(want)):6.1%})")
     print(f"  {name:24}", " | ".join(line))
     # The pairs a tool misses, for counting their shapes
-    if name == "CodeZen" and os.environ.get("MISSED"):
+    if name == "CodeMozo" and os.environ.get("MISSED"):
         with open(os.environ["MISSED"], "w") as out:
             for x in sorted(real - have):
                 out.write("\t".join(map(str, (x[0], first[x], x[2], x[3]))) + "\n")
@@ -353,11 +353,11 @@ if real_fields:
         sure = c["right"] + c["wrong"]
         line.append(f"wrong {c['wrong']} of {sure} judged ({c['wrong'] / max(1, sure):.1%})")
         print(f"  {name:24}", " | ".join(line))
-        if name == "CodeZen" and os.environ.get("FIELD_MISSED"):
+        if name == "CodeMozo" and os.environ.get("FIELD_MISSED"):
             with open(os.environ["FIELD_MISSED"], "w") as out:
                 for x in sorted(real_fields - have):
                     out.write("\t".join(map(str, x)) + "\n")
-        if name == "CodeZen" and os.environ.get("FIELD_WRONG"):
+        if name == "CodeMozo" and os.environ.get("FIELD_WRONG"):
             with open(os.environ["FIELD_WRONG"], "w") as out:
                 for l in picked:
                     if verdict(l[1], l[2], l[3], l[4], {"ref", "type", "call"}) == "wrong":
@@ -374,10 +374,10 @@ for name, links in tools.items():
         sure = c["right"] + c["wrong"]
         print(f"  {name:24} {title:8} wrong {c['wrong']} of {sure} judged ({c['wrong'] / max(1, sure):.1%})", {k: n for k, n in c.items() if k not in ("right", "wrong")})
 
-# The call links of CodeZen that the judge calls wrong: from file, outer, target file, target name, line
+# The call links of CodeMozo that the judge calls wrong: from file, outer, target file, target name, line
 if os.environ.get("WRONG"):
     with open(os.environ["WRONG"], "w") as out:
-        for l, v in judged.get("CodeZen", []):
+        for l, v in judged.get("CodeMozo", []):
             if v == "wrong":
                 out.write("\t".join(map(str, (l[1], l[5], l[3], l[4], l[2]))) + "\n")
 

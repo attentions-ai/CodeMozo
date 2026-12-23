@@ -377,7 +377,7 @@ function grouped(all, make, line, isClosed = false) {
 }
 
 /**
- * One group for each repository, as `codezen breaks` lists them. `rows` are `{symbol, likely, ...}`.
+ * One group for each repository, as `codemozo breaks` lists them. `rows` are `{symbol, likely, ...}`.
  * In each group the certain rows come first, and a small heading starts the likely ones.
  */
 function byRepo(rows, own, make, line, { isClosed = false, count = (all) => all.length } = {}) {
@@ -704,7 +704,7 @@ function repoPage(repo) {
   const question = (q) => h("li", { class: "row" }, h("span", { class: "name" }, q.name),
     h("p", null, `${many(q.uses, "call")} ${q.uses === 1 ? "uses" : "use"} it. `, q.choices.length > 0 ? ["May be ", h("code", null, q.choices[0])] : "Nothing that was read fits."));
   const questions = asked.length === 0 ? [] : [h("h2", null, "Addresses that are not in the code"),
-    h("p", null, "If you know where they go, run ", h("code", null, "codezen ask"), "."), h("ul", null, asked.map(question))];
+    h("p", null, "If you know where they go, run ", h("code", null, "codemozo ask"), "."), h("ul", null, asked.map(question))];
   const side = (all, isUser) => {
     const rows = all.map((p) => pairRow(p, card, isUser, (p.by.web?.length ?? 0) > 0 && helps(pairs, p), false)).filter(Boolean);
     return rows.length === 0 ? [h("p", { class: "empty" }, "No other repository that was read.")] : [h("ul", null, rows)];
@@ -805,7 +805,7 @@ function connections(symbol) {
 
 // ---------- what breaks ----------
 
-/** The first tab: the answer of `codezen breaks`, with the same lists and the same numbers */
+/** The first tab: the answer of `codemozo breaks`, with the same lists and the same numbers */
 function breaksPage(symbol) {
   const answer = map.breaks(symbol);
   const { direct, indirect, notProven } = answer;
@@ -892,7 +892,7 @@ function around(at) {
   const tab = (text, isLinks) => h("a", { href: address({ repo: at.repo, symbol, links: isLinks }), "aria-current": isLinks === at.links && "page" }, text);
   document.getElementById("tabs").replaceChildren(...(hasTabs ? [tab("What breaks", false), tab(symbol === undefined ? "Connections and files" : "Connections", true)] : []));
   const name = symbol !== undefined ? title(symbol) : file !== undefined ? files.path[file] : repo !== undefined ? map.shortNames[repo] : "What do you want to change?";
-  document.title = `${hasTabs && !at.links ? "What breaks: " : ""}${name} - CodeZen`;
+  document.title = `${hasTabs && !at.links ? "What breaks: " : ""}${name} - CodeMozo`;
   // The first page has the big box, so the small one at the top is not needed there.
   document.body.classList.toggle("first", repo === undefined && at.wrong === undefined);
 }

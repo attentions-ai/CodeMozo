@@ -1,10 +1,10 @@
 //! An AI assistant asks over MCP, and must get the same answers as from the commands.
 
-use codezen::ask::Answers;
-use codezen::breaks::{Graph, Show};
-use codezen::map::LinkKind;
-use codezen::mcp::Server;
-use codezen::{link, store, world};
+use codemozo::ask::Answers;
+use codemozo::breaks::{Graph, Show};
+use codemozo::map::LinkKind;
+use codemozo::mcp::Server;
+use codemozo::{link, store, world};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn world() -> PathBuf {
 }
 
 fn harbor(test: &str) -> Harbor {
-    let folder = std::env::temp_dir().join(format!("codezen-mcp-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-mcp-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let map = link::link(&world::load(&[world()], "").unwrap(), &Answers::default()).unwrap();
@@ -69,7 +69,7 @@ fn it_says_hello_and_lists_its_tools() {
     let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
     let reply = harbor.send(start).unwrap();
     assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(reply["result"]["serverInfo"]["name"], "codezen");
+    assert_eq!(reply["result"]["serverInfo"]["name"], "codemozo");
     assert!(reply["result"]["capabilities"]["tools"].is_object());
     // A version it does not know gets the newest one it speaks.
     let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } });
@@ -196,7 +196,7 @@ fn status_says_what_the_map_holds() {
     assert!(text.contains(&format!("{} repositories: anchor-app, anchor-kit, bell-go", c.repositories)), "{text}");
     assert!(text.contains(&format!("{} symbols, {} links: ", c.symbols, c.links)), "{text}");
     assert!(text.contains(&format!("likely, {} between repositories", c.between)), "{text}");
-    // The harbor has addresses and databases that the code does not say, as `codezen index` words them.
+    // The harbor has addresses and databases that the code does not say, as `codemozo index` words them.
     let asked = store::questions(&store::open(&harbor.folder.join(store::FILE)).unwrap()).unwrap();
     let databases = asked.iter().filter(|q| q.name == "database").count();
     let addresses = asked.len() - databases;
@@ -210,7 +210,7 @@ fn status_says_what_the_map_holds() {
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "breaks", "arguments": { "name": "x" } } });
     let reply = server.reply(&call.to_string()).unwrap();
     assert_eq!(reply["result"]["isError"], true);
-    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("codezen index"));
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("codemozo index"));
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn an_answer_is_kept_and_the_question_goes_away() {
 
     let answer = json!({ "repository": "cargo", "name": "papers_url", "answer": "document-store/document-desk" });
     harbor.ok("answer", answer);
-    let saved = Answers::load(&harbor.folder.join("codezen.answers.toml")).unwrap();
+    let saved = Answers::load(&harbor.folder.join("codemozo.answers.toml")).unwrap();
     assert!(saved.get("cargo", "papers_url").is_some());
     assert!(!open(&harbor).contains(&"papers_url".to_string()));
 
@@ -252,7 +252,7 @@ fn index_and_view_write_their_files_in_the_working_folder() {
     assert!(harbor.folder.join(store::FILE).is_file());
 
     harbor.ok("view", json!({}));
-    assert!(harbor.folder.join("codezen.html").is_file());
+    assert!(harbor.folder.join("codemozo.html").is_file());
 
     // Without folders it reads the folders of the last time, and only what changed.
     let text = harbor.ok("index", json!({ "folders": [] }));
@@ -267,7 +267,7 @@ fn index_and_view_write_their_files_in_the_working_folder() {
 }
 
 #[test]
-fn the_tools_that_write_never_replace_what_codezen_did_not_make() {
+fn the_tools_that_write_never_replace_what_codemozo_did_not_make() {
     let harbor = harbor("foreign");
     let code = "def sail():\n    return 1\n";
     for name in ["ship.py", "notes.db", "notes.html", "Cargo.toml"] {
@@ -292,7 +292,7 @@ fn the_tools_that_write_never_replace_what_codezen_did_not_make() {
 #[test]
 fn the_command_answers_one_line_for_each_request() {
     let harbor = harbor("command");
-    let mut server = Command::new(env!("CARGO_BIN_EXE_codezen"))
+    let mut server = Command::new(env!("CARGO_BIN_EXE_codemozo"))
         .args(["mcp", "--map"])
         .arg(harbor.folder.join(store::FILE))
         .stdin(Stdio::piped())

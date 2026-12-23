@@ -2,7 +2,7 @@
 *.db
 *.db.facts
 *.sqlite
-codezen.html
+codemozo.html
 .DS_Store
-codezen.answers.toml
+codemozo.answers.toml
 /local

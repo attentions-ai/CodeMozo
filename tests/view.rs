@@ -1,9 +1,9 @@
-//! The page must give the same answers as `codezen breaks`, because it works them out by itself.
+//! The page must give the same answers as `codemozo breaks`, because it works them out by itself.
 
-use codezen::ask::Answers;
-use codezen::breaks::Graph;
-use codezen::map::LinkKind;
-use codezen::{link, store, view, world};
+use codemozo::ask::Answers;
+use codemozo::breaks::Graph;
+use codemozo::map::LinkKind;
+use codemozo::{link, store, view, world};
 use rusqlite::Connection;
 use std::path::Path;
 use std::process::Command;
@@ -16,7 +16,7 @@ fn harbor(test: &str) -> Connection {
 fn map_of(folder: &Path, test: &str) -> Connection {
     let folder = folder.to_path_buf();
     let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
-    let path = std::env::temp_dir().join(format!("codezen-view-{test}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("codemozo-view-{test}-{}.db", std::process::id()));
     store::save(&map, &path).unwrap();
     let db = store::open(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -72,7 +72,7 @@ fn the_page_holds_every_kind_of_link_and_of_symbol() {
 #[cfg(unix)]
 #[test]
 fn a_name_with_html_in_it_stays_text() {
-    let folder = std::env::temp_dir().join(format!("codezen-view-names-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-view-names-{}", std::process::id()));
     let name = "rope-<img src=x onerror=alert(1)>";
     std::fs::create_dir_all(folder.join(name)).unwrap();
     std::fs::write(folder.join(name).join("knot.py"), "def tie():\n    return 1\n").unwrap();
@@ -86,11 +86,11 @@ fn a_name_with_html_in_it_stays_text() {
     assert_eq!(data["repos"][0], name);
 }
 
-/// A JavaScript engine: the one in `CODEZEN_JS`, Node.js, or the one that comes with macOS
+/// A JavaScript engine: the one in `CODEMOZO_JS`, Node.js, or the one that comes with macOS
 fn engine() -> Option<String> {
     let mac = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc";
     let runs = |name: &String| Path::new(name).is_file() || Command::new(name).arg("--version").output().is_ok();
-    std::env::var("CODEZEN_JS").ok().into_iter().chain(["node".to_string(), mac.to_string()]).find(runs)
+    std::env::var("CODEMOZO_JS").ok().into_iter().chain(["node".to_string(), mac.to_string()]).find(runs)
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn the_page_gives_the_same_answers() {
         serde_json::to_string(&kinds).unwrap(),
         include_str!("view.js")
     );
-    let path = std::env::temp_dir().join(format!("codezen-view-{}.js", std::process::id()));
+    let path = std::env::temp_dir().join(format!("codemozo-view-{}.js", std::process::id()));
     std::fs::write(&path, script).unwrap();
     let out = Command::new(engine).arg(&path).output().unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -119,7 +119,7 @@ fn the_page_gives_the_same_answers() {
     assert!(said.contains(&format!("compared {}, different 0", graph.count())), "{said}");
     // Cargo calls the berths service through a client in the shared package.
     assert!(said.contains("cargo>berths web through"), "{said}");
-    // The numbers at the top of an answer are the ones that `codezen breaks` prints.
+    // The numbers at the top of an answer are the ones that `codemozo breaks` prints.
     assert!(said.contains("wrong totals 0"), "{said}");
     // Every kind of link has a family, and every family joins two repositories somewhere.
     assert!(said.contains("kinds without a family: none"), "{said}");

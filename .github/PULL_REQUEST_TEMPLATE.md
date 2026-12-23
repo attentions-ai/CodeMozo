@@ -3,9 +3,9 @@ What changes, and why?
 <!-- For a language or a format; delete this part for other changes. -->
 **Language or format:**
 
-**What CodeZen now understands:**
+**What CodeMozo now understands:**
 
-**Numbers on public code** (see `accuracy/README.md`): the judge, the repositories, and for CodeZen, Graphify and
+**Numbers on public code** (see `accuracy/README.md`): the judge, the repositories, and for CodeMozo, Graphify and
 codebase-memory-mcp the share of uses found inside and between repositories, and the share of links that are wrong.
 
 **What it still misses, and why:**

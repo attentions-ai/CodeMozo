@@ -3,9 +3,9 @@ the columns of each table, and sqlglot's scopes say which table each column of a
 
     python3 -I columns_judge.py <corpus folder> <results folder>/cz.db [--names N]
 
-The corpus folder holds one folder per repository. cz.db is CodeZen's map of it, as maps.sh writes
+The corpus folder holds one folder per repository. cz.db is CodeMozo's map of it, as maps.sh writes
 it; the judge reads the .sql files that the map lists. It prints totals, and with --names up to N of
-the uses CodeZen misses and of its links that the judge calls wrong.
+the uses CodeMozo misses and of its links that the judge calls wrong.
 
 It needs sqlglot 26.17.1 (`pip install sqlglot==26.17.1`). To use a copy of sqlglot that is not
 installed, give its folder in SQLGLOT_PATH.

@@ -29,7 +29,7 @@ fn language() -> Language {
 
 /// What a value put into the text of SQL becomes, as `{table}` in `f"SELECT * FROM {table}"`. A
 /// table of that name is no table of the code.
-const VALUE: &str = "codezen_value";
+const VALUE: &str = "codemozo_value";
 
 /// Reads a `.sql` file: its tables, views, functions and procedures, and the tables its SQL names.
 pub fn read(source: &str) -> Result<Module> {
@@ -1176,7 +1176,7 @@ public partial class Initial : Migration {
         );
         assert_eq!(uses("TRUNCATE TABLE ONLY harbor.berths, docks"), [("harbor.berths".into(), 10, Write), ("docks".into(), 10, Write)]);
         // A schema that the code puts in
-        assert_eq!(uses("SELECT a FROM \"codezen_value\".\"answer\" WHERE id = 1"), [("answer".into(), 10, Read)]);
+        assert_eq!(uses("SELECT a FROM \"codemozo_value\".\"answer\" WHERE id = 1"), [("answer".into(), 10, Read)]);
         // The code finishes these.
         assert_eq!(uses("insert into harbor.berths values {rows}"), [("harbor.berths".into(), 10, Write)]);
         assert_eq!(uses("INSERT INTO bookings (berth_id, "), [("bookings".into(), 10, Write)]);

@@ -11,7 +11,7 @@ const STYLE: &str = include_str!("view/page.css");
 const GRAPH: &str = include_str!("view/graph.js");
 const SCRIPT: &str = include_str!("view/page.js");
 
-/// The part of the page that answers questions, for the test that compares it with `codezen breaks`
+/// The part of the page that answers questions, for the test that compares it with `codemozo breaks`
 pub fn graph_script() -> &'static str {
     GRAPH
 }

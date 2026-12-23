@@ -1,12 +1,12 @@
 # Adding a language
 
-This is how to add a language to CodeZen at full depth, or move one of the languages that CodeZen reads at
+This is how to add a language to CodeMozo at full depth, or move one of the languages that CodeMozo reads at
 the shallow depth up to full depth. With Claude Code, type `/add-language Swift` and it walks you through these
 steps. Read `CLAUDE.md` first: its rules hold for every step.
 
 ## What full depth means
 
-CodeZen reads each file into **facts** (`src/facts.rs`): its imports, classes, functions, assignments and
+CodeMozo reads each file into **facts** (`src/facts.rs`): its imports, classes, functions, assignments and
 calls, each with its line. The facts say nothing about what a name means. The **linker** then works out what
 each name means, across all repositories, and keeps the proof.
 
@@ -33,14 +33,14 @@ git switch -c lang/swift
 
 Find the language's tree-sitter grammar on [crates.io](https://crates.io/search?q=tree-sitter). Check that its
 licence is MIT or Apache, and that it works with the version of `tree-sitter` in `Cargo.toml`. Add it to
-`Cargo.toml` with the other grammars. A language that CodeZen reads at the shallow depth already has its grammar.
+`Cargo.toml` with the other grammars. A language that CodeMozo reads at the shallow depth already has its grammar.
 
 If the grammar is not on crates.io, or not in a version that works, stop and ask a maintainer: it has to be
 built by `build.rs` from a copy in `grammars/`.
 
 ### 3. The closest language
 
-Find the language that CodeZen already reads at full depth and is most like yours, and read its folder in
+Find the language that CodeMozo already reads at full depth and is most like yours, and read its folder in
 `src/lang/`. Start your reader from it.
 
 | Your language | Start from |
@@ -144,19 +144,19 @@ The test repositories show that the rules work. Public code shows how often they
 2. Find a judge: the language's compiler, or a tool built on it, that says what each name means without running
    the code. Write it in `accuracy/judges/<language>/`. A compiler that runs code while it compiles, as macros
    or build scripts do, must have that turned off. With no judge, use `accuracy/rules_score.py`.
-3. Build the maps of CodeZen, Graphify and codebase-memory-mcp, and score them.
+3. Build the maps of CodeMozo, Graphify and codebase-memory-mcp, and score them.
 
-The goal for a language at full depth is the one CodeZen was built for:
+The goal for a language at full depth is the one CodeMozo was built for:
 
 - at least 95% of the uses between repositories found, and at least 96% inside a repository;
 - under 1% of the links wrong.
 
-Where CodeZen falls short, find out why: a missing fact, a Spec field, or a rule that the core lacks.
+Where CodeMozo falls short, find out why: a missing fact, a Spec field, or a rule that the core lacks.
 
 ### 10. The pull request
 
 Push your branch and open a pull request named, for example, "Read Swift at full depth". Fill in the template:
-what CodeZen now understands, the numbers of all three tools, what is still missed and why, and any rule the
+what CodeMozo now understands, the numbers of all three tools, what is still missed and why, and any rule the
 core needs. A maintainer reviews and merges it.
 
 ## What a reviewer looks at

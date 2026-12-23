@@ -1,4 +1,4 @@
-//! Every language CodeZen reads. Each one lives in its own folder and describes itself in a
+//! Every language CodeMozo reads. Each one lives in its own folder and describes itself in a
 //! [`Spec`]: which files are its own, how to read one, and how its code finds what it uses.
 //!
 //! To add a language, make its folder with a `mod.rs` that holds its `SPEC`, then add it to the
@@ -54,7 +54,7 @@ pub mod zig;
 
 macro_rules! languages {
     ($($lang:ident => $spec:path),* $(,)?) => {
-        /// A language that CodeZen reads
+        /// A language that CodeMozo reads
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Lang {
             $($lang),*
@@ -110,7 +110,7 @@ languages! {
     Zig => zig::SPEC,
 }
 
-/// What a language is and how CodeZen treats its code. Each language's folder holds one, and
+/// What a language is and how CodeMozo treats its code. Each language's folder holds one, and
 /// leaves out with `..Spec::DEFAULT` what does not apply to it.
 pub struct Spec {
     /// The language's name, as people write it

@@ -1,4 +1,4 @@
-//! Says where the time goes. Set `CODEZEN_TIMES` to see how long each step of `codezen index` took.
+//! Says where the time goes. Set `CODEMOZO_TIMES` to see how long each step of `codemozo index` took.
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -6,7 +6,7 @@ use std::time::Instant;
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn wanted() -> bool {
-    std::env::var_os("CODEZEN_TIMES").is_some_and(|v| !v.is_empty())
+    std::env::var_os("CODEMOZO_TIMES").is_some_and(|v| !v.is_empty())
 }
 
 /// Starts the clock

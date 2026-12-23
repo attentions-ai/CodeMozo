@@ -1,11 +1,11 @@
-"""Make right answers for Python imports, without using CodeZen.
+"""Make right answers for Python imports, without using CodeMozo.
 
 python import_answers.py FOLDER [PREFIX] > answers.json
-codezen score FOLDER [--only PREFIX] --answers answers.json
+codemozo score FOLDER [--only PREFIX] --answers answers.json
 
 FOLDER holds one folder for each repository. PREFIX leaves out repositories that do not start with it. This reads the code with Python's own parser and
 follows every import to the file that defines the name: classes, functions, variables and whole
-modules. It never runs the code. The list is complete for imports, so `codezen score` counts every
+modules. It never runs the code. The list is complete for imports, so `codemozo score` counts every
 other import link as wrong.
 
 A name that can come from two places (an import in `try` and another in `except`) is right for both.

@@ -1,8 +1,8 @@
 //! Before an assistant edits Python, the hook says what other code uses what the edit changes.
 
-use codezen::ask::Answers;
-use codezen::hook::hook;
-use codezen::{link, store, world};
+use codemozo::ask::Answers;
+use codemozo::hook::hook;
+use codemozo::{link, store, world};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,7 @@ fn harbor() -> PathBuf {
 
 fn map(test: &str) -> Map {
     let made = link::link(&world::load(&[harbor()], "").unwrap(), &Answers::default()).unwrap();
-    let path = std::env::temp_dir().join(format!("codezen-hook-{test}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("codemozo-hook-{test}-{}.db", std::process::id()));
     store::save(&made, &path).unwrap();
     Map(path)
 }
@@ -134,15 +134,15 @@ fn a_session_hears_where_the_map_is() {
     let c = store::counts(&store::open(&map.0).unwrap()).unwrap();
     let held = format!("{} repositories, {} files, {} links, {} of them between repositories", c.repositories, c.files, c.links, c.between);
     assert!(text.contains(&held), "{text}");
-    assert!(text.contains("call the codezen `context` tool first"), "{text}");
+    assert!(text.contains("call the codemozo `context` tool first"), "{text}");
     assert!(text.contains("`breaks`"), "{text}");
     let agent = json!({ "hook_event_name": "SubagentStart", "cwd": env!("CARGO_MANIFEST_DIR") });
-    assert!(context(&map, agent).unwrap().starts_with("CodeZen map:"));
+    assert!(context(&map, agent).unwrap().starts_with("CodeMozo map:"));
 }
 
 #[test]
 fn without_a_map_only_a_session_in_python_code_hears_of_it() {
-    let folder = std::env::temp_dir().join(format!("codezen-hook-none-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-hook-none-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("app")).unwrap();
     let event = |name: &str| json!({ "hook_event_name": name, "cwd": folder }).to_string();
     assert!(hook(&event("SessionStart"), None).is_none());

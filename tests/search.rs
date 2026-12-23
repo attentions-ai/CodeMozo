@@ -1,9 +1,9 @@
 //! `search`: the places that a few words name, found in names, routes, tables and the first line
 //! of a comment, and put in order by what the map knows. The code is the invented harbor.
 
-use codezen::mcp::Server;
-use codezen::search::{self, Search};
-use codezen::{index, store};
+use codemozo::mcp::Server;
+use codemozo::search::{self, Search};
+use codemozo::{index, store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,12 +13,12 @@ use std::sync::OnceLock;
 fn map() -> &'static PathBuf {
     static MAP: OnceLock<PathBuf> = OnceLock::new();
     MAP.get_or_init(|| {
-        let folder = std::env::temp_dir().join(format!("codezen-search-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("codemozo-search-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
         let map = folder.join(store::FILE);
-        index::run(&[harbor], "", &map, &folder.join("codezen.answers.toml"), true).unwrap();
+        index::run(&[harbor], "", &map, &folder.join("codemozo.answers.toml"), true).unwrap();
         map
     })
 }
@@ -99,7 +99,7 @@ fn code_comes_before_its_tests_and_a_route_before_a_helper() {
 fn the_answer_is_short_and_says_what_it_is() {
     let found = ask("slip");
     let text = found.text(false);
-    assert!(text.starts_with("CodeZen search for `slip`: "), "{text}");
+    assert!(text.starts_with("CodeMozo search for `slip`: "), "{text}");
     assert!(text.contains("found by their words, not by their meaning"), "{text}");
     assert!(found.found.len() <= search::MOST && found.more > 0, "{} {}", found.found.len(), found.more);
     assert!(text.contains(&format!("and {} more.", found.more)), "{text}");
@@ -108,7 +108,7 @@ fn the_answer_is_short_and_says_what_it_is() {
     assert_eq!(ask("where is the slip handled?").words, ["slip"]);
     // Nothing fits: one line.
     let none = ask("zeppelin");
-    assert_eq!(none.text(false), "CodeZen search for `zeppelin`: nothing in the map has this word.\n");
+    assert_eq!(none.text(false), "CodeMozo search for `zeppelin`: nothing in the map has this word.\n");
     let empty = ask("where is the");
     assert!(empty.text(false).contains("has no word to look for"), "{}", empty.text(false));
 }
@@ -122,7 +122,7 @@ fn the_same_question_gives_the_same_answer() {
 fn the_command_and_the_tool_give_the_same_answer() {
     let map = map();
     let by_hand = ask("delete a slip").text(false);
-    let out = Command::new(env!("CARGO_BIN_EXE_codezen")).args(["search", "delete a slip", "--map"]).arg(map).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).args(["search", "delete a slip", "--map"]).arg(map).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8(out.stdout).unwrap(), by_hand.replace("`all` shows them", "--all shows them"));
 

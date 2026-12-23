@@ -1,6 +1,6 @@
 /**
  * @file PowerScript, the language of PowerBuilder, as PowerBuilder writes it in .sr? files
- * @author Mortimer Gibbons <mkirchermeier@gmail.com> (first version), the CodeZen authors
+ * @author Mortimer Gibbons <mkirchermeier@gmail.com> (first version), the CodeMozo authors
  * @license MIT
  */
 

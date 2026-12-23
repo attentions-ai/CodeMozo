@@ -10,7 +10,7 @@
 //!
 //! A contract, as an OpenAPI file, describes the routes of the service in its repository. A route
 //! with the same method and path serves an operation of it. An operation that no route serves
-//! stands in for the route that CodeZen cannot read, as one of Spring or Express, so that a web call
+//! stands in for the route that CodeMozo cannot read, as one of Spring or Express, so that a web call
 //! to it is linked to the operation.
 
 use crate::ask::{Answer, Answers};
@@ -430,7 +430,7 @@ fn made_calls(n: &Names, traffic: &Traffic, operations: &[OperationAt], served: 
             [at] => *at,
             [] if names => continue,
             [] if ours.is_empty() => {
-                out.unresolved.push(not("the contract holds no operation that CodeZen reads"));
+                out.unresolved.push(not("the contract holds no operation that CodeMozo reads"));
                 continue;
             }
             [] => {

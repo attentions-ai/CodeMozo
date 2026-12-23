@@ -15,7 +15,7 @@ const MOST_REASONS: usize = 5;
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub map: String,
-    /// The version of CodeZen that made the map
+    /// The version of CodeMozo that made the map
     pub made_by: String,
     /// How long ago the map was made, as `3 hours`
     pub age: String,
@@ -103,11 +103,11 @@ pub fn status(map: &Path, answers: &Path) -> Result<Status> {
 }
 
 impl Status {
-    /// The status as a few lines of text. `index` is how to make the map again, as "Run `codezen
+    /// The status as a few lines of text. `index` is how to make the map again, as "Run `codemozo
     /// index` again", and `ask` is what to do about open questions.
     pub fn text(&self, index: &str, ask: &str) -> String {
         let list = |counts: &[Count]| counts.iter().map(|c| format!("{} {}", c.name, c.count)).collect::<Vec<_>>().join(", ");
-        let by = if self.made_by.is_empty() { String::new() } else { format!(" by codezen {}", self.made_by) };
+        let by = if self.made_by.is_empty() { String::new() } else { format!(" by codemozo {}", self.made_by) };
         let mut out = format!("Map: {}\nMade {} ago{by}\n", self.map, self.age);
         match self.fresh.warning(index) {
             Some(warning) => {

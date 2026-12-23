@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 pub const VERSION: i64 = 7;
 
 /// The name of the map when nobody gives another
-pub const FILE: &str = "codezen.db";
+pub const FILE: &str = "codemozo.db";
 
-/// `codezen.db` in this folder, or in the nearest folder above it
+/// `codemozo.db` in this folder, or in the nearest folder above it
 pub fn nearest(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().map(|f| f.join(FILE)).find(|p| p.is_file())
 }
@@ -243,7 +243,7 @@ pub struct SavedLink {
     pub sureness: String,
 }
 
-/// Whether a file is a map that CodeZen made, of this version or an older one
+/// Whether a file is a map that CodeMozo made, of this version or an older one
 pub fn is_map(path: &Path) -> bool {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let Ok(db) = Connection::open_with_flags(path, flags) else { return false };
@@ -254,10 +254,10 @@ pub fn is_map(path: &Path) -> bool {
 pub fn open(path: &Path) -> Result<Connection> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let db = Connection::open_with_flags(path, flags)
-        .with_context(|| format!("cannot open the map {}. Make it with `codezen index`", path.display()))?;
+        .with_context(|| format!("cannot open the map {}. Make it with `codemozo index`", path.display()))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != VERSION {
-        anyhow::bail!("{} was made by another version of CodeZen. Run `codezen index` again", path.display());
+        anyhow::bail!("{} was made by another version of CodeMozo. Run `codemozo index` again", path.display());
     }
     Ok(db)
 }

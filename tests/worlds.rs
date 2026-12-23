@@ -1,8 +1,8 @@
-//! Scores CodeZen against the invented repositories. See `tests/worlds/README.md`.
+//! Scores CodeMozo against the invented repositories. See `tests/worlds/README.md`.
 
-use codezen::ask::Answers;
-use codezen::map::LinkKind;
-use codezen::{link, score, store, tables, world};
+use codemozo::ask::Answers;
+use codemozo::map::LinkKind;
+use codemozo::{link, score, store, tables, world};
 use std::path::Path;
 
 #[test]
@@ -69,7 +69,7 @@ fn an_answer_about_the_address_of_a_page_makes_the_links_and_pairs_the_fields() 
             .map(|l| format!("{} {}:{} {}", l.kind.as_str(), score::place(&map, l.from), l.line, map.symbols[l.to].qual))
             .collect();
         links.sort();
-        let asked = map.questions.iter().any(|q| q.name == codezen::link::PAGE_ADDRESS);
+        let asked = map.questions.iter().any(|q| q.name == codemozo::link::PAGE_ADDRESS);
         (links, asked)
     };
     assert_eq!(holds(&Answers::default()), (Vec::new(), true));
@@ -121,7 +121,7 @@ fn an_answer_about_a_database_makes_the_links() {
 /// A tool writes the contract of a large service, which can be larger than any file that people write.
 #[test]
 fn a_large_contract_is_read() {
-    let folder = std::env::temp_dir().join(format!("codezen-large-contract-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("codemozo-large-contract-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("lamp-store")).unwrap();
     let words = "Each lamp of the harbor. ".repeat(60_000);
     let contract = format!(
@@ -141,7 +141,7 @@ fn every_link_has_proof_and_the_map_can_be_saved() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
     let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
     assert!(map.links.iter().all(|l| l.proof.first().is_some_and(|s| s.line == l.line)));
-    let path = std::env::temp_dir().join(format!("codezen-test-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("codemozo-test-{}.db", std::process::id()));
     store::save(&map, &path).unwrap();
     store::save(&map, &path).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -185,7 +185,7 @@ fn the_map_says_which_file_asks_for_which_version_of_a_package() {
     let mut asked: Vec<String> = map
         .links
         .iter()
-        .filter(|l| l.kind == codezen::map::LinkKind::Package)
+        .filter(|l| l.kind == codemozo::map::LinkKind::Package)
         .map(|l| {
             assert_eq!(l.proof.len(), 2, "{}", place(l.from));
             format!("{}{} -> {}", if l.likely { "likely " } else { "" }, place(l.from), place(l.to))

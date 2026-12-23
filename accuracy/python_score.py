@@ -1,4 +1,4 @@
-"""Scores the links of CodeZen, Graphify and codebase-memory-mcp in Python code. Prints totals, and
+"""Scores the links of CodeMozo, Graphify and codebase-memory-mcp in Python code. Prints totals, and
 examples when SHOW is set.
 
     python3 -I python_score.py <corpus folder> <results folder> <call sites>
@@ -101,7 +101,7 @@ is_test = lambda f: any(p.startswith("test") or p == "conftest.py" for p in f.sp
 
 # ---------- the tools ----------
 # Each gives a set of (kind, from file, from function, to file, to name)
-def codezen(path):
+def codemozo(path):
     out = set()
     for l in json.load(open(path)):
         kind = {"import": "import", "call": "call", "web": "web"}.get(l["kind"], "other")
@@ -163,7 +163,7 @@ def cbm(files, separate):
     return out
 
 
-tools = {"CodeZen": codezen(R / "cz.json"),
+tools = {"CodeMozo": codemozo(R / "cz.json"),
          "Graphify, one folder": graphify(R / "g1.json", False),
          "Graphify, merged": graphify(R / "g2.json", True)}
 if os.path.exists(R / "cbm-all.db"):

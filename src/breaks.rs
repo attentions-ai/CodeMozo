@@ -959,7 +959,7 @@ pub fn tests_text(tests: &[Test], all: bool) -> String {
     if tests.is_empty() {
         return "TESTS that reach it: none that was read\n".into();
     }
-    let mut out = format!("TESTS that reach it: {}. CodeZen lists them and never runs them\n", tests.len());
+    let mut out = format!("TESTS that reach it: {}. CodeMozo lists them and never runs them\n", tests.len());
     // Repositories in the order of their first test
     let mut repos: Vec<&str> = Vec::new();
     tests.iter().for_each(|t| if !repos.contains(&&*t.repository) { repos.push(&t.repository) });

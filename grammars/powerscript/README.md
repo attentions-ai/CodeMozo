@@ -5,7 +5,7 @@ A tree-sitter grammar of PowerScript, the language of PowerBuilder, as PowerBuil
 `LICENSE`).
 
 It started from the grammar by Mortimer Gibbons, https://github.com/lmortimerl/tree-sitter-powerscript
-(version 0.1.0), and was rewritten for CodeZen so that it reads real exported code: keywords in any
+(version 0.1.0), and was rewritten for CodeMozo so that it reads real exported code: keywords in any
 case, new lines as the end of a statement, embedded SQL, event and dynamic calls, `::` calls,
 controls `within` a window, `#IF DEFINED` lines, and strings and statements that go on over lines
 ending with `&`.

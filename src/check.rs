@@ -181,7 +181,7 @@ fn row(places: &[&Left], more: &str) -> String {
 impl Check {
     /// The answer for people and assistants. `all` lists every place.
     pub fn text(&self, all: bool) -> String {
-        let mut out = format!("CodeZen check of the change in {}: ", self.repositories.join(", "));
+        let mut out = format!("CodeMozo check of the change in {}: ", self.repositories.join(", "));
         let sure = self.left.iter().filter(|l| l.why.is_none()).count();
         let maybe = self.left.len() - sure;
         if self.breaking == 0 {
@@ -266,7 +266,7 @@ impl Check {
             out.push_str(&format!("\n{} {are} that the change edits.\n", self.looked_at));
         }
         if self.tests_may > 0 {
-            out.push_str(&format!("\nTESTS that may break: {}. `codezen tests` lists them.\n", many(self.tests_may, "place")));
+            out.push_str(&format!("\nTESTS that may break: {}. `codemozo tests` lists them.\n", many(self.tests_may, "place")));
         }
         if self.not_proven > 0 {
             out.push_str(&format!("\nNOT PROVEN: {} of a name that may mean what changed. `breaks` lists them.\n", many(self.not_proven, "use")));
