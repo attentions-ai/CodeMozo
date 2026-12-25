@@ -216,9 +216,8 @@ against 96.5% and 100%. We have not yet looked into which of the new code it mis
 
 - **More languages.** Graphify reads about 40 and CBM lists about 165. CodeMozo reads 31.
 - **More than code.** They also read documents or infrastructure files.
-- **Windows and install.** Both run on Windows and install without a compiler. CodeMozo has a download for macOS
-  and Linux. On Windows it builds and passes its tests, but it has no download there yet, so it is built from
-  source, and it has not been used there with an AI assistant.
+- **Windows.** Both are in use on Windows. CodeMozo has a download for Windows since 0.1.2 and passes its tests
+  there, but it has not been used there with an AI assistant.
 
 ## The repositories
 
