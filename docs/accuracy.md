@@ -92,7 +92,7 @@ Imports of a function or class, where the judge names them. Each cell is CodeMoz
 
 Graphify finds two more PHP imports between repositories than CodeMozo does.
 
-## Lighter support
+## Languages without a judge that knows types
 
 These 17 languages have no judge that knows types, so a rule decides each link where the code gives one clear
 answer. The links it could not decide were sampled, about 20 of CodeMozo's and 8 of each other tool's per language,
@@ -121,6 +121,10 @@ checked links was wrong.
 | Julia | 95.7 / 35.9 / 25.8 | 95.7 / 35.1 / 25.6 | 4.3% / 17.0% / 18.9% |
 | Objective-C | 90.1 / 53.5 / 68.8 | 90.8 / 53.6 / 70.2 | 0 / 38.9% / 17.6% |
 | F# | 98.2 / - / 59.2 | 97.4 / - / 56.4 | 0 / - / 6.7% |
+
+When this was measured, CodeMozo read all 17 at its lighter depth: definitions, imports, and calls in the same
+file or through an import. Seven of them have full readers since then: Swift, Scala, Lua, Elixir, Dart, Groovy and
+Objective-C. Their numbers above are from before that, and have not been measured again in this way.
 
 Graphify reads none of Haskell, OCaml, R, Dart, Erlang, Elm and F#. In Swift CBM links more of all calls than
 CodeMozo, but about a quarter of its Swift links are wrong.
@@ -255,4 +259,4 @@ Each link opens the version that was read, where it was recorded.
   fastapi/full-stack-fastapi-template, devrimgunduz/pagila, jOOQ/sakila, typeorm/typeorm and django/djangoproject.com,
   as they were on 18 December 2026, with eShopOnWeb, Spring PetClinic and the NestJS RealWorld example as listed above.
 
-The scripts that ran the judges and the scorers are in [`accuracy/`](../accuracy/README.md), with the list of repositories. The hand checks of the 17 lighter languages are not.
+The scripts that ran the judges and the scorers are in [`accuracy/`](../accuracy/README.md), with the list of repositories. The hand checks of the 17 languages without such a judge are not.
