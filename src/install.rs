@@ -478,7 +478,9 @@ fn ascii(json: &str) -> String {
 
 /// Whether a command starts the codemozo program
 fn is_codemozo(program: &str) -> bool {
-    Path::new(program).file_stem().is_some_and(|s| s == "codemozo")
+    // A path of Windows is told apart on every system, as a file of settings can come from another.
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    Path::new(name).file_stem().is_some_and(|s| s == "codemozo")
 }
 
 fn is_our_server(server: &Value) -> bool {
@@ -518,14 +520,33 @@ fn shell_word(word: &str) -> String {
     }
 }
 
+/// The line that runs the hook. The path has `/` between its parts on every system: a shell of
+/// Unix reads `\` as something else, and Windows reads both.
 fn hook_command(program: &Path) -> String {
-    format!("{} hook", shell_word(&program.to_string_lossy()))
+    format!("{} hook", shell_word(&crate::world::slashes(program)))
+}
+
+/// The hook as a tool keeps it in JSON. Windows starts a hook in Git Bash, or in PowerShell where
+/// Git Bash is not there, and the two do not read quotes alike. So a path that needs no quotes is
+/// written as a line, which both run. A path that needs them, as one with a space, is started with
+/// no shell where the tool can do that (`exec`): the program, and its arguments apart.
+fn hook_handler(program: &str, windows: bool, exec: bool) -> Value {
+    let word = shell_word(program);
+    if windows && exec && word != program {
+        json!({ "type": "command", "command": program, "args": ["hook"] })
+    } else {
+        json!({ "type": "command", "command": format!("{word} hook") })
+    }
 }
 
 /// Whether a hook runs `codemozo hook`
 fn is_our_hook(handler: &Value) -> bool {
     let Some(command) = handler.get("command").and_then(Value::as_str) else { return false };
     let command = command.trim();
+    // Started with no shell: the program, and its arguments apart
+    if let Some(args) = handler.get("args") {
+        return is_codemozo(command) && *args == json!(["hook"]);
+    }
     let split = match command.strip_prefix('\'') {
         Some(quoted) => quoted.split_once('\''),
         None => command.split_once(char::is_whitespace),
@@ -535,7 +556,7 @@ fn is_our_hook(handler: &Value) -> bool {
 
 /// Takes CodeMozo's hooks out of the `hooks` of a JSON file and, with `add`, puts them in again at
 /// the end. Says how many there were.
-fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], command: &str, add: bool) -> Result<usize> {
+fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], handler: &Value, add: bool) -> Result<usize> {
     let mut had = 0;
     if let Some(all) = root.get_mut("hooks") {
         let all = all.as_object_mut().context("its hooks are not a JSON object")?;
@@ -569,7 +590,9 @@ fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], command: &str, add:
             if let Some(matcher) = hook.matcher {
                 group.insert("matcher".into(), json!(matcher));
             }
-            group.insert("hooks".into(), json!([{ "type": "command", "command": command, "timeout": hook.timeout }]));
+            let mut handler = handler.clone();
+            handler["timeout"] = json!(hook.timeout);
+            group.insert("hooks".into(), json!([handler]));
             let groups = all.entry(hook.event).or_insert_with(|| json!([]));
             groups.as_array_mut().with_context(|| format!("its hooks for {} are not a list", hook.event))?.push(group.into());
         }
@@ -578,11 +601,11 @@ fn json_hooks(root: &mut Map<String, Value>, hooks: &[Hook], command: &str, add:
 }
 
 /// The step for the hooks of a JSON file
-fn json_hooks_file(path: PathBuf, hooks: &'static [Hook], command: String, how: How) -> Result<Option<Step>> {
+fn json_hooks_file(path: PathBuf, hooks: &'static [Hook], handler: Value, how: How) -> Result<Option<Step>> {
     let add = !how.remove && how.hooks;
     json_file(path, move |root| {
         let before = root.clone();
-        let had = json_hooks(root, hooks, &command, add)?;
+        let had = json_hooks(root, hooks, &handler, add)?;
         let act = match (had > 0, add) {
             (false, false) => return Ok(None),
             (true, false) => Act::Remove,
@@ -626,7 +649,8 @@ fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
         }
         Ok(Some((act, "the codemozo MCP server".to_string())))
     })?);
-    steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, hook_command(&place.program), how)?);
+    let handler = hook_handler(&crate::world::slashes(&place.program), cfg!(windows), true);
+    steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, handler, how)?);
     let skill = (!how.remove).then(|| skill(Client::ClaudeCode)).transpose()?;
     let skill_path = dir.join("skills/codemozo/SKILL.md");
     steps.extend(own_file(skill_path, &dir, "the codemozo skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
@@ -838,7 +862,8 @@ fn codex(place: &Place, how: How) -> Result<Vec<Step>> {
     let in_json = hooks_json.is_file();
     let mut steps = codex_config(dir.join("config.toml"), place, how, !in_json)?;
     if in_json {
-        steps.extend(json_hooks_file(hooks_json, &CODEX_HOOKS, hook_command(&place.program), how)?);
+        let handler = hook_handler(&crate::world::slashes(&place.program), cfg!(windows), false);
+        steps.extend(json_hooks_file(hooks_json, &CODEX_HOOKS, handler, how)?);
     }
     let pointer = (!how.remove).then_some(POINTER);
     steps.extend(text_block(dir.join("AGENTS.md"), "a line about the skill", pointer)?);
@@ -878,6 +903,26 @@ mod tests {
         }
         for command in ["/bin/codemozo mcp", "sh /opt/tools/codemozo.sh hook", "/bin/other hook"] {
             assert!(!is_our_hook(&json!({ "command": command })), "{command}");
+        }
+    }
+
+    /// Windows starts a hook in Git Bash, or in PowerShell where Git Bash is not there. One line that
+    /// both run has no quotes. A path that needs them is started with no shell.
+    #[test]
+    fn a_hook_on_windows_runs_in_both_of_its_shells() {
+        let plain = "C:/Users/a/bin/codemozo.exe";
+        let spaced = "C:/Users/a b/bin/codemozo.exe";
+        assert_eq!(hook_handler(plain, true, true), json!({ "type": "command", "command": "C:/Users/a/bin/codemozo.exe hook" }));
+        assert_eq!(hook_handler(spaced, true, true), json!({ "type": "command", "command": spaced, "args": ["hook"] }));
+        // A tool that has no way to start a hook with no shell gets the quoted line.
+        assert_eq!(hook_handler(spaced, true, false), json!({ "type": "command", "command": "'C:/Users/a b/bin/codemozo.exe' hook" }));
+        // Other systems have one shell, and the line is as it was.
+        assert_eq!(hook_handler("/Users/a b/codemozo", false, true), json!({ "type": "command", "command": "'/Users/a b/codemozo' hook" }));
+        for ours in [hook_handler(plain, true, true), hook_handler(spaced, true, true), json!({ "command": r"'C:\Users\a\codemozo.exe' hook" })] {
+            assert!(is_our_hook(&ours), "{ours}");
+        }
+        for other in [json!({ "command": spaced, "args": ["mcp"] }), json!({ "command": "C:/bin/other.exe", "args": ["hook"] })] {
+            assert!(!is_our_hook(&other), "{other}");
         }
     }
 
