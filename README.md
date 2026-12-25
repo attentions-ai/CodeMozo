@@ -194,8 +194,8 @@ network, so it can be sent like a document.
 
 | | Languages | What it follows |
 |---|---|---|
-| <img src="https://img.shields.io/badge/Full-166534" alt="Full"> | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between them. |
-| <img src="https://img.shields.io/badge/Lighter-0e7490" alt="Lighter"> | Swift, Scala, Lua, Elixir, Haskell, OCaml, Bash, R, PowerShell, Dart, Zig, Erlang, Elm, Groovy, Julia, Objective-C, F# | Definitions, imports, and calls in the same file or through an import. |
+| <img src="https://img.shields.io/badge/Full-166534" alt="Full"> | Python, TypeScript, JavaScript, C#, Java, Kotlin, PHP, Apex, Go, Rust, Ruby, C, C++, Swift, Scala, Dart, Groovy, Objective-C, Lua, Elixir, PowerBuilder, and Razor views | Imports, calls, methods, parent classes and overrides, fields of a class, and the types of values, inside each repository and between them. |
+| <img src="https://img.shields.io/badge/Lighter-0e7490" alt="Lighter"> | Haskell, OCaml, Bash, R, PowerShell, Zig, Erlang, Elm, Julia, F# | Definitions, imports, and calls in the same file or through an import. |
 
 **What ties one repository to another.**
 
