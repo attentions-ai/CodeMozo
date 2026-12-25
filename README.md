@@ -67,7 +67,7 @@ sudo mv codemozo-0.1.1-$target/codemozo /usr/local/bin/    # or any folder on yo
 
 The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
 file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
-Ubuntu 22.04. There is no Windows binary yet.
+Ubuntu 22.04. For Windows there is no download yet: [build it from source](#on-windows).
 
 **2. Map your code, and ask.**
 
@@ -88,6 +88,16 @@ cargo install --path .
 ```
 
 </details>
+
+<a id="on-windows"></a>
+
+> [!NOTE]
+> **On Windows.** CodeMozo builds on Windows and passes all its tests there, on every change. It is
+> new there, and has no download yet, so build it from source as above: the C compiler is the one of
+> the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). The
+> commands `index`, `breaks`, `check`, `search` and `view` are tried by the tests. `codemozo install`
+> has not been tried with an assistant on Windows yet. If you try it, please
+> [tell us](https://github.com/attentions-ai/CodeMozo/issues/81) what works and what does not.
 
 To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
 the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
@@ -279,7 +289,7 @@ with care.
 
 > [!WARNING]
 > **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others
-> read more languages, install with one command, and run on Windows.
+> read more languages, install with one command, and have a download for Windows.
 
 `cargo test` scores CodeMozo against [invented repositories](tests/worlds/README.md) where every line
 has its right answer: all 3,430 links in 79 small repositories, and no wrong one. Your code can still
@@ -288,8 +298,8 @@ hold something it gets wrong. If you find a wrong or missing link, please
 
 ## What it does not do yet
 
-- It has no Windows binary. It builds and runs on Windows, but some of its tests fail there, so
-  Windows is not supported yet.
+- It has no download for Windows. It builds there and passes its tests, but it has not been used
+  there with an AI assistant yet. See [On Windows](#on-windows).
 - It is not in Homebrew or on crates.io. You install it from a release archive, or build it.
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
