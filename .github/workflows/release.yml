@@ -100,12 +100,12 @@ jobs:
           path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
 
-  # CodeMozo has not been tried on Windows yet. This job finds out what works there: it builds, runs
-  # the tests and tries the binary. It publishes nothing, and a failure here does not stop a release.
+  # CodeMozo has not been tried on Windows yet. This job finds out what works there: it builds, tries
+  # the binary and runs the tests. It publishes nothing. Tests that fail there are a warning on the
+  # run and not a failed check, until Windows is supported.
   windows:
     name: try Windows (publishes nothing)
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -119,7 +119,13 @@ jobs:
           "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
           "$bin" status --map "$RUNNER_TEMP/harbor.db"
       - name: Run the tests
-        run: cargo test --release --locked
+        id: tests
+        continue-on-error: true
+        run: cargo test --release --locked --no-fail-fast
+      - name: Say so when tests failed
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        run: echo "::warning::Some tests fail on Windows. The step 'Run the tests' of this job has them."
 
   publish:
     name: add the archives to the release
