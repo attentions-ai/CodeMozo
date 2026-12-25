@@ -1,0 +1,4 @@
+# Every file keeps the line endings it was written with, on every system. Without this, git on
+# Windows gives each text file Windows line endings. The tests compare the invented repositories
+# line by line, and the program holds files of this repository that it reads line by line.
+* -text
