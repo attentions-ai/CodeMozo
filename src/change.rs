@@ -552,7 +552,7 @@ fn repository_of(db: &Connection, graph: &Graph, files: &[FilePatch], named: Opt
         }
         return Ok(name.to_string());
     }
-    let full = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let full = |path: &Path| crate::world::full(path).unwrap_or_else(|_| path.to_path_buf());
     let here = full(here);
     let inside = all.iter().filter(|name| root(db, name).is_some_and(|root| here.starts_with(full(&root)))).max_by_key(|name| root(db, name).map(|r| r.as_os_str().len()));
     if let Some(name) = inside {

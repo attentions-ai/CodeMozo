@@ -94,7 +94,7 @@ pub fn repositories(folders: &[PathBuf], only: &str) -> Result<BTreeMap<String, 
     let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     for folder in folders {
         let found = if folder.join(".git").exists() {
-            vec![folder.canonicalize()?]
+            vec![full(folder)?]
         } else {
             let entries = folder.read_dir().with_context(|| format!("cannot read {}", folder.display()))?;
             let mut found = Vec::new();
@@ -307,7 +307,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
     drop(c_sources);
     let macros_given = macros.fingerprint();
     // Where each repository is, to know which one a config file names
-    let homes: Vec<PathBuf> = listed.iter().map(|(_, root, _)| root.canonicalize().unwrap_or_else(|_| root.clone())).collect();
+    let homes: Vec<PathBuf> = listed.iter().map(|(_, root, _)| full(root).unwrap_or_else(|_| root.clone())).collect();
     for (at, (name, root, paths)) in listed.into_iter().enumerate() {
         let repo = world.repos.len();
         let (go_mods, go_offers, go_needs, go_projects) = go_modules(&root, &paths);
@@ -393,7 +393,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             }
         }
         // The whole path, so that the map still finds the code from another working folder.
-        world.roots.push(root.canonicalize().or_else(|_| std::path::absolute(&root)).unwrap_or_else(|_| root.clone()));
+        world.roots.push(full(&root).or_else(|_| std::path::absolute(&root)).unwrap_or_else(|_| root.clone()));
         let files: Vec<File> = files
             .into_iter()
             .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
@@ -446,7 +446,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             // The paths of a contract that another file of the repository writes
             let mut read: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
             for part in std::mem::take(&mut config.elsewhere) {
-                let Ok(other) = folder.join(&part.file).canonicalize() else { continue };
+                let Ok(other) = full(&folder.join(&part.file)) else { continue };
                 let small = |p: &Path| p.metadata().is_ok_and(|m| m.len() <= format.spec().largest);
                 let text = read.entry(other.clone()).or_insert_with(|| Some(&other).filter(|p| p.starts_with(&root) && small(p)).and_then(|p| std::fs::read_to_string(p).ok()));
                 if let Some(text) = text {
@@ -1051,9 +1051,30 @@ fn clients(root: &Path, paths: &[PathBuf], homes: &[PathBuf]) -> Vec<crate::clie
 }
 
 fn found(homes: &[PathBuf], folder: &Path, path: &str) -> Option<(RepoId, String)> {
-    let target = folder.join(path).canonicalize().ok()?;
+    let target = full(&folder.join(path)).ok()?;
     let (repo, home) = homes.iter().enumerate().filter(|(_, h)| target.starts_with(h)).max_by_key(|(_, h)| h.as_os_str().len())?;
     Some((repo, relative(home, &target)))
+}
+
+/// The whole path of a file or folder that is there, with links followed. On Windows the system
+/// gives it as `\\?\C:\code`, a form in which `/` and `.` are no longer read as parts of a path, and
+/// which is not the start of the same path written as `C:\code`. So that start is taken off.
+pub fn full(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(plain)
+}
+
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        // `\\?\UNC\server\share` has no shorter form that is a path of a disk.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// A path with `/` between its parts, as the map writes every path. Only Windows writes another.
+pub fn slashes(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '/' { text.into_owned() } else { text.replace(std::path::MAIN_SEPARATOR, "/") }
 }
 
 pub fn relative(root: &Path, path: &Path) -> String {
@@ -1607,6 +1628,16 @@ fn setup_name(body: &[Stmt]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows gives a whole path in a form that is not the start of the same path written plainly.
+    #[test]
+    fn the_whole_path_of_windows_is_written_plainly() {
+        let plainly = |text: &str| plain(PathBuf::from(text)).to_string_lossy().into_owned();
+        assert_eq!(plainly(r"\\?\C:\code\berths"), r"C:\code\berths");
+        assert_eq!(plainly(r"\\?\UNC\server\share\berths"), r"\\?\UNC\server\share\berths");
+        assert_eq!(plainly(r"C:\code\berths"), r"C:\code\berths");
+        assert_eq!(plainly("/code/berths"), "/code/berths");
+    }
 
     #[test]
     fn requirement_lines() {

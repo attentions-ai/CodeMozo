@@ -28,7 +28,7 @@ pub fn run(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, kee
     // Two runs for one map would write the same files. The second waits for the first.
     let _writing = store::writing(map);
     let answers = Answers::load(answers_file)?;
-    let full = |path: &Path| path.canonicalize().unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let full = |path: &Path| crate::world::full(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let answers_hash = std::fs::read(answers_file).map(|text| cache::hash(&text)).unwrap_or_default();
     // A cache that cannot be opened only costs time: every file is read.
     let cache = if keep { Cache::open(&cache::beside(map)).ok() } else { None };
