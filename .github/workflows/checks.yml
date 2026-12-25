@@ -1,5 +1,4 @@
-# Runs on every pull request to main, and on main itself. The jobs `tests` and `private-words` must
-# pass before a merge. The job `windows` only tells: CodeMozo is not released for Windows yet.
+# Runs on every pull request to main, and on main itself. Every job must pass before a merge.
 name: checks
 
 on:
@@ -21,10 +20,9 @@ jobs:
       - run: cargo test --release
 
   windows:
-    # Windows has no release yet, because tests still fail there. This job builds, tries the binary
-    # and runs the tests, so that each change shows how many are left. Tests that fail give a
-    # warning and the job still passes. A build that fails, or a binary that does not run, fails it.
-    name: Windows (tests only warn)
+    # CodeMozo is released for Windows, so a test that fails there fails this job. The summary of
+    # the run names the tests that failed.
+    name: tests on Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +39,6 @@ jobs:
           "$bin" status --map "$RUNNER_TEMP/harbor.db"
       - name: Run the tests
         id: tests
-        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
@@ -60,9 +57,7 @@ jobs:
             grep -E '^test .* \.\.\. FAILED$' "$RUNNER_TEMP/tests.txt" | sed -E 's/^test (.*) \.\.\. FAILED$/- `\1`/' || true
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$failed" != "0" ]; then
-            echo "::warning::$failed tests fail on Windows, $passed pass. The summary of this run names them."
-          elif [ "${{ steps.tests.outcome }}" = "failure" ]; then
-            echo "::warning::The tests did not run to the end on Windows. The step 'Run the tests' says why."
+            echo "::error::$failed tests fail on Windows, $passed pass. The summary of this run names them."
           fi
 
   private-words:
