@@ -77,3 +77,40 @@ fn runs_at_the_same_time_leave_a_whole_map() {
 fn runs_that_read_everything_again_leave_a_whole_map() {
     runs_together("read-all", &["--read-all"]);
 }
+
+/// An assistant keeps the server running while the code changes. The map must be made again under
+/// it, and the server must answer from the new one.
+#[test]
+fn a_map_is_made_again_while_a_server_reads_it() {
+    use std::io::{BufRead, BufReader, Write};
+    let at = folder("server");
+    let first = index(&at.0, &[]).wait_with_output().unwrap();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let mut server = Command::new(env!("CARGO_BIN_EXE_codemozo"))
+        .args(["mcp", "--map"])
+        .arg(at.0.join("codemozo.db"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut ask = |id: u32| -> String {
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "breaks", "arguments": { "name": "book_berth" } } });
+        writeln!(input, "{call}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(ask(1).contains("harbor-kit"));
+    for more in [&[][..], &["--read-all"][..]] {
+        let again = index(&at.0, more).wait_with_output().unwrap();
+        assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    }
+    assert!(ask(2).contains("harbor-kit"));
+    drop(ask);
+    drop(input);
+    assert!(server.wait().unwrap().success());
+}
