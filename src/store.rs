@@ -112,15 +112,52 @@ CREATE INDEX unresolved_target_symbol ON unresolved_target (symbol);
 CREATE INDEX alias_name ON alias (name COLLATE NOCASE);
 ";
 
+/// One writer of a map at a time. It holds a lock on a file next to the map, as `codemozo.db.lock`.
+/// The system frees the lock when the program ends, however it ends, so no old lock is ever in the way.
+pub struct Writing(#[allow(dead_code)] Option<std::fs::File>);
+
+/// Waits until no other program writes this map, and then holds the lock until it is dropped.
+/// Where the lock cannot be had at all, as on a disk that has no locks, the writer goes on without one.
+pub fn writing(map: &Path) -> Writing {
+    let Some(name) = map.file_name() else { return Writing(None) };
+    let mut name = name.to_os_string();
+    name.push(".lock");
+    let Ok(file) = std::fs::File::options().create(true).write(true).truncate(false).open(map.with_file_name(name))
+    else {
+        return Writing(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Writing(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!("Another codemozo is writing {}. Waiting for it to end.", map.display());
+            match file.lock() {
+                Ok(()) => Writing(Some(file)),
+                Err(_) => Writing(None),
+            }
+        }
+        Err(std::fs::TryLockError::Error(_)) => Writing(None),
+    }
+}
+
 /// Writes the whole map. An old file is replaced only when the new one is complete.
 pub fn save(map: &Map, path: &Path) -> Result<()> {
+    // The new file is named after this program, so that two writers never share one.
     let mut name = path.file_name().context("the map needs a file name")?.to_os_string();
-    name.push(".new");
+    name.push(format!(".new.{}", std::process::id()));
     let new = path.with_file_name(name);
-    if new.exists() {
-        std::fs::remove_file(&new)?;
+    let written = write(map, &new)
+        .and_then(|()| std::fs::rename(&new, path).with_context(|| format!("cannot write {}", path.display())));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
     }
-    let mut db = Connection::open(&new).with_context(|| format!("cannot write {}", new.display()))?;
+    written
+}
+
+fn write(map: &Map, new: &Path) -> Result<()> {
+    if new.exists() {
+        std::fs::remove_file(new)?;
+    }
+    let mut db = Connection::open(new).with_context(|| format!("cannot write {}", new.display()))?;
     db.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
     let tx = db.transaction()?;
     // A Go method's class may be written after the method: the references are checked at the end.
@@ -222,7 +259,6 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     db.close().map_err(|(_, e)| e)?;
-    std::fs::rename(&new, path).with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
 
