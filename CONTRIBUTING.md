@@ -70,9 +70,9 @@ The page of `codemozo view` works out its answers in JavaScript. One test compar
 ## Making a release
 
 Only a maintainer does this. Set `version` in `Cargo.toml`, merge that, and push a tag of the same version, as
-`v0.2.0`. The workflow `.github/workflows/release.yml` then builds CodeMozo for macOS on Apple and Intel chips and
-for Linux on x86-64 and ARM, tries each binary, and adds the archives and a file `SHA256SUMS` to the GitHub
-release of the tag. A tag that is not the version in `Cargo.toml` stops the workflow.
+`v0.2.0`. The workflow `.github/workflows/release.yml` then builds CodeMozo for macOS on Apple and Intel chips,
+for Linux on x86-64 and ARM, and for Windows on x86-64. It tries each binary, and adds the archives and a file
+`SHA256SUMS` to the GitHub release of the tag. A tag that is not the version in `Cargo.toml` stops the workflow.
 
 A pull request that changes that workflow runs the builds and publishes nothing.
 
