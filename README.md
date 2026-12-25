@@ -307,6 +307,12 @@ The map holds names, places, the paths of web calls and the first line of
 each comment, never the code itself and never the value of a setting. These can still be private, so
 share the map and the page only with people who may see them.
 
+**One file does hold text of your code.** Next to the map, `codemozo index` keeps a second file,
+`codemozo.db.facts`, so that a file that did not change is not read again. It holds what was read
+from each file, and with it strings that the code writes, as the text of an SQL query. It is for
+the computer that made it: do not share it, and leave it out of what you commit or copy elsewhere.
+`codemozo index --read-all` keeps no such file, and deletes one that an older run kept.
+
 ## Contributing
 
 Every kind of help is welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how each one works.
