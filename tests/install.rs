@@ -134,25 +134,79 @@ fn it_sets_up_both_tools_and_a_second_time_changes_nothing() {
     assert!(!report(&place, &again, false).contains("Restart"));
 }
 
+/// The shells that an assistant starts a hook in on this system. Windows has Git Bash, and
+/// PowerShell where Git Bash is not there.
+fn shells() -> &'static [&'static str] {
+    if cfg!(windows) { &["sh", "powershell"] } else { &["sh"] }
+}
+
+/// Starts a hook as an assistant does: with its `args` and no shell, or its line in a shell. With
+/// `instead`, the last word of the line is another one.
+fn start(handler: &Value, shell: &str, instead: Option<&str>) -> Command {
+    let command = handler["command"].as_str().unwrap();
+    if let Some(args) = handler["args"].as_array() {
+        let mut child = Command::new(command);
+        match instead {
+            Some(word) => child.arg(word),
+            None => child.args(args.iter().map(|a| a.as_str().unwrap())),
+        };
+        return child;
+    }
+    let line = match instead {
+        Some(word) => format!("{} {word}", command.strip_suffix(" hook").unwrap()),
+        None => command.to_string(),
+    };
+    let mut child = Command::new(shell);
+    match shell {
+        "powershell" => child.args(["-NoProfile", "-NonInteractive", "-Command", &line]),
+        _ => child.args(["-c", &line]),
+    };
+    child
+}
+
+/// Runs the hook that install wrote for `home`, in every shell, with a start of a session in a
+/// folder of code that has no map
+fn hook_runs(home: &Home) {
+    let handler = home.json(".claude/settings.json")["hooks"]["SessionStart"][0]["hooks"][0].clone();
+    // A folder of Python code without a map
+    home.put("work/app/main.py", "x = 1\n");
+    let event = json!({ "hook_event_name": "SessionStart", "cwd": home.0.join("work") }).to_string();
+    for shell in shells() {
+        // The line starts the program at all
+        let version = start(&handler, shell, Some("--version")).output().unwrap();
+        let said = String::from_utf8_lossy(&version.stdout).into_owned();
+        assert!(said.starts_with("codemozo "), "{shell}: {handler}: {said}{}", String::from_utf8_lossy(&version.stderr));
+        // And the program gets the event and answers it
+        let mut child = start(&handler, shell, None)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .env_remove("CODEMOZO_MAP")
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), event.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let out: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{shell}: {handler}: {e}: {}", String::from_utf8_lossy(&out.stdout)));
+        let said = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(said.contains("there is no map"), "{shell}: {said}");
+    }
+}
+
 #[test]
 fn the_hook_that_it_writes_runs() {
     let home = Home::new("runs");
     run(&home.place(), &[Client::ClaudeCode], INSTALL, false);
-    let command = home.json(".claude/settings.json")["hooks"]["SessionStart"][0]["hooks"][0]["command"].clone();
-    // A folder of Python code without a map
-    home.put("work/app/main.py", "x = 1\n");
-    let event = json!({ "hook_event_name": "SessionStart", "cwd": home.0.join("work") }).to_string();
-    let mut child = Command::new("sh")
-        .args(["-c", command.as_str().unwrap()])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .env_remove("CODEMOZO_MAP")
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), event.as_bytes()).unwrap();
-    let out: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
-    let said = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(said.contains("there is no map"), "{said}");
+    hook_runs(&home);
+}
+
+/// Many home folders have a space in their name, as `C:\Users\Ada Byron`.
+#[test]
+fn the_hook_runs_from_a_folder_with_a_space_in_its_name() {
+    let home = Home::new("space");
+    let program = home.0.join("my tools").join(Path::new(env!("CARGO_BIN_EXE_codemozo")).file_name().unwrap());
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_codemozo"), &program).unwrap();
+    run(&Place { program, ..home.place() }, &[Client::ClaudeCode], INSTALL, false);
+    hook_runs(&home);
 }
 
 #[test]
