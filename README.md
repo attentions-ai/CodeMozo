@@ -49,15 +49,45 @@ repositories together, makes one map of them, and keeps the lines that prove eve
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler.
+**1. Install.** There is a built binary for macOS and for Linux. Set `target` to your computer:
+
+| Computer | `target` |
+|---|---|
+| Mac with an Apple chip | `aarch64-apple-darwin` |
+| Mac with an Intel chip | `x86_64-apple-darwin` |
+| Linux on x86-64 | `x86_64-unknown-linux-gnu` |
+| Linux on ARM | `aarch64-unknown-linux-gnu` |
+
+```bash
+target=aarch64-apple-darwin
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.0/codemozo-0.1.0-$target.tar.gz
+tar -xzf codemozo-0.1.0-$target.tar.gz
+sudo mv codemozo-0.1.0-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+```
+
+The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
+file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
+Ubuntu 22.04. There is no Windows binary yet.
+
+**2. Map your code, and ask.**
+
+```bash
+codemozo index ~/code              # map the folder that holds your repositories
+codemozo breaks Ship.sail          # ask what breaks when it changes (use a name from your code)
+```
+
+<details>
+<summary><strong>Or build it from source</strong></summary>
+
+You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. The build takes a few minutes.
 
 ```bash
 git clone https://github.com/attentions-ai/CodeMozo.git
 cd CodeMozo
-cargo install --path .            # 1. install
-codemozo index ~/code              # 2. map the folder that holds your repositories
-codemozo breaks Ship.sail          # 3. ask what breaks when it changes (use a name from your code)
+cargo install --path .
 ```
+
+</details>
 
 To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
 the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
@@ -258,8 +288,9 @@ hold something it gets wrong. If you find a wrong or missing link, please
 
 ## What it does not do yet
 
-- It has no built binaries, so you need Rust to install it.
-- It has not been tried on Windows.
+- It has no Windows binary. It builds and runs on Windows, but some of its tests fail there, so
+  Windows is not supported yet.
+- It is not in Homebrew or on crates.io. You install it from a release archive, or build it.
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
   Spring or ASP.NET, is not linked to the function that serves it.
