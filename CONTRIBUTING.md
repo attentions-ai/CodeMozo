@@ -22,6 +22,18 @@ what you plan, so that nobody does the same work twice.
   the core, the pull request says so, and that change gets its own `core/` branch.
 - [`CLAUDE.md`](CLAUDE.md) holds the rules for everyone, and Claude Code reads it on its own. Read it once.
 
+## Where to start in the core
+
+When fixing a wrong or missing link in the shared Rust core (outside a single language or format):
+
+- `src/index.rs` — builds and stores the project index.
+- `src/link.rs` and `src/link/` — resolves references and builds cross-file links.
+- `src/facts.rs` — extracts facts from parsed files before linking.
+- `src/check.rs` and `src/breaks.rs` — checks links and reports broken references.
+- `src/lang/` and `src/format/` — per-language and per-format adapters (separate from shared core logic).
+
+Run `cargo test` to verify changes against the invented repositories in `tests/worlds`.
+
 ## Adding a language
 
 [`docs/adding-a-language.md`](docs/adding-a-language.md) walks through it, from the grammar to the numbers on
