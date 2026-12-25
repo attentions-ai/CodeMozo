@@ -49,9 +49,11 @@ repositories together, makes one map of them, and keeps the lines that prove eve
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. In a copy of this repository:
+You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler.
 
 ```bash
+git clone https://github.com/attentions-ai/CodeMozo.git
+cd CodeMozo
 cargo install --path .            # 1. install
 codemozo index ~/code              # 2. map the folder that holds your repositories
 codemozo breaks Ship.sail          # 3. ask what breaks when it changes (use a name from your code)
