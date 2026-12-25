@@ -1,10 +1,8 @@
-# Builds CodeMozo for macOS and Linux. When a version tag is pushed, as `v0.1.0`, the archives and
+# Builds CodeMozo for macOS, Linux and Windows. When a version tag is pushed, as `v0.1.0`, the archives and
 # their checksums are added to the GitHub release of that tag.
 #
 # A pull request that changes this file runs the build too, and publishes nothing, so a change to
 # the build can be tried before it is merged.
-#
-# No Windows binary is published yet. The checks of every pull request try Windows, in `checks.yml`.
 name: release
 
 on:
@@ -23,6 +21,8 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: symbols
   # The oldest macOS that the binary runs on.
   MACOSX_DEPLOYMENT_TARGET: '11.0'
+  # The Windows binary holds the C library, so it runs on a computer that has no Visual C++ files.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 jobs:
   build:
@@ -44,6 +44,9 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+          # Windows gets a zip, as that is what Windows opens without another program.
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -72,6 +75,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           bin="target/$TARGET/release/codemozo"
+          case "$TARGET" in *windows*) bin="$bin.exe" ;; esac
           if [ "$TARGET" = x86_64-apple-darwin ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             echo "This runner cannot run an Intel binary, so it is not tried."
             exit 0
@@ -90,9 +94,19 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           name="codemozo-$version-$TARGET"
           mkdir "$name"
-          cp "target/$TARGET/release/codemozo" LICENSE NOTICE README.md "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+          cp LICENSE NOTICE README.md "$name/"
+          case "$TARGET" in
+            *windows*)
+              cp "target/$TARGET/release/codemozo.exe" "$name/"
+              7z a -tzip "$name.zip" "$name" > /dev/null
+              echo "archive=$name.zip" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              cp "target/$TARGET/release/codemozo" "$name/"
+              tar -czf "$name.tar.gz" "$name"
+              echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
       - uses: actions/upload-artifact@v4
         with:
@@ -116,7 +130,7 @@ jobs:
 
       - name: Write the checksums
         working-directory: archives
-        run: sha256sum codemozo-*.tar.gz > SHA256SUMS
+        run: sha256sum codemozo-*.tar.gz codemozo-*.zip > SHA256SUMS
 
       - name: Add them to the release of the tag
         env:
@@ -126,7 +140,7 @@ jobs:
         run: |
           # A release that a maintainer already wrote for this tag is kept, and gets the files.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" archives/codemozo-*.tar.gz archives/SHA256SUMS --clobber
+            gh release upload "$TAG" archives/codemozo-*.tar.gz archives/codemozo-*.zip archives/SHA256SUMS --clobber
           else
-            gh release create "$TAG" archives/codemozo-*.tar.gz archives/SHA256SUMS --verify-tag --generate-notes --title "CodeMozo $TAG"
+            gh release create "$TAG" archives/codemozo-*.tar.gz archives/codemozo-*.zip archives/SHA256SUMS --verify-tag --generate-notes --title "CodeMozo $TAG"
           fi
