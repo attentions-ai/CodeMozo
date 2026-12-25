@@ -588,6 +588,10 @@ time goes.
   targets of Swift, the classes that Apex knows. A file with the same key is not read again. The key
   also holds a number of the build, which changes with any change to the code of CodeMozo, to a
   grammar or to a dependency, so that a new reader never gets the facts of an old one.
+- Only one `codemozo index` writes a map at a time. It holds a lock on an empty file next to the map,
+  `codemozo.db.lock`, and a second run waits for the first. The system frees the lock when the program
+  ends. The new map is written to a file of its own and takes the place of the old one only when it is
+  complete, so a program that reads the map never sees half of one.
 - The kept facts hold strings of the code, which the map does not. The file is for the computer that
   made it, and `.gitignore` leaves it out.
 - The links are then all made again, from the kept facts and the new ones. Linking only what a change

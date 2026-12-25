@@ -1,6 +1,7 @@
 /target
 *.db
 *.db.facts
+*.db.lock
 *.sqlite
 codemozo.html
 .DS_Store

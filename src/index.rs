@@ -25,6 +25,8 @@ pub fn asked_before(map: &Path) -> Option<Asked> {
 /// map, and a file that did not change since the last run is not read again.
 pub fn run(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, keep: bool) -> Result<Made> {
     timing::start();
+    // Two runs for one map would write the same files. The second waits for the first.
+    let _writing = store::writing(map);
     let answers = Answers::load(answers_file)?;
     let full = |path: &Path| path.canonicalize().unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let answers_hash = std::fs::read(answers_file).map(|text| cache::hash(&text)).unwrap_or_default();
