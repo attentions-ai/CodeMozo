@@ -240,7 +240,9 @@ calls that each tool found, inside a repository and between repositories.
 | C | **94.3%** / 86.7% | 80.4% / **91.1%** | 77.6% / 11.1% | 71.5% / 71.1% | 77.1% / 2.2% |
 
 For Graphify and codebase-memory-mcp, which each have two ways to read several repositories, the
-better of the two is shown. [The accuracy page](docs/accuracy.md) has every language, the wrong links
+better of the two is shown. This table is from a
+[second run](docs/accuracy.md#a-second-run-with-five-tools), so its C# numbers differ from the first.
+[The accuracy page](docs/accuracy.md) has every language, the wrong links
 of each tool, tables and columns, the judges, the repositories and how they were counted. Some
 languages have few calls between repositories in this code, as C and Java, so read those numbers
 with care.

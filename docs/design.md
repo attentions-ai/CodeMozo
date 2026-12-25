@@ -32,7 +32,7 @@ depend on several places: an import, a name passed on by `__init__.py`, and the 
 Anything weaker is not a link. It is stored as an unresolved use with the reason, and answers show
 it separately. A matching name is never enough.
 
-The map stores no source code and no setting values, and `.env` files are never opened. It does store
+The map stores no source code and no setting values. It does store
 the method and path of a web call that stayed unclear, and the name of the setting it uses.
 
 ## Rules for finding links
@@ -658,14 +658,8 @@ as HTML.
 Scoring is strict. A link that is not in the right answers is wrong, even when the file it points to
 is loaded by the user's file.
 
-## Later, in about this order
+## Not read yet
 
-Stored procedures, gRPC in Java and JavaScript, the fields of what an
-operation of OpenAPI answers, the keys of an answer that is a dict, an answer that one component of a
-page gives to another, linking only what a change can reach, what a caller does with the answer of a
-function, the kind of change in the page of `codemozo view`, a route's new path read from a patch,
-tests that stand in a file of code, a patch over several repositories, and reading a range of commits without `git diff`.
-
-Not read yet: a constraint written before the columns of `CREATE TABLE`, after which the grammar
+A constraint written before the columns of `CREATE TABLE`, after which the grammar
 loses the columns, and a column's name outside SQL where no query of the same function gave the row,
 as the key of a dict that is built by hand.
