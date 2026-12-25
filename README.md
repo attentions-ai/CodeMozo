@@ -49,8 +49,7 @@ repositories together, makes one map of them, and keeps the lines that prove eve
 
 ## Quick start
 
-**1. Install.** There is a built binary for macOS, Linux and Windows. On macOS and Linux, set `target`
-to your computer:
+**1. Install.** There is a built binary for macOS, Linux and Windows.
 
 | Computer | `target` |
 |---|---|
@@ -58,39 +57,47 @@ to your computer:
 | Mac with an Intel chip | `x86_64-apple-darwin` |
 | Linux on x86-64 | `x86_64-unknown-linux-gnu` |
 | Linux on ARM | `aarch64-unknown-linux-gnu` |
+| Windows on x86-64 | `x86_64-pc-windows-msvc` |
+
+**macOS and Linux**, with `target` from the table:
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.2/codemozo-0.1.2-$target.tar.gz
-tar -xzf codemozo-0.1.2-$target.tar.gz
-sudo mv codemozo-0.1.2-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.3/codemozo-0.1.3-$target.tar.gz
+tar -xzf codemozo-0.1.3-$target.tar.gz
+sudo mv codemozo-0.1.3-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
-On Windows, in PowerShell:
+**Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.2/codemozo-0.1.2-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.2-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\codemozo-0.1.2-x86_64-pc-windows-msvc\codemozo.exe --version
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.3/codemozo-0.1.3-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.3-x86_64-pc-windows-msvc.zip -DestinationPath .
+$bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
+New-Item -ItemType Directory -Force $bin | Out-Null
+Move-Item -Force codemozo-0.1.3-x86_64-pc-windows-msvc\codemozo.exe $bin
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
-Then move `codemozo.exe` to a folder that is on your `PATH`. It needs nothing else installed.
+Open a new PowerShell window after that, so that it knows the new `PATH`.
 
 The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
 file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
-Ubuntu 22.04. The Windows binary is for x86-64: see [On Windows](#on-windows) for what is tried there.
+Ubuntu 22.04. The Windows binary needs nothing else installed.
 
-**2. Map your code, and ask.**
+**2. Map your code, and ask.** The same on every system:
 
 ```bash
-codemozo index ~/code              # map the folder that holds your repositories
+codemozo index ~/code              # map the folder that holds your repositories (on Windows: C:\code)
 codemozo breaks Ship.sail          # ask what breaks when it changes (use a name from your code)
 ```
 
 <details>
 <summary><strong>Or build it from source</strong></summary>
 
-You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. The build takes a few minutes.
+You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. On Windows that is the one of the
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). The build
+takes a few minutes.
 
 ```bash
 git clone https://github.com/attentions-ai/CodeMozo.git
@@ -99,18 +106,6 @@ cargo install --path .
 ```
 
 </details>
-
-<a id="on-windows"></a>
-
-> [!NOTE]
-> **On Windows.** CodeMozo is new on Windows. It passes all its tests there, on every change: the
-> commands `index`, `breaks`, `check`, `search` and `view` are tried by them. `codemozo install` has
-> not been tried with an assistant on Windows yet. Name a folder in full, as `codemozo index C:\code`.
-> A program that Windows does not know may get a warning before it first runs, when it was downloaded
-> with a browser. To build from source, the C compiler is the one of the
-> [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). If you
-> try CodeMozo on Windows, please [tell us](https://github.com/attentions-ai/CodeMozo/issues/81)
-> what works and what does not.
 
 To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
 the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
@@ -311,8 +306,10 @@ hold something it gets wrong. If you find a wrong or missing link, please
 
 ## What it does not do yet
 
-- It is new on Windows. It passes its tests there, but it has not been used there with an AI
-  assistant yet. See [On Windows](#on-windows).
+- It is new on Windows. Every test passes there on every change, and the hook that `codemozo install`
+  writes is run there in Git Bash and in PowerShell. A whole session of Claude Code or Codex on
+  Windows has not been tried yet. If you try one, please
+  [tell us](https://github.com/attentions-ai/CodeMozo/issues/81) how it went.
 - It is not in Homebrew or on crates.io. You install it from a release archive, or build it.
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
