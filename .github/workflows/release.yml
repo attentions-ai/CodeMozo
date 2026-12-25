@@ -35,9 +35,9 @@ jobs:
           # Both Macs are built on an Apple chip. The Intel one is built across, and tried under
           # Rosetta when the runner has it.
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
           # Linux is built on the oldest runner, so that the binary needs no newer C library than
           # glibc 2.35.
           - target: x86_64-unknown-linux-gnu
