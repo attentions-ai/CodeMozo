@@ -1,0 +1,159 @@
+# Builds CodeMozo for macOS and Linux. When a version tag is pushed, as `v0.1.0`, the archives and
+# their checksums are added to the GitHub release of that tag.
+#
+# A pull request that changes this file runs the build too, and publishes nothing, so a change to
+# the build can be tried before it is merged.
+#
+# Windows is only tried, in a job of its own. No Windows binary is published yet.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  pull_request:
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+
+# Every job reads only. The one job that publishes asks for more, below.
+permissions:
+  contents: read
+
+env:
+  # The binary carries no debug symbols, so the archive is small.
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  # The oldest macOS that the binary runs on.
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both Macs are built on an Apple chip. The Intel one is built across, and tried under
+          # Rosetta when the runner has it.
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          # Linux is built on the oldest runner, so that the binary needs no newer C library than
+          # glibc 2.35.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG and Cargo.toml says $version. Push the tag v$version, or change the version first."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Try the binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="target/$TARGET/release/codemozo"
+          if [ "$TARGET" = x86_64-apple-darwin ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "This runner cannot run an Intel binary, so it is not tried."
+            exit 0
+          fi
+          "$bin" --version
+          # Map the invented repositories of the tests, and ask one question of the map.
+          "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
+          "$bin" status --map "$RUNNER_TEMP/harbor.db"
+
+      - name: Pack
+        id: pack
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          name="codemozo-$version-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/codemozo" LICENSE NOTICE README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+
+  # CodeMozo has not been tried on Windows yet. This job finds out what works there: it builds, tries
+  # the binary and runs the tests. It publishes nothing. Tests that fail there are a warning on the
+  # run and not a failed check, until Windows is supported.
+  windows:
+    name: try Windows (publishes nothing)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Try the binary
+        shell: bash
+        run: |
+          bin="target/release/codemozo.exe"
+          "$bin" --version
+          "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
+          "$bin" status --map "$RUNNER_TEMP/harbor.db"
+      - name: Run the tests
+        id: tests
+        continue-on-error: true
+        run: cargo test --release --locked --no-fail-fast
+      - name: Say so when tests failed
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        run: echo "::warning::Some tests fail on Windows. The step 'Run the tests' of this job has them."
+
+  publish:
+    name: add the archives to the release
+    # Only for a version tag, and only when every build passed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: archives
+        run: sha256sum codemozo-*.tar.gz > SHA256SUMS
+
+      - name: Add them to the release of the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A release that a maintainer already wrote for this tag is kept, and gets the files.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" archives/codemozo-*.tar.gz archives/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" archives/codemozo-*.tar.gz archives/SHA256SUMS --verify-tag --generate-notes --title "CodeMozo $TAG"
+          fi
