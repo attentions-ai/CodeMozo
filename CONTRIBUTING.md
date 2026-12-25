@@ -1,5 +1,18 @@
 # Contributing
 
+## Where to start
+
+The [issues](../../issues) list the work that is open.
+
+- [`good first issue`](../../labels/good%20first%20issue) is small, and says which file to start in.
+- [`help wanted`](../../labels/help%20wanted) is larger. Most of these change the shared core.
+- [`design first`](../../labels/design%20first) needs a rule that a maintainer agrees to in the issue, before any code.
+
+To take an issue, comment on it. If nothing has happened after two weeks, somebody else may take it.
+
+Work that has no issue is welcome too. For anything larger than a small fix, open an issue first and say
+what you plan, so that nobody does the same work twice.
+
 ## How we work
 
 - Each task has its own branch, made from the latest `main`: `lang/<language>`, `format/<name>`,
