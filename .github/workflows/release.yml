@@ -108,6 +108,27 @@ jobs:
               ;;
           esac
 
+      # The lines that the README gives for Windows, on the zip that was just packed: unpack it, put
+      # the program in a folder of the user, add that folder to the PATH of the user, and start the
+      # program by its name from the PATH that a new window would have.
+      - name: Install on Windows as the README says
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: |
+          $name = $env:ARCHIVE -replace '\.zip$', ''
+          New-Item -ItemType Directory -Force as-a-user | Out-Null
+          Expand-Archive $env:ARCHIVE -DestinationPath as-a-user
+          $bin = "$env:LOCALAPPDATA\Programs\codemozo"
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Move-Item -Force "as-a-user\$name\codemozo.exe" $bin
+          [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          $said = codemozo --version
+          if ($LASTEXITCODE -ne 0 -or $said -notlike 'codemozo *') { throw "codemozo did not start from the PATH: $said" }
+          Write-Output $said
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
