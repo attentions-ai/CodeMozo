@@ -60,9 +60,9 @@ repositories together, makes one map of them, and keeps the lines that prove eve
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.0/codemozo-0.1.0-$target.tar.gz
-tar -xzf codemozo-0.1.0-$target.tar.gz
-sudo mv codemozo-0.1.0-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.1/codemozo-0.1.1-$target.tar.gz
+tar -xzf codemozo-0.1.1-$target.tar.gz
+sudo mv codemozo-0.1.1-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
