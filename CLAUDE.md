@@ -70,7 +70,7 @@ Run Python on it with `-I`.
 ## Commits and pull requests
 
 - Small commits, each one change that makes sense alone, made as you finish it.
-- Plain commit messages: what changed and why. No `Co-Authored-By` lines and no mention of any AI tool.
+- Plain commit messages: what changed and why.
 - Fill in the pull request template, with the numbers from `accuracy/` for a language.
 - Leave `README.md` and `docs/accuracy.md` to the maintainers; put your numbers in the pull request.
 

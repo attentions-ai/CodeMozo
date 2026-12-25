@@ -180,12 +180,37 @@ Links from SQL to the column it names, in a table that `CREATE TABLE`, a migrati
 - **Web pages.** No public repository we found calls a FastAPI service from TypeScript without a generated
   client, so web calls from pages and the fields of answers are measured only on the invented tests.
 
+## A second run, with five tools
+
+The table in the README comes from a second run, on 22 December 2026, with CodeMozo at commit `16dabeb`. It
+added two more tools that map code: [CodeGraph](https://github.com/colbymchenry/codegraph) 1.6.7 and
+[GitNexus](https://github.com/abhigyanpatwari/GitNexus) 1.6.12. The judges, the scorer and the list of
+repositories are the same as above. Each tool read the repositories of a language as one folder, in a container
+with no network.
+
+This run counts the calls that each tool found, inside a repository and between repositories. It does not count
+wrong links for the two new tools. Each cell is found inside / found between.
+
+| Language | CodeMozo | CodeGraph | CBM | GitNexus | Graphify |
+|---|---|---|---|---|---|
+| Go | 98.9 / 99.5 | 97.2 / 86.6 | 89.8 / 86.5 | 72.0 / 35.6 | 56.9 / 22.7 |
+| Java | 98.1 / 98.7 | 85.7 / 86.2 | 79.7 / 78.2 | 64.6 / 53.6 | 73.5 / 64.7 |
+| TypeScript | 96.0 / 88.7 | 86.3 / 13.0 | 78.2 / 41.7 | 83.0 / 58.2 | 64.0 / 18.3 |
+| PHP | 97.6 / 95.5 | 84.3 / 68.8 | 80.7 / 30.5 | 86.5 / 65.0 | 73.7 / 47.6 |
+| Kotlin | 95.2 / 95.0 | 64.2 / 62.7 | 53.1 / 47.2 | 45.8 / 33.5 | 30.6 / 6.9 |
+| Ruby | 96.2 / 94.6 | 33.2 / 24.9 | 57.3 / 47.1 | 34.1 / 7.3 | 34.0 / 8.8 |
+| C# | 90.9 / 96.0 | 62.9 / 34.7 | 54.5 / 26.7 | 33.0 / 0 | 51.6 / 1.0 |
+| JavaScript | 93.7 / 64.1 | 81.3 / 10.3 | 69.1 / 21.8 | 69.1 / 20.5 | 57.1 / 0 |
+| C | 94.3 / 86.7 | 80.4 / 91.1 | 77.6 / 11.1 | 71.5 / 71.1 | 77.1 / 2.2 |
+
+**Why some numbers differ from the tables above.** A repository that the list does not pin to a commit was
+downloaded again for this run, so its code is newer. Most languages came out the same. C# did not: the judge named
+5,640 uses inside its repositories here, against 5,522 before, and CodeMozo found 90.9% inside and 96.0% between,
+against 96.5% and 100%. We have not yet looked into which of the new code it misses.
+
 ## Where the others are ahead
 
 - **More languages.** Graphify reads about 40 and CBM lists about 165. CodeMozo reads 31.
-- **AI assistants.** Both are made to be asked by AI assistants. CodeMozo does not offer that yet.
-- **After a change.** Both update their map. CodeMozo reads all the code again: the 570,000 lines of the Java
-  repositories take 6 seconds on a laptop.
 - **More than code.** They also read documents or infrastructure files.
 - **Windows and install.** Both run on Windows and install without a compiler. CodeMozo has not been tried on
   Windows, and it is built from source.
