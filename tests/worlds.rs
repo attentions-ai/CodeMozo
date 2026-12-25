@@ -152,6 +152,8 @@ fn every_link_has_proof_and_the_map_can_be_saved() {
     // Go: a part of a type that only holds methods is kept as the type itself.
     assert_eq!(count("symbol"), map.symbols.iter().filter(|s| s.part_of.is_none()).count());
     assert_eq!(count("proof"), map.links.iter().map(|l| l.proof.len()).sum::<usize>());
+    // Windows does not let go of a file that is open.
+    drop(db);
     std::fs::remove_file(&path).unwrap();
 }
 
