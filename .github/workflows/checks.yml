@@ -1,4 +1,5 @@
-# Runs on every pull request to main, and on main itself. Both jobs must pass before a merge.
+# Runs on every pull request to main, and on main itself. The jobs `tests` and `private-words` must
+# pass before a merge. The job `windows` only tells: CodeMozo is not released for Windows yet.
 name: checks
 
 on:
@@ -18,6 +19,51 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release
+
+  windows:
+    # Windows has no release yet, because tests still fail there. This job builds, tries the binary
+    # and runs the tests, so that each change shows how many are left. Tests that fail give a
+    # warning and the job still passes. A build that fails, or a binary that does not run, fails it.
+    name: Windows (tests only warn)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Try the binary
+        shell: bash
+        run: |
+          bin="target/release/codemozo.exe"
+          "$bin" --version
+          "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
+          "$bin" status --map "$RUNNER_TEMP/harbor.db"
+      - name: Run the tests
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked --no-fail-fast 2>&1 | tr -d '\r' | tee "$RUNNER_TEMP/tests.txt"
+      - name: Say how many tests failed
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        run: |
+          failed=$(grep -cE '^test .* \.\.\. FAILED$' "$RUNNER_TEMP/tests.txt" || true)
+          passed=$(grep -cE '^test .* \.\.\. ok$' "$RUNNER_TEMP/tests.txt" || true)
+          {
+            echo "### Tests on Windows"
+            echo
+            echo "$passed passed, $failed failed."
+            echo
+            grep -E '^test .* \.\.\. FAILED$' "$RUNNER_TEMP/tests.txt" | sed -E 's/^test (.*) \.\.\. FAILED$/- `\1`/' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" != "0" ]; then
+            echo "::warning::$failed tests fail on Windows, $passed pass. The summary of this run names them."
+          elif [ "${{ steps.tests.outcome }}" = "failure" ]; then
+            echo "::warning::The tests did not run to the end on Windows. The step 'Run the tests' says why."
+          fi
 
   private-words:
     # A pull request from a fork gets no secrets, so the list is not there to check it with, and the

@@ -4,7 +4,7 @@
 # A pull request that changes this file runs the build too, and publishes nothing, so a change to
 # the build can be tried before it is merged.
 #
-# Windows is only tried, in a job of its own. No Windows binary is published yet.
+# No Windows binary is published yet. The checks of every pull request try Windows, in `checks.yml`.
 name: release
 
 on:
@@ -99,33 +99,6 @@ jobs:
           name: ${{ matrix.target }}
           path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
-
-  # CodeMozo has not been tried on Windows yet. This job finds out what works there: it builds, tries
-  # the binary and runs the tests. It publishes nothing. Tests that fail there are a warning on the
-  # run and not a failed check, until Windows is supported.
-  windows:
-    name: try Windows (publishes nothing)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build
-        run: cargo build --release --locked
-      - name: Try the binary
-        shell: bash
-        run: |
-          bin="target/release/codemozo.exe"
-          "$bin" --version
-          "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
-          "$bin" status --map "$RUNNER_TEMP/harbor.db"
-      - name: Run the tests
-        id: tests
-        continue-on-error: true
-        run: cargo test --release --locked --no-fail-fast
-      - name: Say so when tests failed
-        if: steps.tests.outcome == 'failure'
-        shell: bash
-        run: echo "::warning::Some tests fail on Windows. The step 'Run the tests' of this job has them."
 
   publish:
     name: add the archives to the release
