@@ -169,7 +169,8 @@ fn uses(change: &Change, here: &Path, near: &impl Fn(&Path) -> Option<PathBuf>) 
     }
     let map = near(change.file.parent()?).or_else(|| near(here))?;
     let db = store::open(&map).ok()?;
-    let path = change.file.to_string_lossy();
+    // The map writes every path with `/`. An assistant on Windows names the file with `\\`.
+    let path = crate::world::slashes(&change.file);
     if !store::has_file(&db, &path).ok()? {
         return None;
     }

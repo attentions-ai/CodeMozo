@@ -111,7 +111,7 @@ impl Place {
     /// A path as people write it, with `~` for the home folder
     pub fn show(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
-            Ok(rest) => format!("~/{}", rest.display()),
+            Ok(rest) => format!("~/{}", crate::world::slashes(rest)),
             Err(_) => path.display().to_string(),
         }
     }
