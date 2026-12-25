@@ -49,7 +49,25 @@ repositories together, makes one map of them, and keeps the lines that prove eve
 
 ## Quick start
 
-**1. Install.** There is a built binary for macOS, Linux and Windows.
+**1. Install.** One line, for macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/attentions-ai/CodeMozo/main/install.sh | sh
+```
+
+And for Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/attentions-ai/CodeMozo/main/install.ps1 | iex
+```
+
+The script finds the built binary for your computer in the newest release, checks it against the
+release's checksums, and says where it puts it before it does: `~/.local/bin` on macOS and Linux,
+and a folder of your user on Windows, which it adds to your `PATH`. It asks for no password. Read
+[install.sh](install.sh) or [install.ps1](install.ps1) first if you like.
+
+<details>
+<summary><strong>Or download it by hand</strong></summary>
 
 | Computer | `target` |
 |---|---|
@@ -80,6 +98,8 @@ Move-Item -Force codemozo-0.1.3-x86_64-pc-windows-msvc\codemozo.exe $bin
 ```
 
 Open a new PowerShell window after that, so that it knows the new `PATH`.
+
+</details>
 
 The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
 file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
@@ -310,7 +330,7 @@ hold something it gets wrong. If you find a wrong or missing link, please
   writes is run there in Git Bash and in PowerShell. A whole session of Claude Code or Codex on
   Windows has not been tried yet. If you try one, please
   [tell us](https://github.com/attentions-ai/CodeMozo/issues/81) how it went.
-- It is not in Homebrew or on crates.io. You install it from a release archive, or build it.
+- It is not in Homebrew or on crates.io. You install it with the script above, or build it.
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
   Spring or ASP.NET, is not linked to the function that serves it.

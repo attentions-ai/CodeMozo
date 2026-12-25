@@ -1,0 +1,115 @@
+# Tries `install.sh` and `install.ps1` on each system, against the newest release. It runs when a
+# pull request changes one of them or this file, on main when they change, and by hand.
+#
+# It needs the network and a release that is there, so it is not one of the checks of every change.
+name: install scripts
+
+on:
+  pull_request:
+    paths: ['install.sh', 'install.ps1', '.github/workflows/install-scripts.yml']
+  push:
+    branches: [main]
+    paths: ['install.sh', 'install.ps1', '.github/workflows/install-scripts.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: install.sh on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for mistakes in the script
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh
+
+      - name: Install the newest version, as the README says
+        run: |
+          # Piped into sh, into the folder that the script picks itself
+          cat install.sh | sh
+          "$HOME/.local/bin/codemozo" --version
+
+      - name: The program that it installed maps code
+        run: |
+          bin="$HOME/.local/bin/codemozo"
+          "$bin" index tests/worlds/harbor --map "$RUNNER_TEMP/harbor.db" --answers "$RUNNER_TEMP/none.toml"
+          "$bin" status --map "$RUNNER_TEMP/harbor.db"
+
+      - name: Install a version by name, over the first, into another folder
+        run: |
+          CODEMOZO_VERSION=0.1.2 CODEMOZO_INSTALL="$RUNNER_TEMP/other" sh install.sh
+          test "$("$RUNNER_TEMP/other/codemozo" --version)" = "codemozo 0.1.2"
+          CODEMOZO_VERSION=v0.1.3 CODEMOZO_INSTALL="$RUNNER_TEMP/other" sh install.sh
+          test "$("$RUNNER_TEMP/other/codemozo" --version)" = "codemozo 0.1.3"
+          # Nothing but the program is left in the folder
+          test "$(ls -A "$RUNNER_TEMP/other")" = "codemozo"
+
+      - name: A version that is not there installs nothing
+        run: |
+          if CODEMOZO_VERSION=9.9.9 CODEMOZO_INSTALL="$RUNNER_TEMP/none" sh install.sh; then
+            echo "::error::The script said it installed a version that is not there."
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/none/codemozo"
+
+  windows:
+    name: install.ps1 in ${{ matrix.shell }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # PowerShell 7, and the Windows PowerShell 5 that every Windows has
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the newest version, as the README says
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          # The PATH that a new window would have
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          $said = codemozo --version
+          if ($LASTEXITCODE -ne 0 -or $said -notlike 'codemozo *') { throw "codemozo did not start from the PATH: $said" }
+          Write-Output $said
+
+      - name: The program that it installed maps code
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          codemozo index tests/worlds/harbor --map "$env:RUNNER_TEMP\harbor.db" --answers "$env:RUNNER_TEMP\none.toml"
+          if ($LASTEXITCODE -ne 0) { throw 'index failed' }
+          codemozo status --map "$env:RUNNER_TEMP\harbor.db"
+          if ($LASTEXITCODE -ne 0) { throw 'status failed' }
+
+      - name: A second time adds the folder to the PATH only once
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\codemozo'
+          $times = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq $folder }).Count
+          if ($times -ne 1) { throw "the folder is on the PATH of the user $times times" }
+
+      - name: Install a version by name, into another folder
+        run: |
+          $env:CODEMOZO_VERSION = '0.1.2'
+          $env:CODEMOZO_INSTALL = "$env:RUNNER_TEMP\other"
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          $said = & "$env:RUNNER_TEMP\other\codemozo.exe" --version
+          if ($said -ne 'codemozo 0.1.2') { throw "it installed $said" }
+
+      - name: A version that is not there installs nothing
+        run: |
+          $env:CODEMOZO_VERSION = '9.9.9'
+          $env:CODEMOZO_INSTALL = "$env:RUNNER_TEMP\none"
+          $failed = $false
+          try { Get-Content -Raw install.ps1 | Invoke-Expression } catch { $failed = $true; Write-Output $_.Exception.Message }
+          if (-not $failed) { throw 'The script said it installed a version that is not there.' }
+          if (Test-Path "$env:RUNNER_TEMP\none\codemozo.exe") { throw 'a program was installed' }
