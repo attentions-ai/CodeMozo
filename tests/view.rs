@@ -8,19 +8,41 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::process::Command;
 
-fn harbor(test: &str) -> Connection {
+/// Takes the file of a map away when the test ends. Windows does not let go of a file that is open,
+/// so this is kept after the open map and is dropped after it.
+struct Gone(std::path::PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// An open map, and its file
+struct Map {
+    db: Connection,
+    _file: Gone,
+}
+
+impl std::ops::Deref for Map {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.db
+    }
+}
+
+fn harbor(test: &str) -> Map {
     map_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), test)
 }
 
 /// The map of the repositories in a folder
-fn map_of(folder: &Path, test: &str) -> Connection {
+fn map_of(folder: &Path, test: &str) -> Map {
     let folder = folder.to_path_buf();
     let map = link::link(&world::load(&[folder], "").unwrap(), &Answers::default()).unwrap();
     let path = std::env::temp_dir().join(format!("codemozo-view-{test}-{}.db", std::process::id()));
     store::save(&map, &path).unwrap();
     let db = store::open(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    db
+    Map { db, _file: Gone(path) }
 }
 
 #[test]

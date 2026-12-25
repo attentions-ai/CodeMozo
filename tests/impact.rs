@@ -9,9 +9,20 @@ use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// Takes the file of a map away when the test ends. Windows does not let go of a file that is open,
+/// so this is kept after the open map and is dropped after it.
+struct Gone(std::path::PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct Harbor {
     db: Connection,
     graph: Graph,
+    _file: Gone,
 }
 
 fn harbor(test: &str) -> Harbor {
@@ -21,8 +32,7 @@ fn harbor(test: &str) -> Harbor {
     store::save(&map, &path).unwrap();
     let db = store::open(&path).unwrap();
     let graph = Graph::load(&db).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    Harbor { db, graph }
+    Harbor { db, graph, _file: Gone(path) }
 }
 
 impl Harbor {
