@@ -7,6 +7,7 @@ pub mod change;
 pub mod check;
 pub mod clients;
 pub mod context;
+pub mod demo;
 pub mod facts;
 pub mod fast;
 pub mod format;
