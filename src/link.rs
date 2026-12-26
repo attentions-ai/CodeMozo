@@ -40,6 +40,12 @@ fn same_types(a: &Passed, b: &Passed) -> bool {
 
 /// `answers` says where addresses go that are not in the code.
 pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
+    link_in(world, answers, MOST_ROUNDS)
+}
+
+/// Links, and reads the code at most `most` times. The tests use it to see that one more round
+/// gives the same map.
+pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<Map> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
@@ -47,7 +53,7 @@ pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
             // A parameter without a type hint is what its callers pass. Knowing one can settle
             // the next, so read the code again until nothing new is learned.
             let mut passed = HashMap::default();
-            for _ in 1..MOST_ROUNDS {
+            for _ in 1..most {
                 let mut linker = Linker::new(&names, passed.clone());
                 linker.read();
                 crate::timing::step("link, one round");
@@ -269,8 +275,12 @@ impl<'a> Linker<'a> {
             superclasses: HashMap::default(),
             children: HashMap::default(),
             aliases: HashSet::default(),
+            // What a round learns is added to what the rounds before learned, and nothing is
+            // taken away. A value can be only so many things, and with a new start in each round
+            // the first that arrive, which are kept, were others in each round: the rounds never
+            // ended, and the map depended on their number.
+            passing: passed.clone(),
             passed,
-            passing: HashMap::default(),
             sends: HashMap::default(),
             setting_params: HashMap::default(),
             receivers: HashMap::default(),
