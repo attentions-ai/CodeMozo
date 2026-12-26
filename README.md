@@ -34,6 +34,7 @@ across repositories, APIs, databases and message queues
 </p>
 
 <p align="center">
+  <a href="https://codemozo.ai">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-you-can-do">What you can do</a> ·
   <a href="#with-an-ai-assistant">With an AI assistant</a> ·
@@ -317,7 +318,7 @@ with care.
 
 > [!WARNING]
 > **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others
-> read more languages and install with one command.
+> read more languages.
 
 `cargo test` scores CodeMozo against [invented repositories](tests/worlds/README.md) where every line
 has its right answer: all 3,430 links in 79 small repositories, and no wrong one. Your code can still
