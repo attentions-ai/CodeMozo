@@ -72,8 +72,12 @@ the method and path of a web call that stayed unclear, and the name of the setti
   learned. What a test passes to real code does not count, because it is often a fake. What a round
   learns of a parameter is added to what the rounds before learned, so that the rounds come to
   an end. A round after the first reads only the files whose links depend on a parameter that got
-  something new, and the last one reads them all, so the map is the one that reading everything in
+  something new. Every other file keeps what it gave in the round that last read it, and all of it
+  is put together in the order of the files, so the map is the one that reading everything in
   every round gives.
+- **A name in the body of a class (Python).** A name that the body sets on a line above is the
+  class's own, as `berth` in `free = berth` under `berth = 3`. In `berth = berth` the second one
+  is the file's. A name that only a method sets, as `self.berth = 3`, is not seen in the body.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
 - **Names in text.** Some code names what it uses in text. `importlib.import_module("latch.locks")`
   takes in the module, and what is used of it afterwards is followed. `getattr(locks, "turn")` uses

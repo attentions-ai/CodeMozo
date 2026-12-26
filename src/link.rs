@@ -24,8 +24,6 @@ use sending::*;
 /// Code that calls code that calls code: following it needs a deep stack.
 const STACK: usize = 1 << 30;
 const MOST_ROUNDS: usize = 6;
-/// A round reads only the files that can give something else when they are fewer than one in this many.
-const FEW: usize = 3;
 /// The method name of a Kotlin getter that Java calls, as `getName()` for `name`
 const GETTER: &str = "get!";
 
@@ -53,20 +51,15 @@ pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<
     link_as(world, answers, most, true)
 }
 
-/// What one round hands to the next, so that the next reads only the files that can give
-/// something else
-struct Carried<'a> {
-    asked_by_file: Vec<Asked<'a>>,
-    asked: HashMap<Memo, Asked<'a>>,
-    passing_by_file: Vec<Passed>,
-    /// The files to read again
-    again: Vec<bool>,
-}
-
 /// Links as `link_in` does. With `quick`, a round after the first reads only the files whose
-/// links depend on a parameter that got something new, and keeps what the others passed. Without
+/// links depend on a parameter that got something new, and keeps what the others gave. Without
 /// it every round reads every file. Both give the same map.
 pub fn link_as(world: &World, answers: &Answers, most: usize, quick: bool) -> anyhow::Result<Map> {
+    Ok(link_and_count(world, answers, most, quick)?.0)
+}
+
+/// Links, and says how many files each round read.
+pub fn link_and_count(world: &World, answers: &Answers, most: usize, quick: bool) -> anyhow::Result<(Map, Vec<usize>)> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
@@ -74,60 +67,57 @@ pub fn link_as(world: &World, answers: &Answers, most: usize, quick: bool) -> an
             // A parameter without a type hint is what its callers pass. Knowing one can settle
             // the next, so read the code again until nothing new is learned.
             let mut passed = HashMap::default();
-            let mut carried: Option<Carried> = None;
-            for _ in 1..most {
-                let mut linker = Linker::new(&names, passed.clone());
-                let all = carried.is_none();
-                if let Some(carried) = carried.take() {
-                    // What `new` worked out in this round is newer than what was carried.
-                    let fresh = std::mem::replace(&mut linker.asked, carried.asked);
-                    linker.asked.extend(fresh);
-                    linker.asked_by_file = carried.asked_by_file;
-                    linker.passing_by_file = carried.passing_by_file;
-                    if crate::timing::wanted() {
-                        let count = carried.again.iter().filter(|again| **again).count();
-                        eprintln!("     reading {count} of {} files again", carried.again.len());
-                    }
-                    linker.again = Some(carried.again);
+            let mut linker = Linker::new(&names, HashMap::default());
+            let mut counts = Vec::new();
+            for round in 1.. {
+                counts.push(linker.read());
+                if crate::timing::wanted() {
+                    eprintln!("     read {} of {} files", counts[counts.len() - 1], names.modules.len());
                 }
-                linker.read();
                 crate::timing::step("link, one round");
                 let more = std::mem::take(&mut linker.passing);
-                if same_types(&more, &passed) {
-                    if all {
-                        return linker.finish(answers);
-                    }
-                    // The round read only some files. The map is made by reading them all.
-                    break;
+                if round >= most || same_types(&more, &passed) {
+                    return (linker.finish(answers), counts);
                 }
-                if quick {
-                    let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
-                    let changed: HashSet<(SymId, &str)> = more
-                        .iter()
-                        .filter(|(key, val)| !passed.get(*key).is_some_and(|old| types(old) == types(val)))
-                        .map(|(key, _)| (key.0, key.1.as_str()))
-                        .collect();
-                    let again = linker.files_that_depend_on(&changed);
-                    // A round that reads only some files cannot make the map: when it learns
-                    // nothing new, all files are read once more. So it pays only when it reads few.
-                    if again.iter().filter(|again| **again).count() * FEW < again.len() {
-                        carried = Some(Carried {
-                            asked_by_file: std::mem::take(&mut linker.asked_by_file),
-                            asked: std::mem::take(&mut linker.asked),
-                            passing_by_file: std::mem::take(&mut linker.passing_by_file),
-                            again,
-                        });
-                    }
+                let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
+                let changed: HashSet<(SymId, &str)> = more
+                    .iter()
+                    .filter(|(key, val)| !passed.get(*key).is_some_and(|old| types(old) == types(val)))
+                    .map(|(key, _)| (key.0, key.1.as_str()))
+                    .collect();
+                let (again, touched) = linker.files_that_depend_on(&changed);
+                // The classes above a class are worked out when the linker is made, and more is made
+                // from them. When one of them depends on a parameter, all is made and read again.
+                let deep = touched.iter().any(|memo| matches!(memo, Memo::Order(_) | Memo::Superclass(_) | Memo::Extended(_)));
+                if quick && !deep {
+                    // What was worked out, and does not depend on those parameters, is kept as it
+                    // is: worked out again from another file, it can come out another way.
+                    linker.forget(&touched);
+                    linker.again = Some(again);
+                    linker.passed = more.clone();
+                    linker.passing = more.clone();
+                } else {
+                    linker = Linker::new(&names, more.clone());
                 }
                 passed = more;
             }
-            let mut linker = Linker::new(&names, passed);
-            linker.read();
-            crate::timing::step("link, last round");
-            linker.finish(answers)
+            unreachable!("the rounds end in the loop")
         })?;
         thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
     })
+}
+
+/// What reading one file found. It is kept for each file apart, so that a file that a later round
+/// does not read keeps what it gave.
+#[derive(Default)]
+struct FileFound {
+    links: HashMap<(SymId, SymId, LinkKind, Line), Link>,
+    unresolved: HashSet<Unresolved>,
+    named_later: Vec<Unresolved>,
+    traffic: Traffic,
+    reads: BTreeSet<crate::settings::Read>,
+    kept: crate::responses::Kept,
+    posts: crate::queues::Posts,
 }
 
 /// A thing that the linker works out once in a round and remembers
@@ -152,7 +142,13 @@ enum Memo {
 struct Asked<'a> {
     params: HashSet<(SymId, &'a str)>,
     memos: HashSet<Memo>,
+    /// The routers that were made on the way. Whoever uses the remembered thing makes them too.
+    routers: Vec<Router>,
 }
+
+/// A router or an app that was made: where, whether it is an app, its prefixes, whether it is of
+/// Flask, and whether it serves under another host name
+type Router = (crate::text::Site, bool, Vec<Text>, bool, bool);
 
 /// How an expression is used, which decides the kind of link.
 #[derive(Clone, Copy, PartialEq)]
@@ -318,6 +314,12 @@ struct Linker<'a> {
     passing_by_file: Vec<Passed>,
     /// The files that this round reads. Without it, all of them.
     again: Option<Vec<bool>>,
+    /// What each file gave in this round, or in the last round that read it
+    found_by_file: Vec<FileFound>,
+    /// The classes whose fields are being worked out now
+    making_attrs: Vec<SymId>,
+    /// The apps and blueprints of Flask that this round has seen, in any file
+    flask_seen: HashSet<crate::text::Site>,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
     /// For each function, the settings it reads by the name a parameter brings
     setting_params: HashMap<SymId, Rc<Vec<ParamRead>>>,
@@ -378,6 +380,9 @@ impl<'a> Linker<'a> {
             asked_by_file: Vec::new(),
             passing_by_file: Vec::new(),
             again: None,
+            found_by_file: Vec::new(),
+            flask_seen: HashSet::default(),
+            making_attrs: Vec::new(),
             sends: HashMap::default(),
             setting_params: HashMap::default(),
             receivers: HashMap::default(),
@@ -415,21 +420,69 @@ impl<'a> Linker<'a> {
     /// Keeps what working out `memo` asked for, and notes that the code around it used `memo`.
     fn end(&mut self, memo: Memo) {
         let asked = self.asking.pop().unwrap_or_default();
-        self.asked.insert(memo, asked);
-        self.uses(memo);
-    }
-
-    /// Notes that what is being read now used a remembered thing.
-    fn uses(&mut self, memo: Memo) {
         if let Some(now) = self.asking.last_mut() {
             now.memos.insert(memo);
+            now.routers.extend(asked.routers.iter().cloned());
+        }
+        self.asked.insert(memo, asked);
+    }
+
+    /// Notes that what is being read now used a remembered thing, and makes the routers that
+    /// working it out made.
+    fn uses(&mut self, memo: Memo) {
+        let routers = self.asked.get(&memo).map(|asked| asked.routers.clone()).unwrap_or_default();
+        for router in &routers {
+            self.put_router(router);
+        }
+        if let Some(now) = self.asking.last_mut() {
+            now.memos.insert(memo);
+            now.routers.extend(routers);
+        }
+    }
+
+    /// Records a router. The first one that is recorded for a place stays.
+    fn put_router(&mut self, (site, is_app, prefix, flask, hosted): &Router) {
+        self.traffic.routers.entry(*site).or_insert((*is_app, prefix.clone()));
+        if *flask {
+            self.traffic.flask.insert(*site);
+            self.flask_seen.insert(*site);
+            if *hosted {
+                self.traffic.hosted.insert(*site);
+            }
+        }
+    }
+
+    /// Records a router that the code makes here.
+    fn new_router_at(&mut self, router: Router) {
+        self.put_router(&router);
+        if let Some(now) = self.asking.last_mut() {
+            now.routers.push(router);
+        }
+    }
+
+    /// Forgets what was worked out and depends on a parameter that got something new.
+    fn forget(&mut self, touched: &HashSet<Memo>) {
+        for memo in touched {
+            match *memo {
+                Memo::Order(class) => drop(self.orders.remove(&class)),
+                Memo::Superclass(class) => drop(self.superclasses.remove(&class)),
+                Memo::Extended(class) => drop(self.extends.remove(&class)),
+                Memo::Attrs(class) => drop(self.attrs.remove(&class)),
+                Memo::Returned(function, object, count) => drop(self.returns.remove(&(function, object, count))),
+                Memo::Variable(symbol) => drop(self.values.remove(&symbol)),
+                Memo::Receiver(method) => drop(self.receivers.remove(&method)),
+                Memo::OutsideReceivers(method) => drop(self.outside_receivers.remove(&method)),
+                Memo::Sends(function, object) => drop(self.sends.remove(&(function, object))),
+                Memo::SettingParams(function) => drop(self.setting_params.remove(&function)),
+            }
+            self.asked.remove(memo);
         }
     }
 
     /// The files that a round after this one can read differently, when the parameters in
     /// `changed` got something new: those that asked for one of them, or used a remembered thing
-    /// that did, however far down
-    fn files_that_depend_on(&self, changed: &HashSet<(SymId, &str)>) -> Vec<bool> {
+    /// that did, however far down. With them, those remembered things.
+    fn files_that_depend_on(&self, changed: &HashSet<(SymId, &str)>) -> (Vec<bool>, HashSet<Memo>) {
         let asks = |asked: &Asked| asked.params.iter().any(|p| changed.contains(p));
         let mut users: HashMap<Memo, Vec<Memo>> = HashMap::default();
         let mut touched: HashSet<Memo> = HashSet::default();
@@ -450,26 +503,31 @@ impl<'a> Linker<'a> {
             }
         }
         let depends = |asked: &Asked| asks(asked) || asked.memos.iter().any(|m| touched.contains(m));
-        self.asked_by_file.iter().map(depends).collect()
+        (self.asked_by_file.iter().map(depends).collect(), touched)
     }
 
-    fn read(&mut self) {
+    /// Reads the files of this round, and says how many they were.
+    fn read(&mut self) -> usize {
         let n = self.n;
         self.asked_by_file.resize_with(n.modules.len(), Asked::default);
         self.passing_by_file.resize_with(n.modules.len(), Passed::default);
+        self.found_by_file.resize_with(n.modules.len(), FileFound::default);
+        let mut count = 0;
         for (file, &module) in n.modules.iter().enumerate() {
             if self.again.as_ref().is_some_and(|again| !again[file]) {
                 continue;
             }
+            count += 1;
             let mut env = self.env(file, module);
             env.emit = true;
             env.follows_web = true;
             self.asking.push(Asked::default());
-            // What this file passes is kept apart, so that a later round can keep it.
+            // What this file passes and gives is kept apart, so that a later round can keep it.
             let others = std::mem::take(&mut self.passing);
             self.block(&n.world.files[file].module.body, &mut env);
             self.passing_by_file[file] = std::mem::replace(&mut self.passing, others);
             self.asked_by_file[file] = self.asking.pop().unwrap_or_default();
+            self.found_by_file[file] = self.take_found();
         }
         // A value keeps the first things that arrive, so the files are put together in their order.
         for file in 0..self.passing_by_file.len() {
@@ -477,11 +535,82 @@ impl<'a> Linker<'a> {
                 merge(self.passing.entry(key.clone()).or_default(), val.clone());
             }
         }
-        if self.again.is_some() {
-            // Such a round is only read for what it passes on.
-            return;
+        count
+    }
+
+    /// What was found since the last call
+    fn take_found(&mut self) -> FileFound {
+        FileFound {
+            links: std::mem::take(&mut self.links),
+            unresolved: std::mem::take(&mut self.unresolved),
+            named_later: std::mem::take(&mut self.named_later),
+            traffic: std::mem::take(&mut self.traffic),
+            reads: std::mem::take(&mut self.reads),
+            kept: std::mem::take(&mut self.kept),
+            posts: std::mem::take(&mut self.posts),
         }
-        let (links, unclear) = crate::lang::shallow::link(n);
+    }
+
+    /// Puts together what the files gave, in the order of the files, as reading them one after
+    /// the other does: where two files say the same thing, the first one is kept.
+    fn put_together(&mut self) {
+        for found in std::mem::take(&mut self.found_by_file) {
+            for (key, link) in found.links {
+                let likely = link.likely;
+                let old = self.links.entry(key).or_insert_with(|| link.clone());
+                if old.likely && !likely {
+                    *old = link;
+                }
+            }
+            self.unresolved.extend(found.unresolved);
+            self.named_later.extend(found.named_later);
+            self.reads.extend(found.reads);
+            self.kept.reads.extend(found.kept.reads);
+            for (site, stores) in found.kept.stores {
+                self.kept.stores.entry(site).or_default().extend(stores);
+            }
+            for (site, handed) in found.kept.handed {
+                self.kept.handed.entry(site).or_default().extend(handed);
+            }
+            for (site, classes) in found.kept.typed {
+                self.kept.typed.entry(site).or_insert(classes);
+            }
+            for sent in found.posts.sent {
+                self.posts.send(sent);
+            }
+            for heard in found.posts.heard {
+                self.posts.hear(heard);
+            }
+            self.posts.unclear.extend(found.posts.unclear);
+            let traffic = found.traffic;
+            for ask in traffic.asks {
+                if !self.traffic.asks.contains(&ask) {
+                    self.traffic.asks.push(ask);
+                }
+            }
+            self.traffic.waiting.extend(traffic.waiting);
+            self.traffic.reached.extend(traffic.reached);
+            for (key, texts) in traffic.given {
+                let known = self.traffic.given.entry(key).or_default();
+                for text in texts {
+                    if !known.contains(&text) && known.len() < sending::MOST_SENDS {
+                        known.push(text);
+                    }
+                }
+            }
+            for (site, router) in traffic.routers {
+                self.traffic.routers.entry(site).or_insert(router);
+            }
+            self.traffic.flask.extend(traffic.flask);
+            self.traffic.hosted.extend(traffic.hosted);
+            self.traffic.entries.extend(traffic.entries);
+            for call in traffic.made {
+                if !self.traffic.made.contains(&call) {
+                    self.traffic.made.push(call);
+                }
+            }
+        }
+        let (links, unclear) = crate::lang::shallow::link(self.n);
         for l in links {
             self.links.entry((l.from, l.to, l.kind, l.line)).or_insert(l);
         }
@@ -490,6 +619,7 @@ impl<'a> Linker<'a> {
 
     fn finish(mut self, answers: &Answers) -> Map {
         let n = self.n;
+        self.put_together();
         let is_test = |symbol: SymId| n.world.files[n.symbols[symbol].file].is_test;
         // Real code never calls a method that only a test has.
         let mut methods: HashSet<(&str, bool)> = HashSet::default();
@@ -2011,9 +2141,24 @@ impl<'a> Linker<'a> {
             return self.class_attrs_inner(class);
         }
         self.begin();
+        self.making_attrs.push(class);
         let found = self.class_attrs_inner(class);
+        self.making_attrs.pop();
         self.end(memo);
         found
+    }
+
+    /// Whether the body of the class sets the name above this line, as `berth = 3` or `berth: int`.
+    /// In `berth = berth` the second one is not yet the class's. In `berth: int` there is no
+    /// second one, and the name on that line is the class's.
+    fn sets_above(&self, class: SymId, name: &str, line: Line) -> bool {
+        let sets = |stmt: &Stmt| match stmt {
+            Stmt::Assign { targets, value, .. } => {
+                targets.iter().any(|t| (t.line < line || t.line == line && value.is_none()) && matches!(&t.kind, ExprKind::Name(n) if n == name))
+            }
+            _ => false,
+        };
+        self.n.symbols[class].defs.iter().any(|d| matches!(d, Def::Class(c) if c.body.iter().any(sets)))
     }
 
     fn class_attrs_inner(&mut self, class: SymId) -> Rc<HashMap<String, Val>> {
@@ -2743,11 +2888,20 @@ impl<'a> Linker<'a> {
                 let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
                 return self.found(found, role, line, env);
             }
-            if self.attrs.contains_key(&class) {
-                self.uses(Memo::Attrs(class));
-            }
-            if let Some(val) = self.attrs.get(&class).and_then(|a| a.get(name)) {
-                return val.clone();
+            // A name that the body of the class sets on a line above is the class's own, whatever
+            // was worked out before this line was read. While the fields are being worked out, the
+            // ones set so far are seen.
+            if self.sets_above(class, name, line) {
+                let attrs = match self.making_attrs.contains(&class) {
+                    true => {
+                        self.uses(Memo::Attrs(class));
+                        self.attrs.get(&class).cloned().unwrap_or_default()
+                    }
+                    false => self.class_attrs(class),
+                };
+                if let Some(val) = attrs.get(name) {
+                    return val.clone();
+                }
             }
         }
         let mut found = self.lookup(env, name, line);
@@ -3628,7 +3782,7 @@ impl<'a> Linker<'a> {
                     false => outside(&format!("{class}.{name}")),
                 },
                 Ty::Router(site, is_app) => {
-                    let flask = self.traffic.flask.contains(site);
+                    let flask = self.flask_seen.contains(site);
                     match is_route_maker(name) || flask && *is_app && name == "test_client" {
                         true => one(Ty::Method(Box::new(alt.ty.clone()), name.to_string())),
                         false if flask => outside(&format!("flask.{}.{name}", if *is_app { "Flask" } else { "Blueprint" })),
@@ -3924,7 +4078,7 @@ impl<'a> Linker<'a> {
                     Ty::Router(site, true) if name == "test_client" => one(Ty::Client(FLASK_CLIENT.into(), Text(vec![Piece::App(*site)]))),
                     Ty::Router(site, is_app) => {
                         self.router_call(*site, name, e.line, args, &given, env);
-                        match self.traffic.flask.contains(site) {
+                        match self.flask_seen.contains(site) {
                             true => one(Ty::Result(format!("flask.{}.{name}", if *is_app { "Flask" } else { "Blueprint" }))),
                             false => one(Ty::Result(format!("fastapi.{name}"))),
                         }
