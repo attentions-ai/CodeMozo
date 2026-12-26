@@ -71,7 +71,9 @@ the method and path of a web call that stayed unclear, and the name of the setti
 - **No type hint.** A parameter is what its callers pass. Reading starts again until nothing new is
   learned. What a test passes to real code does not count, because it is often a fake. What a round
   learns of a parameter is added to what the rounds before learned, so that the rounds come to
-  an end.
+  an end. A round after the first reads only the files whose links depend on a parameter that got
+  something new, and the last one reads them all, so the map is the one that reading everything in
+  every round gives.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
 - **Names in text.** Some code names what it uses in text. `importlib.import_module("latch.locks")`
   takes in the module, and what is used of it afterwards is followed. `getattr(locks, "turn")` uses
