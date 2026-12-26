@@ -82,19 +82,19 @@ and a folder of your user on Windows, which it adds to your `PATH`. It asks for 
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.3/codemozo-0.1.3-$target.tar.gz
-tar -xzf codemozo-0.1.3-$target.tar.gz
-sudo mv codemozo-0.1.3-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.4/codemozo-0.1.4-$target.tar.gz
+tar -xzf codemozo-0.1.4-$target.tar.gz
+sudo mv codemozo-0.1.4-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.3/codemozo-0.1.3-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.3-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.4/codemozo-0.1.4-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.4-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.3-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.4-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
