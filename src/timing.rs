@@ -5,7 +5,7 @@ use std::time::Instant;
 
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn wanted() -> bool {
+pub fn wanted() -> bool {
     std::env::var_os("CODEMOZO_TIMES").is_some_and(|v| !v.is_empty())
 }
 

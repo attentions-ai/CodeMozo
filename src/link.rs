@@ -58,6 +58,22 @@ pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<
                 linker.read();
                 crate::timing::step("link, one round");
                 let more = std::mem::take(&mut linker.passing);
+                if crate::timing::wanted() {
+                    let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
+                    let changed: HashSet<(SymId, &str)> = more
+                        .iter()
+                        .filter(|(key, val)| !passed.get(*key).is_some_and(|old| types(old) == types(val)))
+                        .map(|(key, _)| (key.0, key.1.as_str()))
+                        .collect();
+                    let files = linker.files_that_depend_on(&changed);
+                    eprintln!(
+                        "     {} of {} files depend on the {} parameters that changed",
+                        files.len(),
+                        linker.asked_by_file.len(),
+                        changed.len()
+                    );
+                    crate::timing::step("finding the files that depend on them");
+                }
                 if same_types(&more, &passed) {
                     return linker.finish(answers);
                 }
@@ -70,6 +86,30 @@ pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<
         })?;
         thread.join().map_err(|_| anyhow::anyhow!("the linker stopped early"))
     })
+}
+
+/// A thing that the linker works out once in a round and remembers
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Memo {
+    Order(SymId),
+    Superclass(SymId),
+    Extended(SymId),
+    Attrs(SymId),
+    Returned(SymId, Option<SymId>, Option<usize>),
+    Variable(SymId),
+    Receiver(SymId),
+    OutsideReceivers(SymId),
+    Sends(SymId, Option<SymId>),
+    SettingParams(SymId),
+}
+
+/// What the linker asked for while it read a file or worked out one thing: the parameters whose
+/// callers it wanted to know, and the things it remembers. Between two rounds only what callers
+/// pass changes, so this says whether a later round can give something else.
+#[derive(Default, Clone)]
+struct Asked<'a> {
+    params: HashSet<(SymId, &'a str)>,
+    memos: HashSet<Memo>,
 }
 
 /// How an expression is used, which decides the kind of link.
@@ -226,6 +266,12 @@ struct Linker<'a> {
     /// What the round before found
     passed: Passed,
     passing: Passed,
+    /// What is being read or worked out now, the innermost last
+    asking: Vec<Asked<'a>>,
+    /// What each remembered thing asked for
+    asked: HashMap<Memo, Asked<'a>>,
+    /// What reading each file asked for
+    asked_by_file: Vec<Asked<'a>>,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
     /// For each function, the settings it reads by the name a parameter brings
     setting_params: HashMap<SymId, Rc<Vec<ParamRead>>>,
@@ -281,6 +327,9 @@ impl<'a> Linker<'a> {
             // ended, and the map depended on their number.
             passing: passed.clone(),
             passed,
+            asking: Vec::new(),
+            asked: HashMap::default(),
+            asked_by_file: Vec::new(),
             sends: HashMap::default(),
             setting_params: HashMap::default(),
             receivers: HashMap::default(),
@@ -310,13 +359,62 @@ impl<'a> Linker<'a> {
         linker
     }
 
+    /// Starts to note what working out one thing asks for.
+    fn begin(&mut self) {
+        self.asking.push(Asked::default());
+    }
+
+    /// Keeps what working out `memo` asked for, and notes that the code around it used `memo`.
+    fn end(&mut self, memo: Memo) {
+        let asked = self.asking.pop().unwrap_or_default();
+        self.asked.insert(memo, asked);
+        self.uses(memo);
+    }
+
+    /// Notes that what is being read now used a remembered thing.
+    fn uses(&mut self, memo: Memo) {
+        if let Some(now) = self.asking.last_mut() {
+            now.memos.insert(memo);
+        }
+    }
+
+    /// The files that a round after this one can read differently, when the parameters in
+    /// `changed` got something new: those that asked for one of them, or used a remembered thing
+    /// that did, however far down
+    fn files_that_depend_on(&self, changed: &HashSet<(SymId, &str)>) -> Vec<FileId> {
+        let asks = |asked: &Asked| asked.params.iter().any(|p| changed.contains(p));
+        let mut users: HashMap<Memo, Vec<Memo>> = HashMap::default();
+        let mut touched: HashSet<Memo> = HashSet::default();
+        let mut next = Vec::new();
+        for (memo, asked) in &self.asked {
+            for used in &asked.memos {
+                users.entry(*used).or_default().push(*memo);
+            }
+            if asks(asked) && touched.insert(*memo) {
+                next.push(*memo);
+            }
+        }
+        while let Some(memo) = next.pop() {
+            for user in users.get(&memo).into_iter().flatten() {
+                if touched.insert(*user) {
+                    next.push(*user);
+                }
+            }
+        }
+        let depends = |asked: &Asked| asks(asked) || asked.memos.iter().any(|m| touched.contains(m));
+        (0..self.asked_by_file.len()).filter(|file| depends(&self.asked_by_file[*file])).collect()
+    }
+
     fn read(&mut self) {
         let n = self.n;
         for (file, &module) in n.modules.iter().enumerate() {
             let mut env = self.env(file, module);
             env.emit = true;
             env.follows_web = true;
+            self.asking.push(Asked::default());
             self.block(&n.world.files[file].module.body, &mut env);
+            let asked = self.asking.pop().unwrap_or_default();
+            self.asked_by_file.push(asked);
         }
         let (links, unclear) = crate::lang::shallow::link(n);
         for l in links {
@@ -1276,10 +1374,13 @@ impl<'a> Linker<'a> {
             let given = self.quiet(default, Role::Use, env);
             val = better(val, because(given, self.step(env, default.line, "default value"), true));
         }
-        if let Some(passed) = self.passed.get(&(env.from, p.name.clone()))
-            && (!informative(&val) || is_vague(&val))
-        {
-            val = better(val, passed.clone());
+        if !informative(&val) || is_vague(&val) {
+            if let Some(now) = self.asking.last_mut() {
+                now.params.insert((env.from, p.name.as_str()));
+            }
+            if let Some(passed) = self.passed.get(&(env.from, p.name.clone())) {
+                val = better(val, passed.clone());
+            }
         }
         if (val.is_empty() || is_vague(&val))
             && let Some(fixture) = self.fixture(f, p, env.file, env.class)
@@ -1347,6 +1448,18 @@ impl<'a> Linker<'a> {
 
     /// The class and its parents, in the order Python looks for a method.
     fn order(&mut self, class: SymId) -> Rc<Order> {
+        let memo = Memo::Order(class);
+        if self.orders.contains_key(&class) {
+            self.uses(memo);
+            return self.order_inner(class);
+        }
+        self.begin();
+        let found = self.order_inner(class);
+        self.end(memo);
+        found
+    }
+
+    fn order_inner(&mut self, class: SymId) -> Rc<Order> {
         if let Some(known) = self.orders.get(&class) {
             return known.clone();
         }
@@ -1671,6 +1784,18 @@ impl<'a> Linker<'a> {
 
     /// Ruby: the parent class of a class, which is the one of its parents that is no module
     fn superclass(&mut self, class: SymId) -> Option<SymId> {
+        let memo = Memo::Superclass(class);
+        if self.superclasses.contains_key(&class) {
+            self.uses(memo);
+            return self.superclass_inner(class);
+        }
+        self.begin();
+        let found = self.superclass_inner(class);
+        self.end(memo);
+        found
+    }
+
+    fn superclass_inner(&mut self, class: SymId) -> Option<SymId> {
         if let Some(known) = self.superclasses.get(&class) {
             return *known;
         }
@@ -1721,6 +1846,18 @@ impl<'a> Linker<'a> {
 
     /// Ruby: the modules that a class extends, in any of its parts
     fn extended(&mut self, class: SymId) -> Rc<Vec<SymId>> {
+        let memo = Memo::Extended(class);
+        if self.extends.contains_key(&class) {
+            self.uses(memo);
+            return self.extended_inner(class);
+        }
+        self.begin();
+        let found = self.extended_inner(class);
+        self.end(memo);
+        found
+    }
+
+    fn extended_inner(&mut self, class: SymId) -> Rc<Vec<SymId>> {
         if let Some(known) = self.extends.get(&class) {
             return known.clone();
         }
@@ -1803,6 +1940,18 @@ impl<'a> Linker<'a> {
 
     /// Values that the class itself sets, on the class or on `self`
     fn class_attrs(&mut self, class: SymId) -> Rc<HashMap<String, Val>> {
+        let memo = Memo::Attrs(class);
+        if self.attrs.contains_key(&class) {
+            self.uses(memo);
+            return self.class_attrs_inner(class);
+        }
+        self.begin();
+        let found = self.class_attrs_inner(class);
+        self.end(memo);
+        found
+    }
+
+    fn class_attrs_inner(&mut self, class: SymId) -> Rc<HashMap<String, Val>> {
         if let Some(known) = self.attrs.get(&class) {
             return known.clone();
         }
@@ -1883,6 +2032,18 @@ impl<'a> Linker<'a> {
     /// What a function gives back when it is called with `count` arguments: in C# and Java, the
     /// overloads that take that many
     fn returned_for(&mut self, function: SymId, object: Option<SymId>, count: Option<usize>) -> Val {
+        let memo = Memo::Returned(function, object, count);
+        if self.returns.contains_key(&(function, object, count)) {
+            self.uses(memo);
+            return self.returned_for_inner(function, object, count);
+        }
+        self.begin();
+        let found = self.returned_for_inner(function, object, count);
+        self.end(memo);
+        found
+    }
+
+    fn returned_for_inner(&mut self, function: SymId, object: Option<SymId>, count: Option<usize>) -> Val {
         let key = (function, object, count);
         if let Some(known) = self.returns.get(&key) {
             return known.clone().unwrap_or_default();
@@ -1965,6 +2126,18 @@ impl<'a> Linker<'a> {
     }
 
     fn variable(&mut self, symbol: SymId) -> Val {
+        let memo = Memo::Variable(symbol);
+        if self.values.contains_key(&symbol) {
+            self.uses(memo);
+            return self.variable_inner(symbol);
+        }
+        self.begin();
+        let found = self.variable_inner(symbol);
+        self.end(memo);
+        found
+    }
+
+    fn variable_inner(&mut self, symbol: SymId) -> Val {
         if let Some(known) = self.values.get(&symbol) {
             return known.clone().unwrap_or_default();
         }
@@ -2505,6 +2678,9 @@ impl<'a> Linker<'a> {
                 let found = vec![Found { target: Target::Symbol(member), likely: false, steps: Vec::new() }];
                 return self.found(found, role, line, env);
             }
+            if self.attrs.contains_key(&class) {
+                self.uses(Memo::Attrs(class));
+            }
             if let Some(val) = self.attrs.get(&class).and_then(|a| a.get(name)) {
                 return val.clone();
             }
@@ -3004,6 +3180,18 @@ impl<'a> Linker<'a> {
 
     /// C#: the type of the first parameter of an extension method. Empty when it is a type parameter.
     fn receiver(&mut self, method: SymId) -> Val {
+        let memo = Memo::Receiver(method);
+        if self.receivers.contains_key(&method) {
+            self.uses(memo);
+            return self.receiver_inner(method);
+        }
+        self.begin();
+        let found = self.receiver_inner(method);
+        self.end(memo);
+        found
+    }
+
+    fn receiver_inner(&mut self, method: SymId) -> Val {
         if let Some(known) = self.receivers.get(&method) {
             return known.clone();
         }
@@ -3025,6 +3213,18 @@ impl<'a> Linker<'a> {
     /// The names of the types outside the code that an extension method extends, as `Sequence`
     /// for a member of Swift's `extension Sequence` or Kotlin's `fun <T> Iterable<T>.tally()`
     fn outside_receivers(&mut self, method: SymId) -> Rc<Vec<String>> {
+        let memo = Memo::OutsideReceivers(method);
+        if self.outside_receivers.contains_key(&method) {
+            self.uses(memo);
+            return self.outside_receivers_inner(method);
+        }
+        self.begin();
+        let found = self.outside_receivers_inner(method);
+        self.end(memo);
+        found
+    }
+
+    fn outside_receivers_inner(&mut self, method: SymId) -> Rc<Vec<String>> {
         if let Some(known) = self.outside_receivers.get(&method) {
             return known.clone();
         }

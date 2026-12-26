@@ -340,6 +340,7 @@ impl<'a> Linker<'a> {
     /// gives the name, the caller reads that setting, and when it passes on its own parameter,
     /// its own callers do.
     fn read_through(&mut self, call: &Passing<'_>, env: &mut Env<'a>) {
+        self.uses(Memo::SettingParams(call.function));
         let Some(params) = self.setting_params.get(&call.function).cloned() else { return };
         if params.is_empty() {
             return;
@@ -623,6 +624,22 @@ impl<'a> Linker<'a> {
 
     /// Web calls in a function that wait for what its callers give
     fn sends_of(&mut self, function: SymId, object: Option<SymId>) -> Rc<Vec<Send>> {
+        let memo = Memo::Sends(function, object);
+        if self.sends.contains_key(&(function, object)) {
+            self.uses(memo);
+            return self.sends_of_inner(function, object);
+        }
+        self.begin();
+        let found = self.sends_of_inner(function, object);
+        self.end(memo);
+        // The same reading says which settings the function reads by a parameter.
+        if let Some(asked) = self.asked.get(&memo).cloned() {
+            self.asked.entry(Memo::SettingParams(function)).or_insert(asked);
+        }
+        found
+    }
+
+    fn sends_of_inner(&mut self, function: SymId, object: Option<SymId>) -> Rc<Vec<Send>> {
         if let Some(known) = self.sends.get(&(function, object)) {
             return known.clone();
         }
