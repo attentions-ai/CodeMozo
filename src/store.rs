@@ -153,15 +153,29 @@ pub fn save(map: &Map, path: &Path) -> Result<()> {
     written
 }
 
+/// Fails when a row names a row of another table that is not there.
+fn references_hold(db: &Connection) -> Result<()> {
+    let mut check = db.prepare("PRAGMA foreign_key_check")?;
+    let mut broken = check.query([])?;
+    if let Some(row) = broken.next()? {
+        let table: String = row.get(0)?;
+        let to: String = row.get(2)?;
+        anyhow::bail!("the map is not whole: a row of `{table}` names a row of `{to}` that is not there");
+    }
+    Ok(())
+}
+
 fn write(map: &Map, new: &Path) -> Result<()> {
     if new.exists() {
         std::fs::remove_file(new)?;
     }
     let mut db = Connection::open(new).with_context(|| format!("cannot write {}", new.display()))?;
-    db.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+    // A Go method's class may be written after the method, so the references cannot be checked
+    // row by row. SQLite can put the check off to the end, but then each new row reads its whole
+    // table again for as long as one reference is open, and a large map takes hours. So the
+    // check is off while the rows are written, and `references_hold` checks them all at the end.
+    db.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA foreign_keys = OFF;")?;
     let tx = db.transaction()?;
-    // A Go method's class may be written after the method: the references are checked at the end.
-    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     tx.execute_batch(TABLES)?;
     {
         let mut add = tx.prepare("INSERT INTO repository VALUES (?, ?)")?;
@@ -256,6 +270,7 @@ fn write(map: &Map, new: &Path) -> Result<()> {
         }
     }
     tx.execute_batch(INDEXES)?;
+    references_hold(&tx)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     db.close().map_err(|(_, e)| e)?;
@@ -436,4 +451,95 @@ pub fn has_file(db: &Connection, path: &str) -> Result<bool> {
         |r| r.get(0),
     )?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::{MapFile, MapSymbol};
+    use crate::names::Kind;
+    use std::time::{Duration, Instant};
+
+    fn place(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("codemozo-store-{name}-{}.db", std::process::id()))
+    }
+
+    /// A map of one file with `count` functions. With `late`, the first is a method of a class
+    /// that is written last, as a Go method is when its type is in a later file.
+    fn many(count: usize, late: bool) -> Map {
+        let symbol = |i: usize, kind: Kind, parent: Option<usize>| MapSymbol {
+            file: 0,
+            qual: format!("name_{i}"),
+            kind,
+            line: i as u32 + 1,
+            end: i as u32 + 1,
+            parent,
+            part_of: None,
+            test: false,
+        };
+        let mut symbols: Vec<MapSymbol> = (0..count).map(|i| symbol(i, Kind::Function, None)).collect();
+        symbols.push(symbol(count, Kind::Class, None));
+        if late {
+            symbols[0].parent = Some(count);
+        }
+        Map {
+            repos: vec!["harbor".to_string()],
+            files: vec![MapFile { repo: 0, path: "berths.go".to_string(), is_test: false, has_errors: false, part: false, kind: "Go" }],
+            symbols,
+            links: Vec::new(),
+            unresolved: Vec::new(),
+            questions: Vec::new(),
+            aliases: Vec::new(),
+            notes: Vec::new(),
+            roots: Vec::new(),
+            sources: Vec::new(),
+            asked: None,
+        }
+    }
+
+    fn time_to_save(map: &Map, name: &str) -> Duration {
+        let path = place(name);
+        let start = Instant::now();
+        save(map, &path).unwrap();
+        let took = start.elapsed();
+        let _ = std::fs::remove_file(&path);
+        took
+    }
+
+    #[test]
+    fn a_parent_that_is_written_after_its_child_does_not_slow_the_writing() {
+        let count = 30_000;
+        let plain = time_to_save(&many(count, false), "plain");
+        let late = time_to_save(&many(count, true), "late");
+        assert!(
+            late < plain * 5 + Duration::from_millis(500),
+            "writing {count} symbols took {plain:?}, and {late:?} when one parent is written last"
+        );
+    }
+
+    #[test]
+    fn a_parent_that_is_written_after_its_child_is_kept() {
+        let path = place("kept");
+        save(&many(10, true), &path).unwrap();
+        let db = open(&path).unwrap();
+        let parent: String = db
+            .query_row("SELECT p.name FROM symbol s JOIN symbol p ON p.id = s.parent WHERE s.name = 'name_0'", [], |r| r.get(0))
+            .unwrap();
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(parent, "name_10");
+    }
+
+    #[test]
+    fn a_row_that_names_a_missing_row_is_found() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        db.execute_batch(TABLES).unwrap();
+        db.execute_batch("INSERT INTO repository VALUES (0, 'harbor'); INSERT INTO file VALUES (0, 0, 'berths.go', 0, 0, 'Go');").unwrap();
+        db.execute_batch("INSERT INTO symbol VALUES (0, 0, 'Berth', 'class', 1, 9, NULL)").unwrap();
+        assert!(references_hold(&db).is_ok());
+        db.execute_batch("INSERT INTO symbol VALUES (1, 0, 'Berth.book', 'method', 2, 4, 7)").unwrap();
+        let error = references_hold(&db).unwrap_err().to_string();
+        assert!(error.contains("`symbol`"), "{error}");
+    }
 }
