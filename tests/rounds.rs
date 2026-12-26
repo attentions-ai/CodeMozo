@@ -31,6 +31,15 @@ fn links(code: &Code, rounds: usize) -> BTreeSet<String> {
     map.links.iter().map(|l| format!("{} -> {} {} {}", name(l.from), name(l.to), l.kind.as_str(), l.line)).collect()
 }
 
+/// The whole map that `rounds` rounds give, as text. With `quick`, a later round reads only the
+/// files that can give something else.
+fn map(folder: &std::path::Path, rounds: usize, quick: bool) -> String {
+    let world = world::load(&[folder.to_path_buf()], "").unwrap();
+    let answers = Answers::load(&folder.join("no.answers")).unwrap();
+    let map = link::link_as(&world, &answers, rounds, quick).unwrap();
+    format!("{:?}\n{:?}\n{:?}", map.links, map.unresolved, map.aliases)
+}
+
 /// Two functions that hand their parameter to each other. Each is called with 14 classes of its
 /// own, which is more than a value can be at once.
 fn two_that_pass_to_each_other() -> String {
@@ -68,4 +77,16 @@ fn what_the_callers_of_a_function_pass_is_kept() {
     // `load` is called with cranes, so the first that it can be is a crane.
     assert!(found.iter().any(|l| l.starts_with("load -> Crane0.work call")), "{found:?}");
     assert!(found.iter().any(|l| l.starts_with("tow -> Tug0.work call")), "{found:?}");
+}
+
+#[test]
+fn reading_only_what_can_change_gives_the_same_map() {
+    let harbor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    for rounds in [2, 3, 6, 9] {
+        assert!(map(&harbor, rounds, true) == map(&harbor, rounds, false), "the maps of harbor differ with {rounds} rounds");
+    }
+    let code = write("quick", "yard.py", &two_that_pass_to_each_other());
+    for rounds in [2, 3, 6, 9] {
+        assert!(map(&code.0, rounds, true) == map(&code.0, rounds, false), "the maps of the yard differ with {rounds} rounds");
+    }
 }

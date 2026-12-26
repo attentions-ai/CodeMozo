@@ -24,6 +24,8 @@ use sending::*;
 /// Code that calls code that calls code: following it needs a deep stack.
 const STACK: usize = 1 << 30;
 const MOST_ROUNDS: usize = 6;
+/// A round reads only the files that can give something else when they are fewer than one in this many.
+const FEW: usize = 3;
 /// The method name of a Kotlin getter that Java calls, as `getName()` for `name`
 const GETTER: &str = "get!";
 
@@ -40,12 +42,31 @@ fn same_types(a: &Passed, b: &Passed) -> bool {
 
 /// `answers` says where addresses go that are not in the code.
 pub fn link(world: &World, answers: &Answers) -> anyhow::Result<Map> {
-    link_in(world, answers, MOST_ROUNDS)
+    // With `CODEMOZO_FULL_ROUNDS` set, every round reads every file, as a check of the quick way.
+    let quick = std::env::var_os("CODEMOZO_FULL_ROUNDS").is_none_or(|v| v.is_empty());
+    link_as(world, answers, MOST_ROUNDS, quick)
 }
 
 /// Links, and reads the code at most `most` times. The tests use it to see that one more round
 /// gives the same map.
 pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<Map> {
+    link_as(world, answers, most, true)
+}
+
+/// What one round hands to the next, so that the next reads only the files that can give
+/// something else
+struct Carried<'a> {
+    asked_by_file: Vec<Asked<'a>>,
+    asked: HashMap<Memo, Asked<'a>>,
+    passing_by_file: Vec<Passed>,
+    /// The files to read again
+    again: Vec<bool>,
+}
+
+/// Links as `link_in` does. With `quick`, a round after the first reads only the files whose
+/// links depend on a parameter that got something new, and keeps what the others passed. Without
+/// it every round reads every file. Both give the same map.
+pub fn link_as(world: &World, answers: &Answers, most: usize, quick: bool) -> anyhow::Result<Map> {
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
             let names = Names::new(world);
@@ -53,29 +74,50 @@ pub fn link_in(world: &World, answers: &Answers, most: usize) -> anyhow::Result<
             // A parameter without a type hint is what its callers pass. Knowing one can settle
             // the next, so read the code again until nothing new is learned.
             let mut passed = HashMap::default();
+            let mut carried: Option<Carried> = None;
             for _ in 1..most {
                 let mut linker = Linker::new(&names, passed.clone());
+                let all = carried.is_none();
+                if let Some(carried) = carried.take() {
+                    // What `new` worked out in this round is newer than what was carried.
+                    let fresh = std::mem::replace(&mut linker.asked, carried.asked);
+                    linker.asked.extend(fresh);
+                    linker.asked_by_file = carried.asked_by_file;
+                    linker.passing_by_file = carried.passing_by_file;
+                    if crate::timing::wanted() {
+                        let count = carried.again.iter().filter(|again| **again).count();
+                        eprintln!("     reading {count} of {} files again", carried.again.len());
+                    }
+                    linker.again = Some(carried.again);
+                }
                 linker.read();
                 crate::timing::step("link, one round");
                 let more = std::mem::take(&mut linker.passing);
-                if crate::timing::wanted() {
+                if same_types(&more, &passed) {
+                    if all {
+                        return linker.finish(answers);
+                    }
+                    // The round read only some files. The map is made by reading them all.
+                    break;
+                }
+                if quick {
                     let types = |v: &Val| v.iter().map(|alt| alt.ty.clone()).collect::<Vec<_>>();
                     let changed: HashSet<(SymId, &str)> = more
                         .iter()
                         .filter(|(key, val)| !passed.get(*key).is_some_and(|old| types(old) == types(val)))
                         .map(|(key, _)| (key.0, key.1.as_str()))
                         .collect();
-                    let files = linker.files_that_depend_on(&changed);
-                    eprintln!(
-                        "     {} of {} files depend on the {} parameters that changed",
-                        files.len(),
-                        linker.asked_by_file.len(),
-                        changed.len()
-                    );
-                    crate::timing::step("finding the files that depend on them");
-                }
-                if same_types(&more, &passed) {
-                    return linker.finish(answers);
+                    let again = linker.files_that_depend_on(&changed);
+                    // A round that reads only some files cannot make the map: when it learns
+                    // nothing new, all files are read once more. So it pays only when it reads few.
+                    if again.iter().filter(|again| **again).count() * FEW < again.len() {
+                        carried = Some(Carried {
+                            asked_by_file: std::mem::take(&mut linker.asked_by_file),
+                            asked: std::mem::take(&mut linker.asked),
+                            passing_by_file: std::mem::take(&mut linker.passing_by_file),
+                            again,
+                        });
+                    }
                 }
                 passed = more;
             }
@@ -272,6 +314,10 @@ struct Linker<'a> {
     asked: HashMap<Memo, Asked<'a>>,
     /// What reading each file asked for
     asked_by_file: Vec<Asked<'a>>,
+    /// What each file passed to parameters in this round, or in the last round that read it
+    passing_by_file: Vec<Passed>,
+    /// The files that this round reads. Without it, all of them.
+    again: Option<Vec<bool>>,
     sends: HashMap<(SymId, Option<SymId>), Rc<Vec<Send>>>,
     /// For each function, the settings it reads by the name a parameter brings
     setting_params: HashMap<SymId, Rc<Vec<ParamRead>>>,
@@ -330,6 +376,8 @@ impl<'a> Linker<'a> {
             asking: Vec::new(),
             asked: HashMap::default(),
             asked_by_file: Vec::new(),
+            passing_by_file: Vec::new(),
+            again: None,
             sends: HashMap::default(),
             setting_params: HashMap::default(),
             receivers: HashMap::default(),
@@ -381,7 +429,7 @@ impl<'a> Linker<'a> {
     /// The files that a round after this one can read differently, when the parameters in
     /// `changed` got something new: those that asked for one of them, or used a remembered thing
     /// that did, however far down
-    fn files_that_depend_on(&self, changed: &HashSet<(SymId, &str)>) -> Vec<FileId> {
+    fn files_that_depend_on(&self, changed: &HashSet<(SymId, &str)>) -> Vec<bool> {
         let asks = |asked: &Asked| asked.params.iter().any(|p| changed.contains(p));
         let mut users: HashMap<Memo, Vec<Memo>> = HashMap::default();
         let mut touched: HashSet<Memo> = HashSet::default();
@@ -402,19 +450,36 @@ impl<'a> Linker<'a> {
             }
         }
         let depends = |asked: &Asked| asks(asked) || asked.memos.iter().any(|m| touched.contains(m));
-        (0..self.asked_by_file.len()).filter(|file| depends(&self.asked_by_file[*file])).collect()
+        self.asked_by_file.iter().map(depends).collect()
     }
 
     fn read(&mut self) {
         let n = self.n;
+        self.asked_by_file.resize_with(n.modules.len(), Asked::default);
+        self.passing_by_file.resize_with(n.modules.len(), Passed::default);
         for (file, &module) in n.modules.iter().enumerate() {
+            if self.again.as_ref().is_some_and(|again| !again[file]) {
+                continue;
+            }
             let mut env = self.env(file, module);
             env.emit = true;
             env.follows_web = true;
             self.asking.push(Asked::default());
+            // What this file passes is kept apart, so that a later round can keep it.
+            let others = std::mem::take(&mut self.passing);
             self.block(&n.world.files[file].module.body, &mut env);
-            let asked = self.asking.pop().unwrap_or_default();
-            self.asked_by_file.push(asked);
+            self.passing_by_file[file] = std::mem::replace(&mut self.passing, others);
+            self.asked_by_file[file] = self.asking.pop().unwrap_or_default();
+        }
+        // A value keeps the first things that arrive, so the files are put together in their order.
+        for file in 0..self.passing_by_file.len() {
+            for (key, val) in &self.passing_by_file[file] {
+                merge(self.passing.entry(key.clone()).or_default(), val.clone());
+            }
+        }
+        if self.again.is_some() {
+            // Such a round is only read for what it passes on.
+            return;
         }
         let (links, unclear) = crate::lang::shallow::link(n);
         for l in links {
