@@ -69,7 +69,9 @@ the method and path of a web call that stayed unclear, and the name of the setti
 - **Calls and methods.** The type of the object comes from type hints, constructors, return types and
   parent classes.
 - **No type hint.** A parameter is what its callers pass. Reading starts again until nothing new is
-  learned. What a test passes to real code does not count, because it is often a fake.
+  learned. What a test passes to real code does not count, because it is often a fake. What a round
+  learns of a parameter is added to what the rounds before learned, so that the rounds come to
+  an end.
 - **Values.** A function passed as a value, used as a decorator or named in a type hint is a use too.
 - **Names in text.** Some code names what it uses in text. `importlib.import_module("latch.locks")`
   takes in the module, and what is used of it afterwards is followed. `getattr(locks, "turn")` uses
