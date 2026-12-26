@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codemozo::ask::{self, Answers};
 use codemozo::breaks::{self, Change, Graph, Show};
-use codemozo::{change, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
+use codemozo::{change, demo, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -36,6 +36,13 @@ enum Command {
         /// says is kept next to the map, and only files that changed are read again
         #[arg(long)]
         read_all: bool,
+    },
+    /// Try CodeMozo without code of your own: write small invented repositories into a folder
+    /// and map them
+    Demo {
+        /// The folder to write. It must be new or empty, or one that `codemozo demo` wrote before
+        #[arg(default_value = "codemozo-demo")]
+        folder: PathBuf,
     },
     /// Show addresses that are not in the code, and ask where they go. Every answer is optional.
     Ask {
@@ -383,6 +390,17 @@ fn main() -> Result<()> {
             if let Some(said) = status::not_in_code(addresses, databases) {
                 println!("{said}. If you know them, run `codemozo ask`");
             }
+        }
+        Command::Demo { folder } => {
+            demo::write(&folder)?;
+            let map = folder.join("codemozo.db");
+            index::run(std::slice::from_ref(&folder), "", &map, &folder.join("codemozo.answers.toml"), true)?;
+            println!("Wrote {} small invented repositories to {}, and mapped them.", demo::repositories(), folder.display());
+            println!();
+            println!("Now ask it something:");
+            println!("  cd {}", folder.display());
+            println!("  codemozo breaks book_berth");
+            println!("  codemozo view");
         }
         Command::Ask { map, answers: file, json } => {
             let db = store::open(&map)?;

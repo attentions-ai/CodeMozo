@@ -3,6 +3,32 @@ fn main() {
     grammar("powerscript", &["parser.c", "scanner.c"]);
     grammar("groovy", &["parser.c"]);
     source();
+    demo();
+}
+
+/// Writes the list of the files of the invented repositories, which `codemozo demo` writes out
+/// again. A build without that folder gets an empty list.
+fn demo() {
+    fn files(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() { files(&path, out) } else { out.push(path) }
+        }
+    }
+    let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let harbor = root.join("tests").join("worlds").join("harbor");
+    let mut all = Vec::new();
+    files(&harbor, &mut all);
+    all.sort();
+    let mut list = String::from("static FILES: &[(&str, &[u8])] = &[\n");
+    for path in &all {
+        let name = path.strip_prefix(&harbor).unwrap().to_string_lossy().replace('\\', "/");
+        list.push_str(&format!("    ({name:?}, include_bytes!({:?})),\n", path.to_string_lossy()));
+    }
+    list.push_str("];\n");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("demo.rs");
+    std::fs::write(out, list).unwrap();
+    println!("cargo:rerun-if-changed=tests/worlds/harbor");
 }
 
 /// Gives the program a number that changes whenever its code, a grammar or a dependency changes.
