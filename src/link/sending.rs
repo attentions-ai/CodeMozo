@@ -7,7 +7,7 @@ use crate::text::{Site, Unknown};
 use crate::web::{Ask, Entry, Mount, RouteAt};
 
 /// Web calls that the same function makes with different addresses. More says nothing.
-const MOST_SENDS: usize = 8;
+pub(super) const MOST_SENDS: usize = 8;
 
 /// The client that `axios.create()` makes
 const AXIOS: &str = "axios";
@@ -634,7 +634,7 @@ impl<'a> Linker<'a> {
         self.end(memo);
         // The same reading says which settings the function reads by a parameter.
         if let Some(asked) = self.asked.get(&memo).cloned() {
-            self.asked.entry(Memo::SettingParams(function)).or_insert(asked);
+            self.asked.entry(Memo::SettingParams(function)).or_insert(Asked { routers: Vec::new(), ..asked });
         }
         found
     }
@@ -963,13 +963,7 @@ impl<'a> Linker<'a> {
         let site: Site = (env.file, line);
         let key = if flask { "url_prefix" } else { "prefix" };
         let prefix = arg(args, given, key, None).map(|(e, val)| self.known_parts(e, val, env));
-        self.traffic.routers.entry(site).or_insert((is_app, prefix.unwrap_or(vec![Text::default()])));
-        if flask {
-            self.traffic.flask.insert(site);
-            if other_host(args) {
-                self.traffic.hosted.insert(site);
-            }
-        }
+        self.new_router_at((site, is_app, prefix.unwrap_or(vec![Text::default()]), flask, flask && other_host(args)));
         one(Ty::Router(site, is_app))
     }
 
@@ -1119,13 +1113,13 @@ impl<'a> Linker<'a> {
         for alt in self.quiet(f, Role::Callee, env) {
             let Ty::Method(router, verb) = &alt.ty else { continue };
             let Ty::Router(site, _) = **router else { continue };
-            if self.traffic.flask.contains(&site) && other_host(args) {
+            if self.flask_seen.contains(&site) && other_host(args) {
                 continue;
             }
             let given: Vec<Val> = args.iter().map(|a| self.quiet(&a.value, Role::Use, env)).collect();
             let Some((e, val)) = arg(args, &given, "path", Some(0)).or_else(|| arg(args, &given, "rule", None)) else { continue };
             let mut paths = self.known_parts(e, val, env);
-            if self.traffic.flask.contains(&site) {
+            if self.flask_seen.contains(&site) {
                 paths = paths.iter().map(flask_path).collect();
             }
             let methods = methods(verb, args);
@@ -1147,7 +1141,7 @@ impl<'a> Linker<'a> {
             return;
         }
         let file = env.file;
-        let flask = self.traffic.flask.contains(&site);
+        let flask = self.flask_seen.contains(&site);
         match name {
             "include_router" | "mount" if !flask => {
                 let (child, prefix) = match name {

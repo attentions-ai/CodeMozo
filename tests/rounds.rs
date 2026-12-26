@@ -90,3 +90,42 @@ fn reading_only_what_can_change_gives_the_same_map() {
         assert!(map(&code.0, rounds, true) == map(&code.0, rounds, false), "the maps of the yard differ with {rounds} rounds");
     }
 }
+
+#[test]
+fn only_the_first_round_reads_every_file() {
+    let harbor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    let world = world::load(&[harbor.clone()], "").unwrap();
+    let answers = Answers::load(&harbor.join("no.answers")).unwrap();
+    let (_, read) = link::link_and_count(&world, &answers, 6, true).unwrap();
+    assert!(read.len() > 1, "harbor has parameters that take what callers pass: {read:?}");
+    assert!(read[1..].iter().all(|count| *count * 10 < read[0]), "a later round read many files: {read:?}");
+    // Without the quick way every round reads every file.
+    let (_, read) = link::link_and_count(&world, &answers, 6, false).unwrap();
+    assert!(read.iter().all(|count| *count == read[0]), "{read:?}");
+}
+
+/// A class whose body sets a name that the file sets too, and a class that sets it on the object.
+const YARD: &str = "berth = \"north\"\n\n\nclass Dock:\n    berth = 3\n    free = berth\n\n\nclass Pier:\n    def __init__(self, berth=berth):\n        self.berth = berth\n\n\nclass Quay:\n    berth = berth\n\n\ndef build():\n    class Slip:\n        berth: int\n\n    return Slip\n";
+
+/// The links from the yard, when another file that uses its classes is read before it or after it
+fn links_of_the_yard(test: &str, other: &str) -> BTreeSet<String> {
+    let code = write(test, "yard.py", YARD);
+    std::fs::write(code.0.join("harbor").join(other), "from yard import Dock, Pier, Quay\n\nprint(Dock().free, Pier().berth, Quay().berth)\n").unwrap();
+    // The file itself is the symbol without a name. The other file has no other symbol.
+    links(&code, 6).into_iter().filter(|link| !link.starts_with(" -> ")).collect()
+}
+
+#[test]
+fn a_name_in_the_body_of_a_class_is_read_the_same_whatever_was_read_before() {
+    let before = links_of_the_yard("before", "anchor.py");
+    let after = links_of_the_yard("after", "zone.py");
+    assert_eq!(before, after);
+    // The body of `Dock` sets `berth`, so `free = berth` is no use of the file's `berth`.
+    assert!(!before.contains("Dock -> berth ref 6"), "{before:?}");
+    // `Pier` sets it on the object only, so the default of the parameter is the file's `berth`.
+    assert!(before.contains("Pier.__init__ -> berth ref 10"), "{before:?}");
+    // In `berth = berth` the class has not set it yet, so the second one is the file's.
+    assert!(before.contains("Quay -> berth ref 15"), "{before:?}");
+    // `berth: int` only says the type of the class's own `berth`.
+    assert!(!before.iter().any(|link| link.ends_with("-> berth ref 20")), "{before:?}");
+}
