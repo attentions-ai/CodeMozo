@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codemozo::ask::{self, Answers};
 use codemozo::breaks::{self, Change, Graph, Show};
-use codemozo::{change, demo, fresh, hook, index, install, link, mcp, score, status, store, tested, view, world};
+use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -316,6 +316,19 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
 /// How the command says to make the map again
 const AGAIN: &str = "Run `codemozo index` again";
 
+/// Opens the map for an answer, with what the answer says of it. A question about a patch is
+/// about an edit, and the map must stay as it was before the edit. Any other question refreshes
+/// an old map first, when that is allowed.
+fn open(map: &std::path::Path, patch: bool) -> Result<(rusqlite::Connection, refresh::Note)> {
+    if patch {
+        let db = store::open(map)?;
+        let note = refresh::as_it_is(&db);
+        return Ok((db, note));
+    }
+    let note = refresh::before_answer(map);
+    Ok((store::open(map)?, note))
+}
+
 fn kind_of(change: Option<String>) -> Result<Option<Change>> {
     change.map(|c| Change::parse(&c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()
 }
@@ -423,21 +436,19 @@ fn main() -> Result<()> {
         }
         Command::Breaks { name, patch, change, repository, map, json, proof, all } => {
             let change = kind_of(change)?;
-            let db = store::open(&map)?;
-            // The answer comes from the map as it is. When the code changed since, it says so first.
-            let fresh = fresh::check(&db);
+            let (db, note) = open(&map, patch.is_some())?;
             if let Some(patch) = patch {
                 let text = patch_text(&patch)?;
                 let review = change::review(&db, &text, repository.as_deref(), &std::env::current_dir()?)?;
                 if json {
                     let mut answer = serde_json::to_value(&review)?;
-                    answer["map"] = fresh.json(AGAIN);
+                    answer["map"] = note.json(AGAIN);
                     serde_json::to_writer(std::io::stdout().lock(), &answer)?;
                 } else {
                     // The working folder of a change that is not committed is newer than the map,
                     // and the patch is placed all the same, so the warning comes after the answer.
                     print!("{}", review.text(Show { all, proof }));
-                    if let Some(warning) = fresh.warning(AGAIN) {
+                    if let Some(warning) = note.text(AGAIN) {
                         println!("\n{warning}");
                     }
                 }
@@ -448,10 +459,10 @@ fn main() -> Result<()> {
             let answer = graph.breaks_by(&db, target, change)?;
             if json {
                 let mut answer = serde_json::to_value(&answer)?;
-                answer["map"] = fresh.json(AGAIN);
+                answer["map"] = note.json(AGAIN);
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
-                if let Some(warning) = fresh.warning(AGAIN) {
+                if let Some(warning) = note.text(AGAIN) {
                     println!("{warning}\n");
                 }
                 print!("{}", answer.text(Show { all, proof }));
@@ -463,11 +474,16 @@ fn main() -> Result<()> {
                 Some(map) => map,
                 None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codemozo index`", here.display()))?,
             };
-            let db = store::open(&map)?;
+            let (db, note) = open(&map, false)?;
             let answer = codemozo::search::search(&db, &words.join(" "), if all { 0 } else { codemozo::search::MOST })?;
             if json {
+                let mut answer = serde_json::to_value(&answer)?;
+                answer["map"] = note.json(AGAIN);
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
+                if let Some(warning) = note.text(AGAIN) {
+                    println!("{warning}\n");
+                }
                 print!("{}", answer.text(all).replace("`all` shows them", "--all shows them"));
             }
         }
@@ -486,7 +502,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Context { name, patch, change, task, limit, code, repository, map, json } => {
-            let db = store::open(&map)?;
+            let (db, note) = open(&map, patch.is_some())?;
             let patch = patch.map(|p| patch_text(&p)).transpose()?;
             let here = std::env::current_dir()?;
             let ask = codemozo::context::Ask {
@@ -499,7 +515,7 @@ fn main() -> Result<()> {
                 code,
                 here: &here,
             };
-            let answer = codemozo::context::context(&db, &ask, AGAIN)?;
+            let answer = codemozo::context::context_with(&db, &ask, &note, AGAIN)?;
             if json {
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
@@ -507,8 +523,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Tests { name, patch, change, repository, map, json, all } => {
-            let db = store::open(&map)?;
-            let fresh = fresh::check(&db);
+            let (db, note) = open(&map, patch.is_some())?;
             let (head, mut tests) = match patch {
                 Some(patch) => {
                     let review = change::review(&db, &patch_text(&patch)?, repository.as_deref(), &std::env::current_dir()?)?;
@@ -523,11 +538,11 @@ fn main() -> Result<()> {
             };
             tested::commands(&db, &mut tests);
             if json {
-                let answer = serde_json::json!({ "version": breaks::VERSION, "tests": tests, "map": fresh.json(AGAIN) });
+                let answer = serde_json::json!({ "version": breaks::VERSION, "tests": tests, "map": note.json(AGAIN) });
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
                 print!("{head}\n{}", breaks::tests_text(&tests, all));
-                if let Some(warning) = fresh.warning(AGAIN) {
+                if let Some(warning) = note.text(AGAIN) {
                     println!("\n{warning}");
                 }
             }
@@ -541,14 +556,17 @@ fn main() -> Result<()> {
             }
         }
         Command::View { map, page } => {
+            if let Some(warning) = refresh::before_answer(&map).text(AGAIN) {
+                println!("{warning}");
+            }
             std::fs::write(&page, view::page(&store::open(&map)?)?)
                 .with_context(|| format!("cannot write {}", page.display()))?;
             println!("Wrote {}. Open it in a browser", page.display());
             println!("It holds the names of your code, so share it only with people who may see them");
         }
         Command::Links { map, kind } => {
-            let db = store::open(&map)?;
-            if let Some(warning) = fresh::check(&db).warning(AGAIN) {
+            let (db, note) = open(&map, false)?;
+            if let Some(warning) = note.text(AGAIN) {
                 eprintln!("{warning}");
             }
             let links = store::links(&db, &kind)?;

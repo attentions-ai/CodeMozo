@@ -404,6 +404,21 @@ pub fn made_at(db: &Connection) -> Option<u64> {
     db.query_row("SELECT value FROM made WHERE name = 'at'", [], |r| r.get::<_, String>(0)).ok()?.parse().ok()
 }
 
+/// How long the run of `index` that made this map took. Nothing for a map of an older version.
+pub fn took(db: &Connection) -> Option<std::time::Duration> {
+    let ms: u64 = db.query_row("SELECT value FROM made WHERE name = 'took_ms'", [], |r| r.get::<_, String>(0)).ok()?.parse().ok()?;
+    Some(std::time::Duration::from_millis(ms))
+}
+
+/// Writes into a map how long its run took
+pub fn set_took(map: &Path, took: std::time::Duration) -> Result<()> {
+    let db = Connection::open_with_flags(map, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // At least 1, so that a run that took no time at all still says that it was timed.
+    let ms = (took.as_millis() as u64).max(1);
+    db.execute("INSERT OR REPLACE INTO made VALUES ('took_ms', ?)", params![ms.to_string()])?;
+    Ok(())
+}
+
 pub fn repositories(db: &Connection) -> Result<Vec<String>> {
     let mut query = db.prepare("SELECT name FROM repository ORDER BY id")?;
     let names = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;

@@ -15,7 +15,7 @@
 
 use crate::breaks::{self, Breaks, Change, Graph, NotProven, Place, Test, Tied};
 use crate::change::{self, How};
-use crate::{cache, fresh, tested};
+use crate::{cache, tested};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -313,6 +313,12 @@ fn uses(out: &mut Out, code: &mut Code, subject: &Subject, alone: bool) {
 
 /// The answer about a name or a patch, inside the limit. `again` says how to make the map again.
 pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
+    context_with(db, ask, &crate::refresh::as_it_is(db), again)
+}
+
+/// As [`context`], with what is already known of the map: whether it is older than the code, or
+/// was just refreshed
+pub fn context_with(db: &Connection, ask: &Ask, note: &crate::refresh::Note, again: &str) -> Result<Context> {
     let limit = match (ask.limit, ask.code) {
         (0, true) => LIMIT,
         (0, false) => SHORT,
@@ -322,7 +328,6 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
         bail!("the limit is {limit} tokens. The smallest answer needs {SMALLEST}");
     }
     let graph = Graph::load(db)?;
-    let fresh = fresh::check(db);
     let mut code = Code { db, roots: HashMap::new(), files: HashMap::new(), shown: HashSet::new(), off: !ask.code };
     let task = ask.task.map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(200).collect::<String>());
     let mut notes: Vec<String> = Vec::new();
@@ -397,8 +402,8 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
     }
 
     // The last lines are always there, so their room is kept from the start.
-    let older = fresh.warning(again);
-    let mut map = match (&older, fresh.known) {
+    let older = note.text(again);
+    let mut map = match (&older, note.fresh.known) {
         (Some(warning), _) => format!("\nMAP: {warning}\n"),
         (None, true) => "\nMAP: as new as the code\n".to_string(),
         (None, false) => "\nMAP: it does not say where its code is, so nobody can say whether the code changed\n".to_string(),
@@ -538,7 +543,7 @@ pub fn context(db: &Connection, ask: &Ask, again: &str) -> Result<Context> {
         characters = before + line.chars().count();
     };
     text.push_str(&last);
-    Ok(Context { version: breaks::VERSION, text, limit, tokens: characters.div_ceil(PER_TOKEN), characters, left_out: out.left_out, places: out.places, map: fresh.json(again) })
+    Ok(Context { version: breaks::VERSION, text, limit, tokens: characters.div_ceil(PER_TOKEN), characters, left_out: out.left_out, places: out.places, map: note.json(again) })
 }
 
 /// The definition with its exact lines. A long one gets two fifths of the room, and says how

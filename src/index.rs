@@ -24,9 +24,15 @@ pub fn asked_before(map: &Path) -> Option<Asked> {
 /// Reads `folders` and writes the map. With `keep`, the facts of each file are kept next to the
 /// map, and a file that did not change since the last run is not read again.
 pub fn run(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, keep: bool) -> Result<Made> {
-    timing::start();
     // Two runs for one map would write the same files. The second waits for the first.
     let _writing = store::writing(map);
+    run_locked(folders, only, map, answers_file, keep)
+}
+
+/// As [`run`], for a caller that already holds the lock of [`store::writing`] for this map
+pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, keep: bool) -> Result<Made> {
+    timing::start();
+    let began = std::time::Instant::now();
     let answers = Answers::load(answers_file)?;
     let full = |path: &Path| crate::world::full(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let answers_hash = std::fs::read(answers_file).map(|text| cache::hash(&text)).unwrap_or_default();
@@ -42,6 +48,10 @@ pub fn run(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, kee
         answers_hash,
     });
     store::save(&made, map)?;
+    // The next question reads this to know whether a refresh is quick. A map that cannot say is
+    // only never refreshed. It is written with the map, so that a map never lacks it because a
+    // later step failed.
+    let _ = store::set_took(map, began.elapsed());
     timing::step("writing the map");
     let files = match cache {
         Some(cache) => Some(cache.finish().context("cannot keep what was read")?),
