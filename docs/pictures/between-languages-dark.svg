@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 474" width="960" height="474" role="img" aria-label="Calls between repositories that each tool found, for eleven languages. CodeMozo finds the most in ten of the eleven, and CodeGraph in C.">
+<text x="16" y="22" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" font-weight="600" fill="#9198a1" text-anchor="start" style="font-variant-numeric:tabular-nums">CALLS BETWEEN REPOSITORIES THAT EACH TOOL FOUND</text>
+<text x="124" y="50" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">CodeMozo</text>
+<text x="290" y="50" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">CodeGraph</text>
+<text x="456" y="50" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">codebase-memory-mcp</text>
+<text x="622" y="50" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">GitNexus</text>
+<text x="788" y="50" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Graphify</text>
+<line x1="16" y1="60" x2="944" y2="60" stroke="#3d444d"/>
+<text x="16" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Python</text>
+<text x="170" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">99.8%</text>
+<rect x="178" y="76" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="76" width="95.8" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">95%</text>
+<rect x="344" y="76" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="76" width="91.2" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">4.9%</text>
+<rect x="510" y="76" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="76" width="4.7" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">68.1%</text>
+<rect x="676" y="76" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="76" width="65.4" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="86" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">14.9%</text>
+<rect x="842" y="76" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="76" width="14.3" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="99" x2="944" y2="99" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Go</text>
+<text x="170" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">99.5%</text>
+<rect x="178" y="112" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="112" width="95.5" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">86.6%</text>
+<rect x="344" y="112" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="112" width="83.1" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">86.5%</text>
+<rect x="510" y="112" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="112" width="83.0" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">35.6%</text>
+<rect x="676" y="112" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="112" width="34.2" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="122" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">22.7%</text>
+<rect x="842" y="112" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="112" width="21.8" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="135" x2="944" y2="135" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Java</text>
+<text x="170" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">98.7%</text>
+<rect x="178" y="148" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="148" width="94.8" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">86.2%</text>
+<rect x="344" y="148" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="148" width="82.8" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">78.2%</text>
+<rect x="510" y="148" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="148" width="75.1" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">53.6%</text>
+<rect x="676" y="148" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="148" width="51.5" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="158" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">64.7%</text>
+<rect x="842" y="148" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="148" width="62.1" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="171" x2="944" y2="171" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">C#</text>
+<text x="170" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">96%</text>
+<rect x="178" y="184" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="184" width="92.2" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">34.7%</text>
+<rect x="344" y="184" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="184" width="33.3" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">26.7%</text>
+<rect x="510" y="184" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="184" width="25.6" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">0%</text>
+<rect x="676" y="184" width="96" height="10" rx="3" fill="#21262d"/>
+<text x="834" y="194" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">1%</text>
+<rect x="842" y="184" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="184" width="2" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="207" x2="944" y2="207" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">PHP</text>
+<text x="170" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">95.5%</text>
+<rect x="178" y="220" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="220" width="91.7" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">68.8%</text>
+<rect x="344" y="220" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="220" width="66.0" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">30.5%</text>
+<rect x="510" y="220" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="220" width="29.3" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">65%</text>
+<rect x="676" y="220" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="220" width="62.4" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="230" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">47.6%</text>
+<rect x="842" y="220" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="220" width="45.7" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="243" x2="944" y2="243" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Kotlin</text>
+<text x="170" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">95%</text>
+<rect x="178" y="256" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="256" width="91.2" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">62.7%</text>
+<rect x="344" y="256" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="256" width="60.2" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">47.2%</text>
+<rect x="510" y="256" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="256" width="45.3" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">33.5%</text>
+<rect x="676" y="256" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="256" width="32.2" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="266" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">6.9%</text>
+<rect x="842" y="256" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="256" width="6.6" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="279" x2="944" y2="279" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Ruby</text>
+<text x="170" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">94.6%</text>
+<rect x="178" y="292" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="292" width="90.8" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">24.9%</text>
+<rect x="344" y="292" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="292" width="23.9" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">47.1%</text>
+<rect x="510" y="292" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="292" width="45.2" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">7.3%</text>
+<rect x="676" y="292" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="292" width="7.0" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="302" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">8.8%</text>
+<rect x="842" y="292" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="292" width="8.4" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="315" x2="944" y2="315" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">Rust</text>
+<text x="170" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">91.8%</text>
+<rect x="178" y="328" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="328" width="88.1" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">35.9%</text>
+<rect x="344" y="328" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="328" width="34.5" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">46.2%</text>
+<rect x="510" y="328" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="328" width="44.4" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">9.1%</text>
+<rect x="676" y="328" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="328" width="8.7" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="338" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">0%</text>
+<rect x="842" y="328" width="96" height="10" rx="3" fill="#21262d"/>
+<line x1="16" y1="351" x2="944" y2="351" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">TypeScript</text>
+<text x="170" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">88.7%</text>
+<rect x="178" y="364" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="364" width="85.2" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">13%</text>
+<rect x="344" y="364" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="364" width="12.5" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">41.7%</text>
+<rect x="510" y="364" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="364" width="40.0" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">58.2%</text>
+<rect x="676" y="364" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="364" width="55.9" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="374" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">18.3%</text>
+<rect x="842" y="364" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="364" width="17.6" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="387" x2="944" y2="387" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">C</text>
+<text x="170" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">86.7%</text>
+<rect x="178" y="400" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="400" width="83.2" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">91.1%</text>
+<rect x="344" y="400" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="400" width="87.5" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">11.1%</text>
+<rect x="510" y="400" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="400" width="10.7" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">71.1%</text>
+<rect x="676" y="400" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="400" width="68.3" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">2.2%</text>
+<rect x="842" y="400" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="842" y="400" width="2.1" height="10" rx="3" fill="#6e7681"/>
+<line x1="16" y1="423" x2="944" y2="423" stroke="#3d444d" stroke-opacity="0.5"/>
+<text x="16" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#f0f6fc" text-anchor="start" style="font-variant-numeric:tabular-nums">JavaScript</text>
+<text x="170" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">64.1%</text>
+<rect x="178" y="436" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="178" y="436" width="61.5" height="10" rx="3" fill="#56d4a0"/>
+<text x="336" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">10.3%</text>
+<rect x="344" y="436" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="344" y="436" width="9.9" height="10" rx="3" fill="#6e7681"/>
+<text x="502" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">21.8%</text>
+<rect x="510" y="436" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="510" y="436" width="20.9" height="10" rx="3" fill="#6e7681"/>
+<text x="668" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">20.5%</text>
+<rect x="676" y="436" width="96" height="10" rx="3" fill="#21262d"/>
+<rect x="676" y="436" width="19.7" height="10" rx="3" fill="#6e7681"/>
+<text x="834" y="446" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#f0f6fc" text-anchor="end" style="font-variant-numeric:tabular-nums">0%</text>
+<rect x="842" y="436" width="96" height="10" rx="3" fill="#21262d"/>
+</svg>

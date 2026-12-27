@@ -206,6 +206,15 @@ wrong links for the two new tools. Each cell is found inside / found between.
 | C# | 90.9 / 96.0 | 62.9 / 34.7 | 54.5 / 26.7 | 33.0 / 0 | 51.6 / 1.0 |
 | JavaScript | 93.7 / 64.1 | 81.3 / 10.3 | 69.1 / 21.8 | 69.1 / 20.5 | 57.1 / 0 |
 | C | 94.3 / 86.7 | 80.4 / 91.1 | 77.6 / 11.1 | 71.5 / 71.1 | 77.1 / 2.2 |
+| Python | 95.1 / 99.8 | 92.3 / 95.0 | 70.0 / 4.9 | 51.0 / 68.1 | 66.0 / 14.9 |
+| Rust | 94.7 / 91.8 | 75.7 / 35.9 | 66.6 / 46.2 | 39.4 / 9.1 | 36.6 / 0 |
+
+**Python and Rust.** Both rows are from the maps of this same run. Rust was judged by rust-analyzer, on 7
+repositories. Python was scored on 27 December 2026 by Jedi, on 12 repositories and on 6,000 call sites
+picked at random of 97,531. Jedi named 2,207 uses inside and 536 between, against 2,770 and 129 in the first table,
+so the two Python rows cannot be compared. We have not looked into why the counts differ. Jedi's answers move by
+about half a point from one run to the next. GitNexus counts the lines of Python from 0, so
+its places were read one line further on.
 
 **Why some numbers differ from the tables above.** A repository that the list does not pin to a commit was
 downloaded again for this run, so its code is newer. Most languages came out the same. C# did not: the judge named
