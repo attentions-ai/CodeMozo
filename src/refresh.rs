@@ -136,26 +136,34 @@ pub fn with_limit(map: &Path, limit: Option<Duration>) -> Note {
     if !fresh.stale {
         return Note { fresh, ..Note::default() };
     }
+    if let Err(why) = allowed(&db, &fresh, &changed, limit) {
+        return Note { fresh, updated: None, not: Some(why) };
+    }
+    drop(db);
+    // One writer at a time. While this question waited for its turn, another may have made the
+    // map again, and someone may have edited a file. So all is asked again, with the lock held.
+    let _writing = store::writing(map);
+    let Ok(db) = store::open(map) else { return Note::default() };
+    let (fresh, changed) = fresh::changes(&db).unwrap_or_default();
+    if !fresh.stale {
+        return Note { fresh, ..Note::default() };
+    }
     let asked = match allowed(&db, &fresh, &changed, limit) {
         Ok(asked) => asked,
         Err(why) => return Note { fresh, updated: None, not: Some(why) },
     };
     drop(db);
-    // One writer at a time. Another question may have refreshed the map while this one waited.
-    let _writing = store::writing(map);
-    if let Ok(db) = store::open(map) {
-        let now = fresh::check(&db);
-        if !now.stale {
-            return Note { fresh: now, ..Note::default() };
-        }
-    }
     let (files, repositories) = (fresh.counts(), fresh.repositories.len());
-    match index::run_locked(&asked.folders, &asked.only, map, &asked.answers, true) {
-        Ok(_) => {
-            let now = store::open(map).map(|db| fresh::check(&db)).unwrap_or_default();
-            Note { fresh: now, updated: Some(Updated { files: files.0 + files.1 + files.2, repositories }), not: None }
-        }
-        Err(error) => Note { fresh, updated: None, not: Some(Why::Failed(format!("{error:#}"))) },
+    let updated = Some(Updated { files: files.0 + files.1 + files.2, repositories });
+    // A map that was made with `--read-all` keeps nothing next to it, and neither does its refresh.
+    let keep = crate::cache::beside(map).exists();
+    let run = index::run_locked(&asked.folders, &asked.only, map, &asked.answers, keep);
+    let now = store::open(map).map(|db| fresh::check(&db));
+    match (run, now) {
+        (Ok(_), now) => Note { fresh: now.unwrap_or_default(), updated, not: None },
+        // The run wrote the map and then failed in what comes after. The answer is from the new map.
+        (Err(_), Ok(now)) if !now.stale => Note { fresh: now, updated, not: None },
+        (Err(error), _) => Note { fresh, updated: None, not: Some(Why::Failed(format!("{error:#}"))) },
     }
 }
 

@@ -206,6 +206,36 @@ fn an_edit_in_one_and_a_commit_in_another() {
 }
 
 #[test]
+fn an_edit_made_while_the_question_waited_does_not_refresh() {
+    let at = copy("waited", true);
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    let before = at.written();
+    // Another codemozo writes the map: the question waits for it.
+    let writing = store::writing(&at.map());
+    let map = at.map();
+    let question = std::thread::spawn(move || refresh::with_limit(&map, Some(Duration::from_secs(60))));
+    std::thread::sleep(Duration::from_millis(500));
+    at.edit("cargo", "app/service/dispatch_service.py");
+    drop(writing);
+    let note = question.join().unwrap();
+    assert_eq!(note.not, Some(Why::Edits(vec!["cargo".to_string()])));
+    assert_eq!(at.written(), before);
+}
+
+#[test]
+fn a_map_made_with_read_all_keeps_nothing_after_a_refresh() {
+    let at = copy("read-all", true);
+    index::run(&[at.code()], "", &at.map(), &at.0.join("codemozo.answers.toml"), false).unwrap();
+    let kept = at.0.join(format!("{}.facts", store::FILE));
+    assert!(!kept.exists());
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    assert!(at.refresh().updated.is_some());
+    assert!(!kept.exists());
+}
+
+#[test]
 fn over_the_limit_and_switched_off() {
     let at = copy("limit", true);
     at.edit("berths", ROUTES);
@@ -261,8 +291,13 @@ fn a_map_that_cannot_be_written() {
     at.commit("berths");
     let may = |mode: u32| std::fs::set_permissions(&at.0, std::fs::Permissions::from_mode(mode)).unwrap();
     may(0o555);
+    // Someone who may write everywhere, as root, cannot be stopped this way.
+    let stopped = std::fs::write(at.0.join("probe"), "").is_err();
     let note = at.refresh();
     may(0o755);
+    if !stopped {
+        return;
+    }
     assert!(matches!(note.not, Some(Why::Failed(_))), "{note:?}");
     assert!(note.fresh.stale);
     assert_eq!(note.text(AGAIN), note.fresh.warning(AGAIN));
@@ -356,6 +391,23 @@ fn names_with_spaces_and_other_letters() {
     assert_eq!(ask_git::edits(&at.0, &paths(&["a b/é.py"])), set(&[]));
     std::fs::write(at.0.join("a b/é.py"), "def e():\n    return 2\n").unwrap();
     assert_eq!(ask_git::edits(&at.0, &paths(&["a b/é.py"])), set(&["a b/é.py"]));
+}
+
+#[test]
+fn a_file_that_was_never_in_the_history_and_is_gone_is_an_edit() {
+    let at = repository("no-history");
+    // Only the map knew it.
+    assert_eq!(ask_git::edits(&at.0, &paths(&["app/gone.py"])), set(&["app/gone.py"]));
+}
+
+#[test]
+fn a_file_that_git_was_told_not_to_look_at_is_an_edit() {
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        let at = repository(&format!("hidden{mark}"));
+        git(&at.0, &["update-index", mark, "app/a.py"]);
+        std::fs::write(at.0.join("app/a.py"), "def a():\n    return 3\n").unwrap();
+        assert_eq!(ask_git::edits(&at.0, &paths(&["app/a.py", "app/b.py"])), set(&["app/a.py"]), "{mark}");
+    }
 }
 
 #[test]

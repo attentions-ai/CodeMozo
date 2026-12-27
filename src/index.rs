@@ -48,6 +48,10 @@ pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Pa
         answers_hash,
     });
     store::save(&made, map)?;
+    // The next question reads this to know whether a refresh is quick. A map that cannot say is
+    // only never refreshed. It is written with the map, so that a map never lacks it because a
+    // later step failed.
+    let _ = store::set_took(map, began.elapsed());
     timing::step("writing the map");
     let files = match cache {
         Some(cache) => Some(cache.finish().context("cannot keep what was read")?),
@@ -58,8 +62,5 @@ pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Pa
         // What an older run kept is of no use to a map that was made without it.
         let _ = std::fs::remove_file(cache::beside(map));
     }
-    // The next question reads this to know whether a refresh is quick. A map that cannot say is
-    // only never refreshed.
-    let _ = store::set_took(map, began.elapsed());
     Ok(Made { map: made, answers, files })
 }
