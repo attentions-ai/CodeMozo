@@ -7,6 +7,7 @@
 use crate::ask::{Answer, Answers};
 use crate::breaks::{self, Change, Graph, Show, Target};
 use crate::map::LinkKind;
+use crate::refresh::{self, Note};
 use crate::{change, context, fresh, index, status, store, tables, tested, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -21,7 +22,8 @@ const INSTRUCTIONS: &str = "CodeMozo reads many repositories together, in many l
 It answers: if I change this function, class, method or file, what breaks, in every repository, and why? \
 Call `status` first. Without a map, make one with `index`. Then call `context` before you change something \
 that other code may use: it gives the definition, what breaks, the tests and what is not proven in one answer \
-that fits a limit of size. Call `breaks` when you need every use of one thing. When an answer starts with \"The map is older than the code\", run `index` again: \
+that fits a limit of size. Call `breaks` when you need every use of one thing. After a pull, a branch switch or a commit, CodeMozo \
+refreshes the map itself, and the answer starts with \"Map updated\". When an answer starts with \"The map is older than the code\", run `index` again: \
 it reads only the files that changed. DIRECT uses can break when the name or the parameters change, INDIRECT places \
 may behave differently, and NOT PROVEN uses could be this one, so look at them yourself. Every link keeps \
 the lines that prove it, and says whether it is certain or likely. CodeMozo never guesses by name alone.";
@@ -149,10 +151,24 @@ impl Server {
         Ok(text(args, "answers")?.map_or_else(|| map.with_file_name(ANSWERS), |a| self.path(a)))
     }
 
-    fn graph(&self, args: &Value) -> Result<(rusqlite::Connection, Graph)> {
-        let db = store::open(&self.map_to_read(args)?)?;
+    /// Opens the map for an answer, with what the answer says of it. A question about a patch is
+    /// about an edit, and the map must stay as it was before the edit. Any other question
+    /// refreshes an old map first, when that is allowed.
+    fn open(&self, args: &Value, patch: bool) -> Result<(rusqlite::Connection, Note)> {
+        let map = self.map_to_read(args)?;
+        if patch {
+            let db = store::open(&map)?;
+            let note = refresh::as_it_is(&db);
+            return Ok((db, note));
+        }
+        let note = refresh::before_answer(&map);
+        Ok((store::open(&map)?, note))
+    }
+
+    fn graph(&self, args: &Value) -> Result<(rusqlite::Connection, Graph, Note)> {
+        let (db, note) = self.open(args, false)?;
         let graph = Graph::load(&db)?;
-        Ok((db, graph))
+        Ok((db, graph, note))
     }
 
     // ---------- the tools ----------
@@ -178,9 +194,10 @@ impl Server {
         Ok(status.text(AGAIN, "The `questions` tool lists them"))
     }
 
-    /// The warning that goes before an answer in text when the code changed since the map was made
-    fn older(db: &rusqlite::Connection) -> String {
-        fresh::check(db).warning(AGAIN).map(|w| format!("{w}\n\n")).unwrap_or_default()
+    /// What goes before an answer in text when the code changed since the map was made: that the
+    /// map was refreshed, or that the answer is about the old code
+    fn older(note: &Note) -> String {
+        note.text(AGAIN).map(|w| format!("{w}\n\n")).unwrap_or_default()
     }
 
     fn index(&self, args: &Value) -> Result<String> {
@@ -221,17 +238,22 @@ impl Server {
 
     fn search(&self, args: &Value) -> Result<String> {
         let words = needed(args, "words")?;
-        let db = store::open(&self.map_to_read(args)?)?;
+        let (db, note) = self.open(args, false)?;
         let all = flag(args, "all")?;
         let answer = crate::search::search(&db, words, if all { 0 } else { crate::search::MOST })?;
-        if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(format!("{}{}", Server::older(&db), answer.text(all))) }
+        if flag(args, "json")? {
+            let mut answer = serde_json::to_value(&answer)?;
+            answer["map"] = note.json(AGAIN);
+            return Ok(serde_json::to_string(&answer)?);
+        }
+        Ok(format!("{}{}", Server::older(&note), answer.text(all)))
     }
 
     fn find(&self, args: &Value) -> Result<String> {
         let name = needed(args, "name")?;
-        let (db, graph) = self.graph(args)?;
+        let (_db, graph, note) = self.graph(args)?;
         let found: Vec<Target> = graph.find(name).into_iter().map(|s| graph.target(s)).collect();
-        let mut out = Server::older(&db);
+        let mut out = Server::older(&note);
         if found.is_empty() {
             return Ok(format!("{out}{}\n", nothing(&graph, name)));
         }
@@ -251,7 +273,7 @@ impl Server {
     }
 
     fn context(&self, args: &Value) -> Result<String> {
-        let db = store::open(&self.map_to_read(args)?)?;
+        let (db, note) = self.open(args, text(args, "patch")?.is_some())?;
         let change = text(args, "change")?;
         let ask = context::Ask {
             name: text(args, "name")?,
@@ -263,7 +285,7 @@ impl Server {
             code: flag(args, "code")?,
             here: &self.here,
         };
-        let answer = context::context(&db, &ask, AGAIN).map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
+        let answer = context::context_with(&db, &ask, &note, AGAIN).map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
         if flag(args, "json")? { Ok(serde_json::to_string(&answer)?) } else { Ok(answer.text) }
     }
 
@@ -277,15 +299,15 @@ impl Server {
     fn breaks(&self, args: &Value) -> Result<String> {
         let show = Show { all: flag(args, "all")?, proof: flag(args, "proof")? };
         if let Some(patch) = text(args, "patch")? {
-            let db = store::open(&self.map_to_read(args)?)?;
+            let (db, note) = self.open(args, true)?;
             let review = change::review(&db, patch, text(args, "repository")?, &self.here)
                 .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
             if flag(args, "json")? {
                 let mut answer = serde_json::to_value(&review)?;
-                answer["map"] = fresh::check(&db).json(AGAIN);
+                answer["map"] = note.json(AGAIN);
                 return Ok(serde_json::to_string(&answer)?);
             }
-            let older = fresh::check(&db).warning(AGAIN).map(|w| format!("\n{w}\n")).unwrap_or_default();
+            let older = note.text(AGAIN).map(|w| format!("\n{w}\n")).unwrap_or_default();
             let mut out = review.text(show);
             if flag(args, "tests")? {
                 let mut tests = review.tests();
@@ -295,7 +317,7 @@ impl Server {
             return Ok(out.replace("(--all shows them)", "(`all` shows them)") + &older);
         }
         let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
-        let (db, graph) = self.graph(args)?;
+        let (db, graph, note) = self.graph(args)?;
         let found = graph.find(name);
         match found[..] {
             [] => bail!("{}", nothing(&graph, name)),
@@ -309,16 +331,16 @@ impl Server {
                 }
                 if flag(args, "json")? {
                     let mut answer = serde_json::to_value(&answer)?;
-                    answer["map"] = fresh::check(&db).json(AGAIN);
+                    answer["map"] = note.json(AGAIN);
                     Ok(serde_json::to_string(&answer)?)
                 } else {
                     let tests = if listed { format!("\n{}", answer.tests_text(show.all)) } else { String::new() };
-                    Ok(Server::older(&db) + &(answer.text(show) + &tests).replace("(--all shows them)", "(`all` shows them)"))
+                    Ok(Server::older(&note) + &(answer.text(show) + &tests).replace("(--all shows them)", "(`all` shows them)"))
                 }
             }
             _ => {
                 let all: Vec<Target> = found.iter().map(|s| graph.target(*s)).collect();
-                let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&db));
+                let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&note));
                 for t in &all {
                     out.push_str(&format!("  {}\n", asked(&all, t)));
                 }
@@ -331,22 +353,22 @@ impl Server {
     /// and never runs one.
     fn tests(&self, args: &Value) -> Result<String> {
         let all = flag(args, "all")?;
-        let (db, head, mut tests) = if let Some(patch) = text(args, "patch")? {
-            let db = store::open(&self.map_to_read(args)?)?;
+        let (db, note, head, mut tests) = if let Some(patch) = text(args, "patch")? {
+            let (db, note) = self.open(args, true)?;
             let review = change::review(&db, patch, text(args, "repository")?, &self.here)
                 .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("with --repository", "with `repository`")))?;
             let (head, tests) = (review.head(), review.tests());
-            (db, head, tests)
+            (db, note, head, tests)
         } else {
             let Some(name) = text(args, "name")? else { bail!("give `name`, to ask about one thing, or `patch`, to ask about a whole change") };
-            let (db, graph) = self.graph(args)?;
+            let (db, graph, note) = self.graph(args)?;
             let found = graph.find(name);
             let target = match found[..] {
                 [] => bail!("{}", nothing(&graph, name)),
                 [target] => target,
                 _ => {
                     let all: Vec<Target> = found.iter().map(|s| graph.target(*s)).collect();
-                    let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&db));
+                    let mut out = format!("{}{name} can be any of these. Ask again with one of them:\n", Server::older(&note));
                     for t in &all {
                         out.push_str(&format!("  {}\n", asked(&all, t)));
                     }
@@ -356,14 +378,14 @@ impl Server {
             let change = text(args, "change")?;
             let change = change.map(|c| Change::parse(c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()?;
             let answer = graph.breaks_by(&db, target, change)?;
-            (db, answer.head(), answer.tests)
+            (db, note, answer.head(), answer.tests)
         };
         tested::commands(&db, &mut tests);
         if flag(args, "json")? {
-            return Ok(serde_json::to_string(&json!({ "version": breaks::VERSION, "tests": tests, "map": fresh::check(&db).json(AGAIN) }))?);
+            return Ok(serde_json::to_string(&json!({ "version": breaks::VERSION, "tests": tests, "map": note.json(AGAIN) }))?);
         }
         let listed = format!("{head}\n{}", breaks::tests_text(&tests, all)).replace("(--all shows them)", "(`all` shows them)");
-        Ok(Server::older(&db) + &listed)
+        Ok(Server::older(&note) + &listed)
     }
 
     fn links(&self, args: &Value) -> Result<String> {
@@ -374,7 +396,7 @@ impl Server {
         }
         let limit = number(args, "limit", 100)?;
         let offset = number(args, "offset", 0)?;
-        let db = store::open(&self.map_to_read(args)?)?;
+        let (db, note) = self.open(args, false)?;
         let mut links = store::links(&db, &kinds)?;
         if let Some(path) = text(args, "path")? {
             links.retain(|l| l.from.contains(path) || l.to.contains(path));
@@ -382,7 +404,7 @@ impl Server {
         let total = links.len();
         let page: Vec<_> = links.into_iter().skip(offset).take(limit).collect();
         let next = (offset + page.len() < total).then_some(offset + page.len());
-        let map = fresh::check(&db).json(AGAIN);
+        let map = note.json(AGAIN);
         Ok(serde_json::to_string(&json!({ "total": total, "offset": offset, "next_offset": next, "links": page, "map": map }))?)
     }
 
@@ -399,7 +421,7 @@ impl Server {
         let db = store::open(&map)?;
         let questions = self.open_questions(&db, &answers)?;
         if questions.is_empty() {
-            let older = Server::older(&db);
+            let older = Server::older(&refresh::as_it_is(&db));
             return Ok(format!("{older}Every address and every database that the code uses is in the code, or has an answer\n"));
         }
         Ok(serde_json::to_string(&json!({ "answers": answers, "questions": questions, "map": fresh::check(&db).json(AGAIN) }))?)
@@ -426,10 +448,11 @@ impl Server {
         let page = text(args, "page")?.map_or_else(|| map.with_file_name(PAGE), |p| self.path(p));
         let made_here = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("<title>CodeMozo</title>"));
         may_write(&page, ".html", made_here)?;
+        let older = Server::older(&refresh::before_answer(&map));
         std::fs::write(&page, view::page(&store::open(&map)?)?)
             .with_context(|| format!("cannot write {}", page.display()))?;
         Ok(format!(
-            "Wrote {}. Open it in a browser\nIt holds the names of your code, so share it only with people who may see them\n",
+            "{older}Wrote {}. Open it in a browser\nIt holds the names of your code, so share it only with people who may see them\n",
             page.display()
         ))
     }

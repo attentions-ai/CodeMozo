@@ -1,6 +1,8 @@
 //! A question refreshes the map first when the code changed through git and a refresh is quick.
 //! After an edit that is not committed it never does, because `check` needs the map of before.
 
+use codemozo::hook::hook;
+use codemozo::mcp::Server;
 use codemozo::refresh::{self, Updated, Why};
 use codemozo::{git as ask_git, index, store};
 use std::collections::BTreeSet;
@@ -91,11 +93,11 @@ impl Copy {
         index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
     }
 
-    /// Adds a function to a file of one repository
+    /// Adds two functions to a file of one repository: `moor`, and `dock` that calls it
     fn edit(&self, repository: &str, file: &str) {
         let file = self.code().join(repository).join(file);
         let text = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, format!("{text}\n\ndef moor():\n    return 1\n")).unwrap();
+        std::fs::write(&file, format!("{text}\n\ndef moor():\n    return 1\n\n\ndef dock():\n    return moor()\n")).unwrap();
     }
 
     fn commit(&self, repository: &str) {
@@ -378,4 +380,221 @@ fn many_paths() {
     commit(&at.0);
     std::fs::write(at.0.join("many/f250.py"), "def f():\n    return 2\n").unwrap();
     assert_eq!(ask_git::edits(&at.0, &all), set(&["many/f250.py"]));
+}
+
+// ---------- the commands ----------
+
+/// What a command prints, and what it says beside it. `at` is the working folder.
+fn command(at: &Path, map: &Path, args: &[&str], refresh: Option<&str>) -> (String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codemozo"));
+    command.args(args).arg("--map").arg(map).current_dir(at).env_remove("CODEMOZO_REFRESH");
+    if let Some(value) = refresh {
+        command.env("CODEMOZO_REFRESH", value);
+    }
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+impl Copy {
+    fn command(&self, args: &[&str]) -> String {
+        command(&self.0, &self.map(), args, None).0
+    }
+
+    /// A copy with a function `moor` that came with a commit after the map was made
+    fn with_a_commit(test: &str) -> Copy {
+        let at = copy(test, true);
+        at.edit("berths", ROUTES);
+        at.commit("berths");
+        at
+    }
+}
+
+const UPDATED: &str = "Map updated: 1 file changed in 1 repository.";
+
+#[test]
+fn breaks_answers_from_the_new_code() {
+    let at = Copy::with_a_commit("breaks");
+    let text = at.command(&["breaks", "moor"]);
+    assert!(text.starts_with(&format!("{UPDATED}\n\nmoor\n  function in berths/{ROUTES}:")), "{text}");
+    assert!(text.contains("dock"), "{text}");
+    // The second question finds the map new.
+    assert!(at.command(&["breaks", "moor"]).starts_with("moor\n"));
+}
+
+#[test]
+fn breaks_in_json_says_that_the_map_was_updated() {
+    let at = Copy::with_a_commit("breaks-json");
+    let answer: serde_json::Value = serde_json::from_str(&at.command(&["breaks", "moor", "--json"])).unwrap();
+    assert_eq!(answer["map"]["updated"], serde_json::json!({ "files": 1, "repositories": 1 }));
+    assert_eq!(answer["map"]["stale"], false);
+    assert_eq!(answer["map"]["warning"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_kind_of_change_refreshes_too() {
+    let at = Copy::with_a_commit("kind");
+    assert!(at.command(&["breaks", "moor", "--change", "remove"]).starts_with(UPDATED));
+}
+
+#[test]
+fn tests_context_search_links_and_view_answer_from_the_new_code() {
+    let at = Copy::with_a_commit("tests");
+    let text = at.command(&["tests", "moor"]);
+    assert!(text.starts_with("moor\n") && text.ends_with(&format!("\n{UPDATED}\n")), "{text}");
+
+    let at = Copy::with_a_commit("context");
+    let text = at.command(&["context", "moor"]);
+    assert!(text.contains("moor") && text.contains(&format!("\nMAP: {UPDATED}\n")), "{text}");
+    let answer: serde_json::Value = serde_json::from_str(&at.command(&["context", "moor", "--json"])).unwrap();
+    assert_eq!(answer["map"]["stale"], false);
+
+    let at = Copy::with_a_commit("search");
+    let text = at.command(&["search", "moor"]);
+    assert!(text.starts_with(&format!("{UPDATED}\n\n")) && text.contains("function moor"), "{text}");
+    let at = Copy::with_a_commit("search-json");
+    let answer: serde_json::Value = serde_json::from_str(&at.command(&["search", "moor", "--json"])).unwrap();
+    assert_eq!(answer["map"]["updated"]["files"], 1);
+
+    let at = Copy::with_a_commit("links");
+    let (links, beside) = command(&at.0, &at.map(), &["links"], None);
+    assert!(links.contains("\"moor\""), "no link to moor");
+    assert_eq!(beside, format!("{UPDATED}\n"));
+
+    let at = Copy::with_a_commit("view");
+    let text = at.command(&["view", "--page", "page.html"]);
+    assert!(text.starts_with(&format!("{UPDATED}\n")), "{text}");
+    assert!(std::fs::read_to_string(at.0.join("page.html")).unwrap().contains("moor"));
+}
+
+#[test]
+fn the_switch_and_the_limit_come_from_the_environment() {
+    let at = Copy::with_a_commit("switch");
+    let before = at.written();
+    for value in ["off", "OFF", "0"] {
+        let (text, _) = command(&at.0, &at.map(), &["breaks", "list_free_berths"], Some(value));
+        assert!(text.starts_with("The map is older than the code: 1 file changed in berths. Run `codemozo index` again"), "{value}: {text}");
+    }
+    assert_eq!(at.written(), before);
+    // What is no number of seconds changes nothing: the limit stays as it is.
+    assert!(command(&at.0, &at.map(), &["breaks", "moor"], Some("soon")).0.starts_with(UPDATED));
+}
+
+#[test]
+fn a_patch_check_and_status_never_refresh() {
+    let at = Copy::with_a_commit("never");
+    let before = at.written();
+    let patch = at.0.join("change.patch");
+    std::fs::write(&patch, git(&at.code().join("berths"), &["diff", "HEAD~1", "HEAD"])).unwrap();
+    let patch = patch.to_string_lossy().into_owned();
+    at.command(&["breaks", "--patch", &patch, "--repository", "berths"]);
+    at.command(&["tests", "--patch", &patch, "--repository", "berths"]);
+    at.command(&["context", "--patch", &patch, "--repository", "berths"]);
+    command(&at.code().join("berths"), &at.map(), &["check", &patch], None);
+    let status = at.command(&["status"]);
+    assert!(status.contains("1 file changed"), "{status}");
+    assert_eq!(at.written(), before);
+}
+
+/// The change of the rope kit: a knot now needs the number of its turns
+const KIT: (&str, &str, &str) = ("knot/knot.go", "func Bowline() Knot {", "func Bowline(turns int) Knot {");
+
+#[test]
+fn check_still_works_after_an_edit_and_a_question() {
+    let folder = folder("check");
+    let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    for repository in ["rope-kit", "rope-app"] {
+        copy_all(&harbor.join(repository), &folder.join("code").join(repository));
+        init(&folder.join("code").join(repository));
+    }
+    let at = Copy(folder);
+    at.index();
+    let kit = at.code().join("rope-kit");
+    let text = std::fs::read_to_string(kit.join(KIT.0)).unwrap();
+    assert!(text.contains(KIT.1));
+    std::fs::write(kit.join(KIT.0), text.replacen(KIT.1, KIT.2, 1)).unwrap();
+    // A question between the edit and the check must leave the map as it was before the edit.
+    let asked = at.command(&["breaks", "Bowline"]);
+    assert!(asked.contains("Not updated, because rope-kit has edits that are not committed."), "{asked}");
+    let patch = at.0.join("change.patch");
+    std::fs::write(&patch, git(&kit, &["diff", "HEAD"])).unwrap();
+    let (check, _) = command(&kit, &at.map(), &["check", &patch.to_string_lossy()], None);
+    assert!(check.contains("rope-app/main.go:35"), "{check}");
+}
+
+#[test]
+fn two_questions_at_once() {
+    let at = Copy::with_a_commit("two");
+    let ask = || {
+        let (folder, map) = (at.0.clone(), at.map());
+        std::thread::spawn(move || command(&folder, &map, &["breaks", "moor"], None).0)
+    };
+    let (one, two) = (ask(), ask());
+    for text in [one.join().unwrap(), two.join().unwrap()] {
+        assert!(text.contains("moor\n  function in berths/"), "{text}");
+    }
+}
+
+// ---------- the tools of the assistant's server, and the hooks ----------
+
+impl Copy {
+    /// The text of a tool of the MCP server
+    fn tool(&self, tool: &str, arguments: serde_json::Value) -> String {
+        let server = Server::new(self.0.clone(), None);
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+        let reply = server.reply(&call.to_string()).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn the_tools_answer_from_the_new_code() {
+    use serde_json::json;
+    let at = Copy::with_a_commit("tool-breaks");
+    let text = at.tool("breaks", json!({ "name": "moor" }));
+    assert!(text.starts_with(&format!("{UPDATED}\n\nmoor\n  function in berths/{ROUTES}:")), "{text}");
+
+    let at = Copy::with_a_commit("tool-json");
+    let answer: serde_json::Value = serde_json::from_str(&at.tool("breaks", json!({ "name": "moor", "json": true }))).unwrap();
+    assert_eq!(answer["map"]["updated"], json!({ "files": 1, "repositories": 1 }));
+
+    for (tool, arguments) in [
+        ("find", json!({ "name": "moor" })),
+        ("tests", json!({ "name": "moor" })),
+        ("search", json!({ "words": "moor" })),
+        ("view", json!({})),
+    ] {
+        let at = Copy::with_a_commit(&format!("tool-{tool}"));
+        let text = at.tool(tool, arguments);
+        assert!(text.starts_with(&format!("{UPDATED}\n\n")), "{tool}: {text}");
+    }
+
+    let at = Copy::with_a_commit("tool-context");
+    let text = at.tool("context", json!({ "name": "moor" }));
+    assert!(text.contains(&format!("\nMAP: {UPDATED}\n")), "{text}");
+
+    let at = Copy::with_a_commit("tool-links");
+    let answer: serde_json::Value = serde_json::from_str(&at.tool("links", json!({ "path": ROUTES }))).unwrap();
+    assert_eq!(answer["map"]["updated"]["files"], 1);
+    assert!(answer["links"].to_string().contains("\"moor\""), "{answer}");
+}
+
+#[test]
+fn the_tools_that_must_not_refresh_do_not() {
+    use serde_json::json;
+    let at = Copy::with_a_commit("tool-never");
+    let before = at.written();
+    let patch = git(&at.code().join("berths"), &["diff", "HEAD~1", "HEAD"]);
+    for tool in ["breaks", "tests", "context"] {
+        at.tool(tool, json!({ "patch": patch, "repository": "berths" }));
+    }
+    at.tool("check", json!({ "patch": patch }));
+    assert!(at.tool("status", json!({})).contains("1 file changed"));
+    at.tool("questions", json!({}));
+    // A hook runs before every edit, and never makes the assistant wait.
+    let start = json!({ "hook_event_name": "SessionStart", "cwd": at.0 });
+    let said = hook(&start.to_string(), Some(&at.map())).unwrap();
+    assert!(said.contains("The map is older than the code"), "{said}");
+    assert_eq!(at.written(), before);
 }
