@@ -12,6 +12,7 @@ pub mod facts;
 pub mod fast;
 pub mod format;
 pub mod fresh;
+pub mod git;
 pub mod graphql;
 pub mod hook;
 pub mod index;
