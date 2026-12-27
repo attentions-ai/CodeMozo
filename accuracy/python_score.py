@@ -1,10 +1,11 @@
-"""Scores the links of CodeMozo, Graphify and codebase-memory-mcp in Python code. Prints totals, and
+"""Scores the links of CodeMozo, Graphify, codebase-memory-mcp, GitNexus and CodeGraph in Python code. Prints totals, and
 examples when SHOW is set.
 
     python3 -I python_score.py <corpus folder> <results folder> <call sites>
 
 The corpus folder holds one folder per repository. The results folder is what maps.sh wrote: cz.json,
-g1.json, g2.json, cbm-all.db and cbm-apart/. Every link becomes (file, outermost function around the
+g1.json, g2.json, cbm-all.db and cbm-apart/, and what maps_more.sh wrote, when it is there: cg-all.db
+and gn-all.tsv. Every link becomes (file, outermost function around the
 use, target file, target name). The places of symbols are looked up by file and line with Python's own
 parser, so it does not matter how a tool writes its names.
 
@@ -12,6 +13,10 @@ Judge for imports: imports.json in the results folder, as import_answers.py writ
 Jedi, asked about <call sites> call sites picked at random. JEDI_PATH is a folder that holds jedi and
 parso, when they are not installed. web.json in the results folder, when there, lists the web calls
 that must be found. It writes what the judges said to judged.json in the results folder.
+
+WORKERS=n sets how many processes ask Jedi; the default is one for each core. Each one holds the code
+and Jedi's memory, so with many cores and five tools a container can run out of memory and stop
+without a word: give it fewer then, such as WORKERS=4.
 """
 import ast, glob, json, os, random, sqlite3, sys
 from collections import Counter, defaultdict
@@ -24,6 +29,7 @@ ROOT = Path(sys.argv[1])
 R = Path(sys.argv[2])
 SITES = int(sys.argv[3])
 SHOW = int(os.environ.get("SHOW", "0"))
+WORKERS = int(os.environ.get("WORKERS", "0")) or None
 repos = sorted(p.name for p in ROOT.iterdir() if p.is_dir())
 
 # ---------- the code ----------
@@ -163,6 +169,38 @@ def cbm(files, separate):
     return out
 
 
+def codegraph(path):
+    """CodeGraph's own database, all repositories read as one folder"""
+    out = set()
+    db = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+    spot = {}
+    for i, name, f, line in db.execute("select id,name,file_path,start_line from nodes"):
+        spot[i] = (f or "", named(f or "", line, name))
+    for s, t, kind, line in db.execute("select source,target,kind,line from edges where kind != 'contains'"):
+        a, b = spot.get(s), spot.get(t)
+        if not a or not b:
+            continue
+        k = {"calls": "call", "instantiates": "call", "imports": "import"}.get(kind, "other")
+        if a[0] in trees and b[0] in trees:
+            out.add((k, a[0], top_of(a[0], a[1]) if a[1] else "", b[0], b[1], line or 0))
+    return out
+
+
+def gitnexus(path):
+    """GitNexus's links, as gn_export.py writes them: kind, then file, name and line of both ends"""
+    def place(f, line, name):
+        # GitNexus counts the lines of Python code from 0: look at the next line too.
+        return named(f, line, name) or (named(f, int(line) + 1, name) if line.isdigit() else "")
+    out = set()
+    for row in open(path):
+        kind, af, an, al, bf, bn, bl = row.rstrip("\n").split("\t")
+        k = {"CALLS": "call", "IMPORTS": "import"}.get(kind, "other")
+        if af in trees and bf in trees:
+            a, b = place(af, al, an), place(bf, bl, bn)
+            out.add((k, af, top_of(af, a) if a else "", bf, b, 0))
+    return out
+
+
 tools = {"CodeMozo": codemozo(R / "cz.json"),
          "Graphify, one folder": graphify(R / "g1.json", False),
          "Graphify, merged": graphify(R / "g2.json", True)}
@@ -171,6 +209,10 @@ if os.path.exists(R / "cbm-all.db"):
 apart = [f for f in glob.glob(str(R / "cbm-apart" / "*.db")) if Path(f).stem in repos]
 if apart:
     tools["codebase-memory, cross-repo"] = cbm(apart, True)
+if os.path.exists(R / "gn-all.tsv"):
+    tools["GitNexus, one folder"] = gitnexus(R / "gn-all.tsv")
+if os.path.exists(R / "cg-all.db"):
+    tools["CodeGraph, one folder"] = codegraph(R / "cg-all.db")
 for name, links in tools.items():
     print(f"{name:30} {len(links):7} links", dict(Counter(l[0] for l in links)), "between repositories:", sum(repo(l[1]) != repo(l[3]) for l in links))
 
@@ -294,7 +336,7 @@ if __name__ == "__main__":
     total = len(sites)
     sites = random.Random(11).sample(sites, min(SITES, total))
     by = {f: [(l, c, around[f].get(l, ""), n) for _, l, c, n in s] for f, s in grouped(sites, lambda s: s[0]).items()}
-    with Pool() as pool:
+    with Pool(WORKERS) as pool:
         told = [r for part in pool.imap_unordered(ask_calls, sorted(by.items())) for r in part]
     real = [(f, fn, t) for f, line, fn, name, said in told for t in (said or ()) if t[0] != "outside"]
     # A function that calls itself is no dependency.
@@ -312,7 +354,7 @@ if __name__ == "__main__":
     for name, links in tools.items():
         calls = sorted({l for l in links if l[0] == "call" and l[4] and l[1] in trees})
         picked += [(name, l) for l in random.Random(5).sample(calls, min(SITES // 2, len(calls)))]
-    with Pool() as pool:
+    with Pool(WORKERS) as pool:
         judged = [r for part in pool.imap_unordered(ask_links, sorted(grouped(picked, lambda x: x[1][1]).items())) for r in part]
     print("\nARE THE CALL LINKS RIGHT? (a sample of each tool's call links, asked to Jedi)")
     for name in tools:

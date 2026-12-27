@@ -5,7 +5,8 @@
 The judged folder holds what a language's judge says: defs.tsv (every definition), refs.tsv (what
 each name means), bases.tsv (parent classes) and, for Kotlin, twins.tsv. README.md gives their
 columns. The results folder holds the maps that maps.sh builds: cz.json, g1.json, g2.json,
-cbm-all.db and cbm-apart/. A tool whose map is missing is left out.
+cbm-all.db and cbm-apart/, and the two that maps_more.sh builds: cg-all.db and gn-all.tsv. A tool
+whose map is missing is left out.
 
 Every link of every tool becomes (file, outermost function around the use, target file, target
 name). Places are looked up by file and line, so it does not matter how a tool writes its names.
@@ -226,6 +227,36 @@ def cbm(paths, separate):
     return out
 
 
+def codegraph(path):
+    """CodeGraph's own database, all repositories read as one folder"""
+    out = set()
+    db = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
+    spot = {}
+    for i, name, f, line in db.execute("select id,name,file_path,start_line from nodes"):
+        spot[i] = (f or "", named(f or "", line, name))
+    for s, t, kind, line in db.execute("select source,target,kind,line from edges where kind != 'contains'"):
+        a, b = spot.get(s), spot.get(t)
+        if not a or not b:
+            continue
+        k = {"calls": "call", "instantiates": "call", "imports": "import"}.get(kind, "other")
+        if a[0] in files and b[0] in files:
+            out.add((k, a[0], top_of(a[0], a[1]) if a[1] else "", b[0], plain(b[1]), line or 0))
+    return out
+
+
+def gitnexus(path):
+    """GitNexus's links, as gn_export.py writes them: kind, then file, name and line of both ends"""
+    out = set()
+    for row in open(path):
+        kind, af, an, al, bf, bn, bl = row.rstrip("\n").split("\t")
+        k = {"CALLS": "call", "IMPORTS": "import"}.get(kind, "other")
+        if af in files and bf in files:
+            # `named` looks at this line and the ones after it, so a line counted from 0 is found too.
+            a, b = named(af, al, an), named(bf, bl, bn)
+            out.add((k, af, top_of(af, a) if a else "", bf, plain(b), 0))
+    return out
+
+
 tools = {}
 if os.path.exists(f"{R}/cz.json"):
     tools["CodeMozo"] = codemozo(f"{R}/cz.json")
@@ -235,6 +266,10 @@ if os.path.exists(f"{R}/g1.json"):
 if os.path.exists(f"{R}/cbm-all.db"):
     tools["CBM, one folder"] = cbm([f"{R}/cbm-all.db"], False)
     tools["CBM, cross-repo"] = cbm(sorted(glob.glob(f"{R}/cbm-apart/*.db")), True)
+if os.path.exists(f"{R}/gn-all.tsv"):
+    tools["GitNexus, one folder"] = gitnexus(f"{R}/gn-all.tsv")
+if os.path.exists(f"{R}/cg-all.db"):
+    tools["CodeGraph, one folder"] = codegraph(f"{R}/cg-all.db")
 print(f"{len(files)} files, {sum(map(len, defs.values()))} definitions, {len({repo(f) for f in files})} repositories")
 for name, links in tools.items():
     print(f"  {name:24} {len(links):7} links", dict(Counter(l[0] for l in links)), "between repositories:", sum(repo(l[1]) != repo(l[3]) for l in links))
