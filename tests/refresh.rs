@@ -1,10 +1,12 @@
 //! A question refreshes the map first when the code changed through git and a refresh is quick.
 //! After an edit that is not committed it never does, because `check` needs the map of before.
 
+use codemozo::refresh::{self, Updated, Why};
 use codemozo::{git as ask_git, index, store};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// A copy of some invented repositories that a test may change, with its map next to it
 struct Copy(PathBuf);
@@ -88,6 +90,180 @@ impl Copy {
     fn index(&self) {
         index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
     }
+
+    /// Adds a function to a file of one repository
+    fn edit(&self, repository: &str, file: &str) {
+        let file = self.code().join(repository).join(file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}\n\ndef moor():\n    return 1\n")).unwrap();
+    }
+
+    fn commit(&self, repository: &str) {
+        commit(&self.code().join(repository));
+    }
+
+    /// When the map file was written, and how large it is
+    fn written(&self) -> (std::time::SystemTime, u64) {
+        let about = std::fs::metadata(self.map()).unwrap();
+        (about.modified().unwrap(), about.len())
+    }
+
+    fn refresh(&self) -> refresh::Note {
+        refresh::with_limit(&self.map(), Some(Duration::from_secs(60)))
+    }
+}
+
+const ROUTES: &str = "app/routes/berth_routes.py";
+const AGAIN: &str = "Run `codemozo index` again";
+
+/// Every row of every table of a map but `made`, which holds when the map was made
+fn rows(map: &Path) -> Vec<String> {
+    let db = store::open(map).unwrap();
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'made' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut all = Vec::new();
+    for table in tables {
+        let mut query = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = query.column_count();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values: Vec<String> = (0..columns).map(|i| format!("{:?}", row.get_ref(i).unwrap())).collect();
+            all.push(format!("{table}: {}", values.join(" | ")));
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn a_commit_refreshes() {
+    let at = copy("commit", true);
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    let note = at.refresh();
+    assert_eq!(note.updated, Some(Updated { files: 1, repositories: 1 }));
+    assert_eq!(note.not, None);
+    assert!(!note.fresh.stale);
+    assert_eq!(note.text(AGAIN).as_deref(), Some("Map updated: 1 file changed in 1 repository."));
+    assert_eq!(note.json(AGAIN)["updated"], serde_json::json!({ "files": 1, "repositories": 1 }));
+    // The next question finds the map new and says nothing.
+    let next = at.refresh();
+    assert_eq!((next.updated, next.text(AGAIN)), (None, None));
+}
+
+#[test]
+fn the_same_as_a_fresh_map() {
+    let at = copy("same", true);
+    at.edit("berths", ROUTES);
+    std::fs::write(at.code().join("cargo/app/crane.py"), "from harbor_kit.clients.berth_client import BerthClient\n\n\ndef lift(url):\n    return BerthClient(url).book(\"7\", 1)\n").unwrap();
+    std::fs::remove_file(at.code().join("harbor-kit/harbor_kit/clients/crane_client.py")).unwrap();
+    for repository in REPOSITORIES {
+        at.commit(repository);
+    }
+    assert!(at.refresh().updated.is_some());
+    let fresh = at.0.join("fresh.db");
+    index::run(&[at.code()], "", &fresh, &at.0.join("codemozo.answers.toml"), false).unwrap();
+    assert_eq!(rows(&at.map()), rows(&fresh));
+}
+
+#[test]
+fn an_edit_does_not_refresh() {
+    let at = copy("edit", true);
+    at.edit("berths", ROUTES);
+    let before = at.written();
+    let note = at.refresh();
+    assert_eq!(note.updated, None);
+    assert_eq!(note.not, Some(Why::Edits(vec!["berths".to_string()])));
+    assert!(note.fresh.stale);
+    assert_eq!(at.written(), before);
+    let text = note.text(AGAIN).unwrap();
+    assert!(text.starts_with("The map is older than the code: 1 file changed in berths."), "{text}");
+    assert!(text.ends_with(" Not updated, because berths has edits that are not committed."), "{text}");
+    assert_eq!(note.json(AGAIN)["not_updated"], "edits");
+    assert_eq!(note.json(AGAIN)["warning"], text);
+}
+
+#[test]
+fn an_edit_in_one_and_a_commit_in_another() {
+    let at = copy("mixed", true);
+    at.edit("berths", ROUTES);
+    at.edit("cargo", "app/service/dispatch_service.py");
+    at.commit("cargo");
+    let before = at.written();
+    let note = at.refresh();
+    assert_eq!(note.not, Some(Why::Edits(vec!["berths".to_string()])));
+    assert_eq!(at.written(), before);
+    // After the commit the same question refreshes.
+    at.commit("berths");
+    assert_eq!(at.refresh().updated, Some(Updated { files: 2, repositories: 2 }));
+}
+
+#[test]
+fn over_the_limit_and_switched_off() {
+    let at = copy("limit", true);
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    let before = at.written();
+    let slow = refresh::with_limit(&at.map(), Some(Duration::ZERO));
+    assert_eq!((slow.not.clone(), slow.updated), (Some(Why::Slow), None));
+    assert_eq!(slow.text(AGAIN), slow.fresh.warning(AGAIN));
+    let off = refresh::with_limit(&at.map(), None);
+    assert_eq!((off.not, off.updated), (Some(Why::Off), None));
+    assert_eq!(at.written(), before);
+}
+
+#[test]
+fn folders_that_are_no_repositories_are_not_refreshed() {
+    let at = copy("plain", false);
+    at.edit("berths", ROUTES);
+    let before = at.written();
+    let note = at.refresh();
+    assert_eq!((note.not.clone(), note.updated), (Some(Why::NotGit), None));
+    assert_eq!(note.text(AGAIN), note.fresh.warning(AGAIN));
+    assert_eq!(at.written(), before);
+}
+
+#[test]
+fn a_map_of_an_older_version_is_not_refreshed() {
+    let at = copy("older", true);
+    let db = rusqlite::Connection::open(at.map()).unwrap();
+    db.execute("DELETE FROM made WHERE name = 'took_ms'", []).unwrap();
+    drop(db);
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    assert_eq!(at.refresh().not, Some(Why::NoTime));
+}
+
+#[test]
+fn a_new_repository_refreshes() {
+    let at = copy("new", true);
+    let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
+    copy_all(&harbor.join("signal-api"), &at.code().join("signal-api"));
+    let note = at.refresh();
+    assert_eq!(note.updated, Some(Updated { files: 0, repositories: 0 }));
+    assert_eq!(note.text(AGAIN).as_deref(), Some("Map updated."));
+    assert!(store::repositories(&store::open(&at.map()).unwrap()).unwrap().contains(&"signal-api".to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_map_that_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let at = copy("locked", true);
+    at.edit("berths", ROUTES);
+    at.commit("berths");
+    let may = |mode: u32| std::fs::set_permissions(&at.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    may(0o555);
+    let note = at.refresh();
+    may(0o755);
+    assert!(matches!(note.not, Some(Why::Failed(_))), "{note:?}");
+    assert!(note.fresh.stale);
+    assert_eq!(note.text(AGAIN), note.fresh.warning(AGAIN));
 }
 
 #[test]
