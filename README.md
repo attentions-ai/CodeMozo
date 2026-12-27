@@ -306,9 +306,9 @@ network, so it can be sent like a document.
 ## How it compares
 
 We made CodeMozo, and we ran this comparison ourselves, so read it as our own measurement. The
-judges, the scorer and the list of repositories are in [`accuracy/`](accuracy/README.md). Some
-languages have few calls between repositories in this code, as C and Java, so read those numbers
-with care.
+judges, the scorer, the list of repositories and the steps that ran all five tools are in
+[`accuracy/`](accuracy/README.md), so you can run it again. Some languages have few calls between
+repositories in this code, as C and Java, so read those numbers with care.
 
 We ran five tools on the same public repositories in December 2026. For each language a judge that
 knows the types, such as its compiler, named the right answers (the ground truth). The numbers are
