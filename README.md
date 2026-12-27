@@ -175,6 +175,9 @@ codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
   `codemozo.db.facts`, the file next to it: it holds text of your code.
 - **It is quick.** 16 public Go repositories take under a second. [The speed page](docs/speed.md) has
   the numbers for more code.
+- **It stays current.** After a pull, a branch switch or a commit, the next question makes the map
+  again first, when that takes a few seconds. After an edit that is not committed, run
+  `codemozo index` again yourself. [When the map is old](#with-an-ai-assistant) has the rules.
 - **With Claude Code or Codex,** run `codemozo install`, restart the assistant, and start it inside
   that folder. [More on that](#with-an-ai-assistant).
 
