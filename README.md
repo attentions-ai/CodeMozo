@@ -71,19 +71,19 @@ That is all. The script asks for no password. You can read [install.sh](install.
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.5/codemozo-0.1.5-$target.tar.gz
-tar -xzf codemozo-0.1.5-$target.tar.gz
-sudo mv codemozo-0.1.5-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.6/codemozo-0.1.6-$target.tar.gz
+tar -xzf codemozo-0.1.6-$target.tar.gz
+sudo mv codemozo-0.1.6-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.5/codemozo-0.1.5-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.5-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.6/codemozo-0.1.6-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.6-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.5-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.6-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -259,8 +259,14 @@ The tools and the hooks use `CODEMOZO_MAP` when it is set, and else `codemozo.db
 or the nearest folder above it. So run `codemozo index ~/code` in `~/code`, and every session inside it
 finds the map.
 
-When the code changed after the map was made, every answer says so first. Run `codemozo index` again:
-it reads only the files that changed.
+After a pull, a branch switch or a commit, CodeMozo makes the map again by itself before it answers,
+and the answer starts with `Map updated`. It does so when the last run of `codemozo index` took less
+than 5 seconds. It reads the local `.git` only, and never pulls or fetches. `CODEMOZO_REFRESH=off`
+turns this off, and `CODEMOZO_REFRESH=30` sets the limit to 30 seconds.
+
+In every other case an answer from an old map says so first. That is so on large code, in a folder
+that is no git repository, and after an edit that is not committed: `codemozo check` needs the map of
+the code before the edit. Then run `codemozo index` again yourself: it reads only the files that changed.
 
 </details>
 
