@@ -7,30 +7,12 @@
 across repositories, APIs, databases and message queues
 </p>
 
-<p align="center"><strong>Local · Offline · Open source</strong></p>
-
 <p align="center">
+  <a href="https://github.com/attentions-ai/CodeMozo/actions/workflows/checks.yml"><img src="https://github.com/attentions-ai/CodeMozo/actions/workflows/checks.yml/badge.svg?branch=main" alt="checks on main"></a>
+  <a href="https://github.com/attentions-ai/CodeMozo/releases/latest"><img src="https://img.shields.io/github/v/release/attentions-ai/CodeMozo?label=release&color=0f766e" alt="the newest release"></a>
   <img src="https://img.shields.io/badge/licence-Apache_2.0-d29922" alt="licence: Apache 2.0">
-  <img src="https://img.shields.io/badge/built_with-Rust-b45309" alt="built with: Rust">
-  <img src="https://img.shields.io/badge/reads-31_languages-0f766e" alt="reads: 31 languages">
-  <img src="https://img.shields.io/badge/links-across_repositories-0f766e" alt="links: across repositories">
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/works-offline-15803d" alt="works: offline">
-  <img src="https://img.shields.io/badge/your_code-never_run_·_never_changed-15803d" alt="your code: never run · never changed">
-  <img src="https://img.shields.io/badge/every_link-with_proof-15803d" alt="every link: with proof">
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/macOS-supported-0e7490" alt="macOS: supported">
-  <img src="https://img.shields.io/badge/Linux-supported-0e7490" alt="Linux: supported">
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Claude_Code-supported-047857" alt="Claude Code: supported">
-  <img src="https://img.shields.io/badge/Codex-supported-047857" alt="Codex: supported">
-  <img src="https://img.shields.io/badge/any_MCP_client-supported-047857" alt="any MCP client: supported">
+  <img src="https://img.shields.io/badge/macOS_·_Linux_·_Windows_(new)-0e7490" alt="for macOS, Linux and Windows (new)">
+  <img src="https://img.shields.io/badge/local_·_offline-15803d" alt="local and offline">
 </p>
 
 <p align="center">
@@ -44,7 +26,38 @@ across repositories, APIs, databases and message queues
 
 A change in one repository often breaks code in another one. A search by name does not find it: the
 caller is behind a client class, a gateway, a web call, a queue or a setting. CodeMozo reads all your
-repositories together, makes one map of them, and keeps the lines that prove every link.
+repositories together, makes one map of them (an index: a graph of the code), and keeps the lines
+that prove every link.
+
+Ask what breaks when a function changes:
+
+```text
+$ codemozo breaks book_berth
+book_berth
+  function in berths/app/routes/berth_routes.py:28
+
+DIRECT: can break when the name or the parameters change
+  1 use in 1 repository
+  harbor-kit
+    harbor_kit/clients/berth_client.py:11  _BerthRoutes.book calls book_berth over the web  (likely)
+
+INDIRECT: may behave differently
+  2 places in 1 repository
+  cargo
+    app/service/dispatch_service.py:12  DispatchService.send -> _BerthRoutes.book -> book_berth  (likely)
+    app/service/item_service.py:42  ItemService.unload -> _BerthRoutes.book -> book_berth  (likely)
+
+TESTS that reach it
+  0 directly, 1 through something else
+  cargo
+    tests/test_dispatch.py  1 function
+```
+
+This is the real answer for the small invented repositories (test fixtures) that come with CodeMozo.
+`codemozo demo` writes them, so you can ask it yourself.
+
+Web calls are linked to the routes of FastAPI and Flask only, so far.
+[What it does not do yet](#what-it-does-not-do-yet) has the other limits.
 
 ![From the question, to what breaks, to the lines that prove it](docs/pictures/demo.gif)
 
@@ -106,35 +119,49 @@ The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has ever
 file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
 Ubuntu 22.04. The Windows binary needs nothing else installed.
 
-**2. Map your code, and ask.** The same on every system:
+With Rust on your computer, one line builds it from source instead:
 
 ```bash
-codemozo index ~/code              # map the folder that holds your repositories (on Windows: C:\code)
-codemozo breaks Ship.sail          # ask what breaks when it changes (use a name from your code)
+cargo install --git https://github.com/attentions-ai/CodeMozo --locked codemozo
 ```
 
 <details>
-<summary><strong>Or build it from source</strong></summary>
+<summary><strong>What a build from source needs</strong></summary>
 
-You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler. On Windows that is the one of the
+[Rust](https://rustup.rs) 1.90 or newer and a C compiler. On Windows that is the one of the
 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). The build
-takes a few minutes.
-
-```bash
-git clone https://github.com/attentions-ai/CodeMozo.git
-cd CodeMozo
-cargo install --path .
-```
+takes a few minutes. From a copy of the repository, it is `cargo install --path . --locked`.
 
 </details>
+
+**2. Try it**, on the small invented repositories that come with it:
+
+```bash
+codemozo demo                 # writes them to the folder codemozo-demo, and maps them
+cd codemozo-demo
+codemozo breaks book_berth    # prints the answer shown above
+```
+
+**3. Map your own code, and ask.** The same on every system:
+
+```bash
+cd ~/code                     # the folder that holds your repositories (on Windows: cd C:\code)
+codemozo index .              # read them, and write the map
+codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
+```
+
+`codemozo index` writes the map, `codemozo.db`, into the folder that you run it in. Next to it, it
+keeps `codemozo.db.facts`, which holds text of your code: do not commit that file. [Privacy](#privacy)
+says what is in each.
+
+**How long it takes.** On a MacBook Pro with an Apple M3 Max chip, 16 public Go repositories (1,037
+files) take 0.7 seconds to map, and the map is 11 MB. All the public code of the accuracy run read
+together (46,805 files) takes 70 seconds, and 59 seconds again after one file changed: a run after a
+change still works out every link again. [The speed page](docs/speed.md) has the method.
 
 To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
 the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
 it finds the map.
-
-> [!TIP]
-> No code of your own at hand? Try the small invented repositories that come with it:
-> `codemozo demo`, then `cd codemozo-demo` and `codemozo breaks book_berth`.
 
 ## What you can do
 
@@ -150,42 +177,17 @@ it finds the map.
 | How far can I trust this map? | `codemozo status` |
 | Show me all of it as a picture. | `codemozo view` |
 
-The names are from the invented repositories of the tip above, so you can run each line as it is.
+The names are from the invented repositories of step 2 of the quick start, so each line runs in
+`codemozo-demo` as it is. The two lines with `git diff` need a repository of your own.
+
+Name a thing as `book_berth`, `berth_routes.py::book_berth`, `berth_routes.py:28` or
+`berth_routes.py`. `--proof` shows why each use is linked, `--all` shows every place, and `--json` is
+for other programs.
 
 > [!IMPORTANT]
 > **Every answer comes with proof.** Each link keeps the files and lines that prove it, and says
 > whether it is certain or likely. Two things with the same name are never linked because of the
 > name. What CodeMozo cannot prove is listed apart, as not proven.
-
-<details>
-<summary><strong>See an answer</strong></summary>
-
-```text
-$ codemozo breaks book_berth
-book_berth
-  function in berths/app/routes/berth_routes.py:28
-
-DIRECT: can break when the name or the parameters change
-  1 use in 1 repository
-  harbor-kit
-    harbor_kit/clients/berth_client.py:11  _BerthRoutes.book calls book_berth over the web  (likely)
-
-INDIRECT: may behave differently
-  2 places in 1 repository
-  cargo
-    app/service/dispatch_service.py:12  DispatchService.send -> _BerthRoutes.book -> book_berth  (likely)
-    app/service/item_service.py:42  ItemService.unload -> _BerthRoutes.book -> book_berth  (likely)
-
-TESTS that reach it
-  0 directly, 1 through something else
-  cargo
-    tests/test_dispatch.py  1 function
-```
-
-Name a thing as `Ship.sail`, `ship.py::Ship.sail`, `ship.py:12` or `ship.py`. `--proof` shows why
-each use is linked, `--all` shows every place, and `--json` is for other programs.
-
-</details>
 
 ## With an AI assistant
 
@@ -275,19 +277,25 @@ network, so it can be sent like a document.
 | <img src="https://img.shields.io/badge/Shared_packages-0f766e" alt="Shared packages"> | An import of a package that another repository makes, and the version that is asked for. |
 | <img src="https://img.shields.io/badge/Web_calls-0e7490" alt="Web calls"> | `httpx`, `requests`, `aiohttp`, `fetch`, axios and Angular's `HttpClient`, to routes of FastAPI and Flask, also through gateways. |
 | <img src="https://img.shields.io/badge/Contracts-047857" alt="Contracts"> | OpenAPI, gRPC and GraphQL, and the clients that are written from them. |
-| <img src="https://img.shields.io/badge/Fields_of_an_answer-115e59" alt="Fields of an answer"> | Removing a field from what a route answers reaches the page that reads it. |
+| <img src="https://img.shields.io/badge/Fields_of_an_answer-115e59" alt="Fields of an answer"> | Removing a field from what a route answers (a response field) reaches the page that reads it. |
 | <img src="https://img.shields.io/badge/Databases-166534" alt="Databases"> | SQL in files and in code, and models of Django, SQLAlchemy, Entity Framework, JPA and TypeORM, down to the column, and stored procedures. |
 | <img src="https://img.shields.io/badge/Jobs_and_messages-b45309" alt="Jobs and messages"> | Celery, dramatiq, RQ, Sidekiq, Active Job, and Kafka and RabbitMQ with Spring. |
 | <img src="https://img.shields.io/badge/Settings-d29922" alt="Settings"> | `.env`, Docker Compose, Kubernetes, Kustomize, Spring and .NET settings, to the code that reads them. The map keeps the name, never the value. |
-| <img src="https://img.shields.io/badge/What_starts_the_code-a16207" alt="What starts the code"> | Dockerfiles, Compose, `package.json` scripts, Makefiles and CI steps, to the file they start. |
+| <img src="https://img.shields.io/badge/What_starts_the_code-a16207" alt="What starts the code"> | Dockerfiles, Compose, `package.json` scripts, Makefiles and CI steps, to the file they start (the entry points). |
 
 [The design](docs/design.md) explains every rule, and what each one leaves out.
 
 ## How it compares
 
+We made CodeMozo, and we ran this comparison ourselves, so read it as our own measurement. The
+judges, the scorer and the list of repositories are in [`accuracy/`](accuracy/README.md). The script
+there builds the maps of CodeMozo, Graphify and codebase-memory-mcp. The steps that ran CodeGraph and
+GitNexus are not in the repository yet. Some languages have few calls between repositories in this
+code, as C and Java, so read those numbers with care.
+
 We ran five tools on the same public repositories in December 2026. For each language a judge that
-knows the types, such as its compiler, named the right answers. The numbers are the share of real
-calls that each tool found, inside a repository and between repositories.
+knows the types, such as its compiler, named the right answers (the ground truth). The numbers are
+the share of real calls that each tool found.
 
 <p align="center">
   <picture>
@@ -295,6 +303,9 @@ calls that each tool found, inside a repository and between repositories.
     <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeMozo 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of nine languages." width="880">
   </picture>
 </p>
+
+The chart shows, for each tool, the middle one of the nine languages (the median). In the table,
+each cell is **found inside a repository / found between repositories**.
 
 | Language | CodeMozo | CodeGraph | codebase-memory-mcp | GitNexus | Graphify |
 |---|---|---|---|---|---|
@@ -312,9 +323,10 @@ For Graphify and codebase-memory-mcp, which each have two ways to read several r
 better of the two is shown. This table is from a
 [second run](docs/accuracy.md#a-second-run-with-five-tools), so its C# numbers differ from the first.
 [The accuracy page](docs/accuracy.md) has every language, the wrong links
-of each tool, tables and columns, the judges, the repositories and how they were counted. Some
-languages have few calls between repositories in this code, as C and Java, so read those numbers
-with care.
+of each tool, tables and columns, the judges, the repositories and how they were counted.
+
+Python and Rust are not in this table, because the second run did not cover them. The first run did,
+with three of the tools: [its table](docs/accuracy.md#calls) has both.
 
 > [!WARNING]
 > **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others
