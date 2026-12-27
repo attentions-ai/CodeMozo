@@ -31,8 +31,11 @@ Code that you download is data. These rules keep it that way.
 | `judges/<language>/` | The judge of each language: its source and its Dockerfile |
 | `maps.sh` | Builds the maps of the three tools for one corpus folder, in a container with no network |
 | `tools/Dockerfile` | The image with the three tools: CodeMozo from this repository, Graphify 0.9.130, CBM 0.13.0 |
-| `score.py` | Scores all three tools against a judge's answers |
-| `python_score.py` | Scores all three tools in Python code, with Python's parser for imports and Jedi for calls |
+| `maps_more.sh` | Builds the maps of the two other tools of the second run, CodeGraph and GitNexus, the same way |
+| `tools/more.Dockerfile` | The image with those two: CodeGraph 1.6.7 and GitNexus 1.6.12 |
+| `gn_export.py` | Writes GitNexus's links as lines of text; `maps_more.sh` runs it inside the container |
+| `score.py` | Scores every tool whose map is there against a judge's answers |
+| `python_score.py` | Scores them in Python code, with Python's parser for imports and Jedi for calls |
 | `rules_score.py` | Scores the languages that have no judge that knows types, by rules on the code itself |
 | `columns_judge.py` | Judges CodeMozo's links from SQL to columns, with sqlglot |
 | `import_answers.py` | Makes the right answers for Python imports, with Python's own parser |
@@ -70,6 +73,19 @@ such as `SHOW=10` to print some wrong and missed links of each tool.
 `maps.sh` uses the CodeMozo built into the image. To measure another build, give a CodeMozo program built for
 Linux in `CODEMOZO`: `CODEMOZO=/path/to/codemozo ./maps.sh ...`. The image is built for the machine you build it
 on, so on an ARM computer the program must be built for ARM Linux too.
+
+**The two other tools of the second run.** CodeGraph and GitNexus have their own image and their own
+script. Run it after step 3, and score again: `score.py` reads their maps when they are in the results folder.
+
+```sh
+docker build -f tools/more.Dockerfile -t codemozo-accuracy-tools-more tools
+./maps_more.sh $W/corpus/go $W/results/go
+python3 -I score.py $W/judged/go $W/results/go
+```
+
+GitNexus is under the PolyForm Noncommercial licence: the image installs it only to measure it. For these
+two tools the scorer counts what they found. Their wrong links are printed too, but they were not checked by
+hand as the other three tools' were.
 
 ### The judges
 
@@ -145,7 +161,7 @@ docker run --rm --network none -v $W/corpus/rust:/corpus:ro -v $W/cargo:/cargo -
   --tmpfs /work:size=4g codemozo-judge-rust
 ```
 
-**Python.** The judge is Jedi, in `judges/python`, and `python_score.py` scores all three tools with it. The
+**Python.** The judge is Jedi, in `judges/python`, and `python_score.py` scores the tools with it. The
 imports are judged by Python's own parser, through `import_answers.py`:
 
 ```sh
@@ -154,6 +170,9 @@ docker run --rm --network none -v $W/corpus/python:/corpus:ro -v $W/results/pyth
   -v "$PWD:/kit:ro" codemozo-judge-python sh -c \
   "python -I /kit/import_answers.py /corpus > /results/imports.json && python -I /kit/python_score.py /corpus /results 6000"
 ```
+
+With many cores and all five tools, the container can run out of memory while Jedi is asked, and then it
+stops without a word. Give it fewer processes: add `-e WORKERS=4` to the `docker run` line.
 
 `second_opinion.py` asks Jedi about CodeMozo's calls alone, to find places worth checking by hand.
 
