@@ -11,12 +11,13 @@ across repositories, APIs, databases and message queues
   <a href="https://github.com/attentions-ai/CodeMozo/actions/workflows/checks.yml"><img src="https://github.com/attentions-ai/CodeMozo/actions/workflows/checks.yml/badge.svg?branch=main" alt="checks on main"></a>
   <a href="https://github.com/attentions-ai/CodeMozo/releases/latest"><img src="https://img.shields.io/github/v/release/attentions-ai/CodeMozo?label=release&color=0f766e" alt="the newest release"></a>
   <img src="https://img.shields.io/badge/licence-Apache_2.0-d29922" alt="licence: Apache 2.0">
-  <img src="https://img.shields.io/badge/macOS_·_Linux_·_Windows_(new)-0e7490" alt="for macOS, Linux and Windows (new)">
+  <a href="#what-it-understands"><img src="https://img.shields.io/badge/languages-31-7c3aed" alt="31 languages"></a>
+  <img src="https://img.shields.io/badge/macOS_·_Linux_·_Windows-0e7490" alt="for macOS, Linux and Windows">
   <img src="https://img.shields.io/badge/local_·_offline-15803d" alt="local and offline">
+  <a href="https://codemozo.ai"><img src="https://img.shields.io/badge/website-codemozo.ai-1d4ed8" alt="Website: codemozo.ai"></a>
 </p>
 
 <p align="center">
-  <a href="https://codemozo.ai">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-you-can-do">What you can do</a> ·
   <a href="#with-an-ai-assistant">With an AI assistant</a> ·
@@ -24,64 +25,39 @@ across repositories, APIs, databases and message queues
   <a href="docs/design.md">The design</a>
 </p>
 
-A change in one repository often breaks code in another one. A search by name does not find it: the
-caller is behind a client class, a gateway, a web call, a queue or a setting. CodeMozo reads all your
-repositories together, makes one map of them (an index: a graph of the code), and keeps the lines
-that prove every link.
+**Change a function in one repository, and code in another repository can break.** CodeMozo reads
+all your repositories together and tells you what breaks, before you change it.
 
-Ask what breaks when a function changes:
+![The page that codemozo view writes. It shows what breaks when the function book_berth changes: 1 use can break and 2 places may behave differently, in 2 other repositories. Then the question it started from, and the lines that prove the use.](docs/pictures/demo.gif)
 
-```text
-$ codemozo breaks book_berth
-book_berth
-  function in berths/app/routes/berth_routes.py:28
+*What breaks when the function `book_berth` changes: 1 use can break and 2 places may behave differently,
+in 2 other repositories. This is the page
+that `codemozo view` writes, on the example that comes with CodeMozo.*
 
-DIRECT: can break when the name or the parameters change
-  1 use in 1 repository
-  harbor-kit
-    harbor_kit/clients/berth_client.py:11  _BerthRoutes.book calls book_berth over the web  (likely)
-
-INDIRECT: may behave differently
-  2 places in 1 repository
-  cargo
-    app/service/dispatch_service.py:12  DispatchService.send -> _BerthRoutes.book -> book_berth  (likely)
-    app/service/item_service.py:42  ItemService.unload -> _BerthRoutes.book -> book_berth  (likely)
-
-TESTS that reach it
-  0 directly, 1 through something else
-  cargo
-    tests/test_dispatch.py  1 function
-```
-
-This is the real answer for the small invented repositories (test fixtures) that come with CodeMozo.
-`codemozo demo` writes them, so you can ask it yourself.
-
-Web calls are linked to the routes of FastAPI and Flask only, so far.
-[What it does not do yet](#what-it-does-not-do-yet) has the other limits.
-
-![From the question, to what breaks, to the lines that prove it](docs/pictures/demo.gif)
+It runs on your computer, works offline, and never runs or changes your code. Web calls are followed
+for FastAPI and Flask so far: [what it does not do yet](#what-it-does-not-do-yet).
 
 ## Quick start
 
-**1. Install.** One line, for macOS and Linux:
+On macOS and Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/attentions-ai/CodeMozo/main/install.sh | sh
 ```
 
-And for Windows, in PowerShell:
+On Windows, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/attentions-ai/CodeMozo/main/install.ps1 | iex
 ```
 
-The script finds the built binary for your computer in the newest release, checks it against the
-release's checksums, and says where it puts it before it does: `~/.local/bin` on macOS and Linux,
-and a folder of your user on Windows, which it adds to your `PATH`. It asks for no password. Read
-[install.sh](install.sh) or [install.ps1](install.ps1) first if you like.
+That is all. The script asks for no password. You can read [install.sh](install.sh) or
+[install.ps1](install.ps1) first.
 
 <details>
-<summary><strong>Or download it by hand</strong></summary>
+<summary><strong>Other ways to install</strong></summary>
+
+**Download it by hand.**
 
 | Computer | `target` |
 |---|---|
@@ -113,76 +89,118 @@ Move-Item -Force codemozo-0.1.5-x86_64-pc-windows-msvc\codemozo.exe $bin
 
 Open a new PowerShell window after that, so that it knows the new `PATH`.
 
-</details>
-
 The [releases page](https://github.com/attentions-ai/CodeMozo/releases) has every version, with a
 file `SHA256SUMS` to check a download against. The Linux binaries need glibc 2.35 or newer, as in
 Ubuntu 22.04. The Windows binary needs nothing else installed.
 
-With Rust on your computer, one line builds it from source instead:
+**Build it from source**, with Rust on your computer:
 
 ```bash
 cargo install --git https://github.com/attentions-ai/CodeMozo --locked codemozo
 ```
 
-<details>
-<summary><strong>What a build from source needs</strong></summary>
-
-[Rust](https://rustup.rs) 1.90 or newer and a C compiler. On Windows that is the one of the
+The build needs [Rust](https://rustup.rs) 1.90 or newer and a C compiler. On Windows that is the one of the
 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). The build
 takes a few minutes. From a copy of the repository, it is `cargo install --path . --locked`.
 
 </details>
 
-**2. Try it**, on the small invented repositories that come with it:
+## Try it
+
+CodeMozo comes with a small example: 79 tiny made-up repositories (test fixtures). It reads them
+all, makes one map, and answers from it:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/how-it-works-dark.svg">
+    <img src="docs/pictures/how-it-works.svg" alt="How CodeMozo works. It reads the repositories of the example, here berths, harbor-kit and cargo. It makes one map, which stays on your computer. Asked what breaks when book_berth changes, it answers: a use in harbor-kit can break, 2 places in cargo may behave differently, and a test in cargo reaches it." width="100%">
+  </picture>
+</p>
+
+Ask it what breaks when one of their functions changes:
 
 ```bash
-codemozo demo                 # writes them to the folder codemozo-demo, and maps them
+codemozo demo
 cd codemozo-demo
-codemozo breaks book_berth    # prints the answer shown above
+codemozo breaks book_berth
 ```
 
-**3. Map your own code, and ask.** The same on every system:
+<p align="center">
+  <img src="docs/pictures/answer.svg" alt="The answer in a terminal. book_berth is a function in the repository berths. Direct: 1 use in harbor-kit can break. Indirect: 2 places in cargo may behave differently. Tests: 1 test in cargo reaches it." width="100%">
+</p>
+
+One function, and three repositories are touched: a caller in `harbor-kit` can break, two places in
+`cargo` may behave differently, and one test reaches it.
+
+<details>
+<summary><strong>The same answer as text</strong></summary>
+
+```text
+$ codemozo breaks book_berth
+book_berth
+  function in berths/app/routes/berth_routes.py:28
+
+DIRECT: can break when the name or the parameters change
+  1 use in 1 repository
+  harbor-kit
+    harbor_kit/clients/berth_client.py:11  _BerthRoutes.book calls book_berth over the web  (likely)
+
+INDIRECT: may behave differently
+  2 places in 1 repository
+  cargo
+    app/service/dispatch_service.py:12  DispatchService.send -> _BerthRoutes.book -> book_berth  (likely)
+    app/service/item_service.py:42  ItemService.unload -> _BerthRoutes.book -> book_berth  (likely)
+
+TESTS that reach it
+  0 directly, 1 through something else
+  cargo
+    tests/test_dispatch.py  1 function
+```
+
+`--proof` shows why each use is linked, `--all` shows every place, and `--json` is for other programs.
+
+</details>
+
+`codemozo view` shows the same as a page, as in the recording at the top.
+
+## Use it on your code
 
 ```bash
-cd ~/code                     # the folder that holds your repositories (on Windows: cd C:\code)
-codemozo index .              # read them, and write the map
+cd ~/code                     # the folder that holds your repositories
+codemozo index .              # makes the map
 codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
 ```
 
-`codemozo index` writes the map, `codemozo.db`, into the folder that you run it in. Next to it, it
-keeps `codemozo.db.facts`, which holds text of your code: do not commit that file. [Privacy](#privacy)
-says what is in each.
-
-**How long it takes.** On a MacBook Pro with an Apple M3 Max chip, 16 public Go repositories (1,037
-files) take 0.7 seconds to map, and the map is 11 MB. All the public code of the accuracy run read
-together (46,805 files) takes 70 seconds, and 59 seconds again after one file changed: a run after a
-change still works out every link again. [The speed page](docs/speed.md) has the method.
-
-To use it from Claude Code or Codex, run `codemozo install` and restart the assistant. It sets up
-the ones that are on your computer. Start the assistant inside the folder that you mapped, so that
-it finds the map.
+- **The map** (an index: a graph of your code) is the file `codemozo.db` in that folder. Do not commit
+  `codemozo.db.facts`, the file next to it: it holds text of your code.
+- **It is quick.** 16 public Go repositories take under a second. [The speed page](docs/speed.md) has
+  the numbers for more code.
+- **With Claude Code or Codex,** run `codemozo install`, restart the assistant, and start it inside
+  that folder. [More on that](#with-an-ai-assistant).
 
 ## What you can do
 
-| You want to know | Ask |
-|---|---|
-| Where is the code for this? | `codemozo search "book berth"` |
-| What breaks when I change it? | `codemozo breaks book_berth` |
-| What breaks when I only rename it? | `codemozo breaks book_berth --change rename` |
-| What should I know before I edit it? | `codemozo context book_berth` |
-| Which tests reach it, and how do I run them? | `codemozo tests book_berth` |
-| What does this whole branch break? | `git diff main...HEAD \| codemozo breaks --patch -` |
-| I edited the code. Which callers did I leave behind? | `git diff HEAD \| codemozo check` |
-| How far can I trust this map? | `codemozo status` |
-| Show me all of it as a picture. | `codemozo view` |
+| You want to know | Ask | When |
+|---|---|---|
+| Where is the code for this? | `codemozo search "book berth"` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| What breaks when I change it? | `codemozo breaks book_berth` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| What breaks when I only rename it? | `codemozo breaks book_berth --change rename` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| What should I know before I edit it? | `codemozo context book_berth` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| Which tests reach it, and how do I run them? | `codemozo tests book_berth` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| I edited the code. Which callers did I leave behind? | `git diff HEAD \| codemozo check` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
+| What does this whole branch break? | `git diff main...HEAD \| codemozo breaks --patch -` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
+| How far can I trust this map? | `codemozo status` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
+| Show me all of it as a picture. | `codemozo view` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 
-The names are from the invented repositories of step 2 of the quick start, so each line runs in
-`codemozo-demo` as it is. The two lines with `git diff` need a repository of your own.
+<details>
+<summary><strong>How to name a thing, and where these lines run</strong></summary>
 
-Name a thing as `book_berth`, `berth_routes.py::book_berth`, `berth_routes.py:28` or
-`berth_routes.py`. `--proof` shows why each use is linked, `--all` shows every place, and `--json` is
-for other programs.
+- **Name a thing** as `book_berth`, `berth_routes.py::book_berth`, `berth_routes.py:28` or
+  `berth_routes.py`.
+- **The names are from the example** of [Try it](#try-it), so each line runs in `codemozo-demo` as it
+  is. The two lines with `git diff` need a repository of your own.
+
+</details>
 
 > [!IMPORTANT]
 > **Every answer comes with proof.** Each link keeps the files and lines that prove it, and says
@@ -251,7 +269,7 @@ it reads only the files that changed.
 `codemozo view` writes the whole map as one web page. It needs no server and has no access to the
 network, so it can be sent like a document.
 
-![What breaks when book_berth changes](docs/pictures/what-breaks.png)
+![The page that codemozo view writes, on the example. First all 79 repositories, with a line for each kind of link between them. Then one repository, berths, and the three repositories that use it. Then the connections of one function: what it uses and who uses it.](docs/pictures/view.gif)
 
 - **It starts with a question:** what do you want to change? Type the name of a function, a class, a
   file, a table, a setting, a route or a repository.
@@ -288,10 +306,9 @@ network, so it can be sent like a document.
 ## How it compares
 
 We made CodeMozo, and we ran this comparison ourselves, so read it as our own measurement. The
-judges, the scorer and the list of repositories are in [`accuracy/`](accuracy/README.md). The script
-there builds the maps of CodeMozo, Graphify and codebase-memory-mcp. The steps that ran CodeGraph and
-GitNexus are not in the repository yet. Some languages have few calls between repositories in this
-code, as C and Java, so read those numbers with care.
+judges, the scorer and the list of repositories are in [`accuracy/`](accuracy/README.md). Some
+languages have few calls between repositories in this code, as C and Java, so read those numbers
+with care.
 
 We ran five tools on the same public repositories in December 2026. For each language a judge that
 knows the types, such as its compiler, named the right answers (the ground truth). The numbers are
@@ -300,15 +317,29 @@ the share of real calls that each tool found.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/between-dark.svg">
-    <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeMozo 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of nine languages." width="880">
+    <img src="docs/pictures/between.svg" alt="Calls between repositories that each tool found: CodeMozo 95%, CodeGraph 63%, codebase-memory-mcp 42%, GitNexus 36%, Graphify 9%, the middle of eleven languages." width="880">
   </picture>
 </p>
 
-The chart shows, for each tool, the middle one of the nine languages (the median). In the table,
-each cell is **found inside a repository / found between repositories**.
+The chart shows, for each tool, the middle of the eleven languages (the median). Language by
+language:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/between-languages-dark.svg">
+    <img src="docs/pictures/between-languages.svg" alt="Calls between repositories that each tool found, language by language. CodeMozo finds the most in ten of the eleven languages, and CodeGraph in C. The table below has every number." width="100%">
+  </picture>
+</p>
+
+<details>
+<summary><strong>Every number, inside a repository and between repositories</strong></summary>
+
+Each cell is **found inside a repository / found between repositories**.
 
 | Language | CodeMozo | CodeGraph | codebase-memory-mcp | GitNexus | Graphify |
 |---|---|---|---|---|---|
+| Python | **95.1% / 99.8%** | 92.3% / 95.0% | 70.0% / 4.9% | 51.0% / 68.1% | 66.0% / 14.9% |
+| Rust | **94.7% / 91.8%** | 75.7% / 35.9% | 66.6% / 46.2% | 39.4% / 9.1% | 36.6% / 0.0% |
 | Go | **98.9% / 99.5%** | 97.2% / 86.6% | 89.8% / 86.5% | 72.0% / 35.6% | 56.9% / 22.7% |
 | Java | **98.1% / 98.7%** | 85.7% / 86.2% | 79.7% / 78.2% | 64.6% / 53.6% | 73.5% / 64.7% |
 | TypeScript | **96.0% / 88.7%** | 86.3% / 13.0% | 78.2% / 41.7% | 83.0% / 58.2% | 64.0% / 18.3% |
@@ -319,14 +350,17 @@ each cell is **found inside a repository / found between repositories**.
 | JavaScript | **93.7% / 64.1%** | 81.3% / 10.3% | 69.1% / 21.8% | 69.1% / 20.5% | 57.1% / 0% |
 | C | **94.3%** / 86.7% | 80.4% / **91.1%** | 77.6% / 11.1% | 71.5% / 71.1% | 77.1% / 2.2% |
 
+</details>
+
 For Graphify and codebase-memory-mcp, which each have two ways to read several repositories, the
 better of the two is shown. This table is from a
 [second run](docs/accuracy.md#a-second-run-with-five-tools), so its C# numbers differ from the first.
 [The accuracy page](docs/accuracy.md) has every language, the wrong links
 of each tool, tables and columns, the judges, the repositories and how they were counted.
 
-Python and Rust are not in this table, because the second run did not cover them. The first run did,
-with three of the tools: [its table](docs/accuracy.md#calls) has both.
+The Python row was scored on 27 December 2026, from the maps of that same run. Its judge, Jedi, was
+asked about 6,000 call sites, and its answers move by about half a point from one run to the next.
+The Rust row is from that run too, judged by rust-analyzer.
 
 > [!WARNING]
 > **Where the others are ahead.** CodeGraph finds more calls between repositories in C. The others

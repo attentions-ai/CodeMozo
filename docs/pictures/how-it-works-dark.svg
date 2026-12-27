@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 828 284" width="828" height="284" role="img" aria-label="CodeMozo reads the repositories of the example, makes one map on your computer, and answers what breaks when a function changes.">
+<text x="12" y="24" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#9198a1" text-anchor="start">THE EXAMPLE: 79 REPOSITORIES</text>
+<rect x="12" y="40" width="170" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<text x="26" y="64" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">berths</text>
+<text x="26" y="83" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">has book_berth</text>
+<rect x="12" y="106" width="170" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<text x="26" y="130" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">harbor-kit</text>
+<text x="26" y="149" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">calls it over the web</text>
+<rect x="12" y="172" width="170" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<text x="26" y="196" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">cargo</text>
+<text x="26" y="215" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">uses that client</text>
+<text x="12" y="264" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">and 76 more</text>
+<line x1="190" y1="134" x2="290" y2="134" stroke="#9198a1" stroke-width="1.5"/><polygon points="298,134 288,128.5 288,139.5" fill="#9198a1"/><text x="244.0" y="123" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="12.5" font-weight="600" fill="#f0f6fc" text-anchor="middle">codemozo index</text>
+<rect x="306" y="72" width="150" height="124" rx="8" fill="#10261f" stroke="#56d4a0" stroke-width="1.5"/>
+<text x="381" y="116" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#f0f6fc" text-anchor="middle">One map</text>
+<text x="381" y="141" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="13.5" font-weight="600" fill="#56d4a0" text-anchor="middle">codemozo.db</text>
+<text x="381" y="165" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="middle">stays on your</text>
+<text x="381" y="182" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="middle">computer</text>
+<line x1="464" y1="134" x2="564" y2="134" stroke="#9198a1" stroke-width="1.5"/><polygon points="572,134 562,128.5 562,139.5" fill="#9198a1"/><text x="518.0" y="123" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="12.5" font-weight="600" fill="#f0f6fc" text-anchor="middle">codemozo breaks</text><text x="518.0" y="155" font-family="ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace" font-size="12.5" font-weight="400" fill="#9198a1" text-anchor="middle">book_berth</text>
+<text x="580" y="24" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" font-weight="600" fill="#9198a1" text-anchor="start">WHAT BREAKS IF YOU CHANGE IT</text>
+<rect x="580" y="40" width="236" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<rect x="580" y="40" width="5" height="56" rx="2" fill="#ff7b72"/>
+<text x="598" y="64" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">Can break</text>
+<text x="598" y="83" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">harbor-kit, berth_client.py:11</text>
+<rect x="580" y="106" width="236" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<rect x="580" y="106" width="5" height="56" rx="2" fill="#d29922"/>
+<text x="598" y="130" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">May behave differently</text>
+<text x="598" y="149" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">cargo, 2 places</text>
+<rect x="580" y="172" width="236" height="56" rx="6" fill="#151b23" stroke="#3d444d"/>
+<rect x="580" y="172" width="5" height="56" rx="2" fill="#4493f8"/>
+<text x="598" y="196" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#f0f6fc" text-anchor="start">Tests that reach it</text>
+<text x="598" y="215" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">cargo, test_dispatch.py</text>
+<text x="580" y="264" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="400" fill="#9198a1" text-anchor="start">each with the file and line that prove it</text>
+</svg>
