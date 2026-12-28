@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codemozo::ask::{self, Answers};
 use codemozo::breaks::{self, Change, Graph, Show};
-use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, secrets, status, store, tested, view, world};
+use codemozo::{change, demo, guard, hook, index, install, link, mcp, refresh, score, secrets, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -272,6 +272,9 @@ enum Command {
         /// The map to read. Without it: CODEMOZO_MAP, else codemozo.db in the folder of the event or a folder above
         #[arg(long)]
         map: Option<PathBuf>,
+        /// Hide what looks like a password in the result of a tool, and nothing else. It reads no map
+        #[arg(long, conflicts_with = "map")]
+        guard: bool,
     },
     /// Set CodeMozo up in Claude Code and Codex: the MCP server, the hooks, the skill and the agents
     Install {
@@ -651,12 +654,12 @@ fn main() -> Result<()> {
             let server = mcp::Server::new(std::env::current_dir()?, map);
             server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
-        Command::Hook { map } => {
+        Command::Hook { map, guard } => {
             let map = map.or_else(map_from_env);
             // A hook that fails must not stop the assistant, so it says nothing instead.
             let mut event = String::new();
             if std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut event).is_ok()
-                && let Some(out) = hook::hook(&event, map.as_deref())
+                && let Some(out) = if guard { guard::guard(&event) } else { hook::hook(&event, map.as_deref()) }
             {
                 println!("{out}");
             }
