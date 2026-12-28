@@ -4,7 +4,7 @@ use codemozo::ask::Answers;
 use codemozo::breaks::{Graph, Show};
 use codemozo::map::LinkKind;
 use codemozo::mcp::Server;
-use codemozo::{link, store, world};
+use codemozo::{like, link, store, world};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ fn it_says_hello_and_lists_its_tools() {
     let reply = harbor.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["context", "check", "status", "index", "find", "search", "breaks", "tests", "links", "questions", "answer", "view"]);
+    assert_eq!(names, ["context", "check", "status", "index", "find", "search", "breaks", "tests", "like", "links", "questions", "answer", "view"]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
         assert!(tool["description"].as_str().unwrap().len() > 40, "{}", tool["name"]);
@@ -114,6 +114,39 @@ fn breaks_answers_like_the_command() {
     let map = json.as_object_mut().unwrap().remove("map").unwrap();
     assert_eq!(map["stale"], false);
     assert_eq!(json, serde_json::to_value(&answer).unwrap());
+}
+
+#[test]
+fn like_answers_like_the_command() {
+    let harbor = harbor("like");
+    let db = store::open(&harbor.folder.join(store::FILE)).unwrap();
+    let ask = |code| like::like(&db, &like::Ask { word: "ItemService", repository: None, inside: None, code }).unwrap();
+
+    let text = harbor.ok("like", json!({ "name": "ItemService" }));
+    assert_eq!(text, ask(false).text());
+    assert!(text.contains("COPY") && text.contains("ADJUST") && text.contains("app/deps.py"), "{text}");
+    let code = harbor.ok("like", json!({ "name": "ItemService", "code": true }));
+    assert_eq!(code, ask(true).text());
+    assert!(code.contains("class ItemService"), "{code}");
+    let mut json: Value = serde_json::from_str(&harbor.ok("like", json!({ "name": "ItemService", "json": true }))).unwrap();
+    let map = json.as_object_mut().unwrap().remove("map").unwrap();
+    assert_eq!(map["stale"], false);
+    assert_eq!(json, serde_json::to_value(ask(false)).unwrap());
+
+    // `folder` keeps to one folder of the repository.
+    let routes = harbor.ok("like", json!({ "name": "ItemService", "repository": "cargo", "folder": "app/service" }));
+    assert!(!routes.contains("app/routes"), "{routes}");
+}
+
+#[test]
+fn like_says_what_to_give_it_in_the_words_of_the_tools() {
+    let harbor = harbor("like-errors");
+    let (text, failed) = harbor.call("like", json!({}));
+    assert!(failed && text.contains("`name`"), "{text}");
+    let (text, failed) = harbor.call("like", json!({ "name": "Ship" }));
+    assert!(failed && text.contains("harbor-kit") && text.contains("Say which with `repository`"), "{text}");
+    let (text, failed) = harbor.call("like", json!({ "name": "NoSuchThingAtAll" }));
+    assert!(failed && !text.contains("--"), "{text}");
 }
 
 #[test]
