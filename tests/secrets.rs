@@ -578,3 +578,152 @@ fn files_that_are_gone_or_not_utf8() {
     let answer = shop.run(&["passwords"]);
     assert!(answer.contains("shop/old.py:2  PASSWORD\n") && !answer.contains("pay.py"), "{answer}");
 }
+
+// ---------- what the review found ----------
+
+/// No part of a value stays, whatever quotes and signs are in it.
+#[test]
+fn no_tail_of_a_value_stays() {
+    for (text, hidden) in [
+        ("P_PASSWORD='tide-1a''s-tail'\n", "P_PASSWORD='[hidden]'\n"),
+        ("P_PASSWORD='tide-1a'\\''tail'\n", "P_PASSWORD='[hidden]'\n"),
+        ("P_PASSWORD=\"tide-1a\"tail\n", "P_PASSWORD=[hidden]\n"),
+        ("P_PASSWORD='tide-1a #tail'\n", "P_PASSWORD='tide-1a #tail'\n"),
+        ("A_URL=Server=x;Password=tide-1a,tail;Port=1\n", "A_URL=Server=x;Password=[hidden];Port=1\n"),
+        ("run --password=tide-1a,tail now\n", "run --password=[hidden] now\n"),
+    ] {
+        assert_eq!(hide(text, true), hidden);
+    }
+    for (text, hidden) in [
+        ("password = @\"tide-1a\"\"tail\";", "password = @\"[hidden]\";"),
+        ("db = \"Server=a;Password=tide-1a'tail;X=1\"", "db = \"Server=a;Password=[hidden];X=1\""),
+        ("password = \"\"\"tide-1a\"\"\"", "password = \"\"\"[hidden]\"\"\""),
+        ("secret = \"tide-1a\" \"tail\"", "secret = \"[hidden]\" \"[hidden]\""),
+        ("secret = \"tide-1a\" + \\\n    \"tail\"\nx = \"y\"", "secret = \"[hidden]\" + \\\n    \"[hidden]\"\nx = \"y\""),
+        ("secret = 'tide-1a'\n    + 'tail';", "secret = '[hidden]'\n    + '[hidden]';"),
+    ] {
+        assert_eq!(hide(text, false), hidden);
+        assert_eq!(find(text, false).iter().filter(|f| !f.part).count(), 1, "one value: {text}");
+    }
+    // The next line is its own.
+    let yaml = "password: \"tide-1a\"\n\"other\": \"x\"\n";
+    assert_eq!(hide(yaml, true), "password: \"[hidden]\"\n\"other\": \"x\"\n");
+}
+
+#[test]
+fn code_and_numbers_are_not_eaten() {
+    for text in ["  \"max_tokens\": 128000,\n", "  \"tokens\": [1,2,3],\n"] {
+        assert_eq!(hide(text, true), text);
+    }
+    // The name of a template is no name of a setting.
+    let text = "val part = Regex(\";(?:$TOKEN=(?:$TOKEN|$QUOTED1))?\")";
+    assert_eq!(hide(text, false), text);
+    let text = "const re = /'/; login(user, token=getToken1(user), 'x')";
+    assert_eq!(hide(text, false), text);
+}
+
+#[test]
+fn a_private_key_in_pieces() {
+    let text = concat!("KEY = (\"-----BEGIN PRIVATE", " KEY-----\\n\"\n  \"harborAAA1harborAAA1\\n\" +\n  \"harbor+B2=\\n\"\n  \"-----END PRIVATE", " KEY-----\")\n");
+    let hidden = concat!("KEY = (\"-----BEGIN PRIVATE", " KEY-----\\n\"\n  \"[hidden]\\n\" +\n  \"\\n\"\n  \"-----END PRIVATE", " KEY-----\")\n");
+    assert_eq!(hide(text, false), hidden);
+    let text = concat!("-----BEGIN PGP PRIVATE", " KEY BLOCK-----\nVersion: GnuPG v2.0 (GNU/Linux)\n\nharborAAA1harborAAA1\n-----END PGP PRIVATE", " KEY BLOCK-----\n");
+    assert!(!hide(text, false).contains("harbor"));
+}
+
+/// A line of generated code can be very long. The time must grow with it, and not with its square.
+#[test]
+fn a_very_long_line_is_quick() {
+    let began = std::time::Instant::now();
+    for (one, times) in [
+        ("{\\\"a\\\":1},", 100_000),
+        ("\\\"'", 200_000),
+        ("a=\"b\",", 150_000),
+        ("=", 1_000_000),
+        ("sk-", 300_000),
+        ("://a:b", 150_000),
+        ("a:", 400_000),
+        (concat!("-----BEGIN PRIVATE", " KEY-----"), 20_000),
+    ] {
+        let text = format!("var x=\"{}\";", one.repeat(times));
+        find(&text, false);
+        find(&text, true);
+    }
+    assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+}
+
+/// The map takes names and descriptions out of the code, and cuts them. None may hold a value.
+#[test]
+fn what_the_map_takes_from_the_code() {
+    let shop = Shop::new("taken");
+    let long = "word ".repeat(37);
+    shop.write(
+        "pier.py",
+        &format!(
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n\
+             def quay():\n    \"\"\"password = \"harbor-4471\" \"\"\"\n    return requests.get(\"http://crew:harbor-4472@pier:8000/berths\")\n\n\n\
+             def slip():\n    \"\"\"{long} password = \"harbor-4474-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" \"\"\"\n    return requests.get(\"http://pier:8000/berths/{KEY}/x\")\n\n\n\
+             @app.get(\"/ships?token=harbor-4476\")\ndef ships():\n    return 1\n"
+        ),
+    );
+    let all = |shop: &Shop| {
+        let mut text = String::new();
+        for args in [&["search", "password quay slip word"][..], &["search", "ships"], &["context", "slip"], &["context", "slip", "--json"], &["breaks", "slip", "--json"]] {
+            text += &shop.run(args);
+        }
+        text += &shop.tool("questions", json!({}));
+        text += &shop.tool("search", json!({ "words": "password quay slip word" }));
+        for file in ["codemozo.db", "codemozo.db.facts"] {
+            text += &String::from_utf8_lossy(&std::fs::read(shop.0.join(file)).unwrap());
+        }
+        text
+    };
+    shop.run(&["index", "shop"]);
+    assert!(!seen(&all(&shop)).is_empty());
+    shop.run(&["index", "--no-password"]);
+    let text = all(&shop);
+    assert_eq!(seen(&text), [""; 0]);
+    assert!(text.contains("crew:[hidden]@pier:8000"), "the question is still asked");
+    // Turned back, everything is as it was.
+    shop.run(&["index", "--show-password"]);
+    assert!(!seen(&all(&shop)).is_empty());
+}
+
+/// An answer that was given under the one name counts under the other.
+#[test]
+fn an_answer_stays_when_its_address_is_hidden() {
+    let shop = Shop::new("answer");
+    shop.write("pier.py", "import requests\n\n\ndef quay():\n    return requests.get(\"http://crew:harbor-4472@pier:8000/berths\")\n");
+    let open = |shop: &Shop| shop.tool("questions", json!({})).contains("@pier:8000");
+    shop.run(&["index", "shop"]);
+    assert!(open(&shop));
+    shop.tool("answer", json!({ "repository": "shop", "name": "crew:harbor-4472@pier:8000", "answer": "outside" }));
+    shop.run(&["index", "--no-password"]);
+    assert!(!open(&shop));
+    std::fs::remove_file(shop.0.join("codemozo.answers.toml")).unwrap();
+    shop.run(&["index"]);
+    assert!(open(&shop));
+    shop.tool("answer", json!({ "repository": "shop", "name": "crew:[hidden]@pier:8000", "answer": "outside" }));
+    shop.run(&["index", "--show-password"]);
+    assert!(!open(&shop));
+}
+
+/// A new map that an assistant makes takes the choice from the user's map.
+#[test]
+fn a_tool_cannot_make_a_map_that_shows() {
+    let shop = Shop::new("around");
+    shop.run(&["index", "shop", "--no-password"]);
+    shop.tool("index", json!({ "map": "other.db", "folders": ["shop"] }));
+    let answer = shop.tool("context", json!({ "map": "other.db", "name": "Buoy", "code": true }));
+    assert_eq!(seen(&answer), [""; 0], "{answer}");
+}
+
+/// Hiding changes no link: the map is the same but for the values.
+#[test]
+fn the_links_stay() {
+    let shop = Shop::new("links");
+    shop.run(&["index", "shop"]);
+    let links = shop.run(&["links"]);
+    shop.run(&["index", "--no-password"]);
+    assert_eq!(shop.run(&["links"]), links);
+}

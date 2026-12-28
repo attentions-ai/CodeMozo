@@ -4,7 +4,7 @@
 use crate::ask::Answers;
 use crate::cache::{self, Cache, Counts};
 use crate::map::{Asked, Map};
-use crate::{link, secrets, store, timing, world};
+use crate::{link, store, timing, world};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -35,12 +35,16 @@ pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Pa
     timing::start();
     let began = std::time::Instant::now();
     let answers = Answers::load(answers_file)?;
-    let hide_passwords = hide.unwrap_or_else(|| store::hid_passwords(map));
+    let hide_passwords = hide.unwrap_or_else(|| store::chosen(map).unwrap_or(false));
     let full = |path: &Path| crate::world::full(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let answers_hash = std::fs::read(answers_file).map(|text| cache::hash(&text)).unwrap_or_default();
     // A cache that cannot be opened only costs time: every file is read.
+    if hide_passwords && store::chosen(map) != Some(true) {
+        // The older cache holds text of the code, and would hold it still in its unused pages.
+        let _ = std::fs::remove_file(cache::beside(map));
+    }
     let cache = if keep { Cache::open(&cache::beside(map)).ok() } else { None };
-    let world = world::load_with(folders, only, cache.as_ref())?;
+    let world = world::load_with(folders, only, cache.as_ref(), hide_passwords)?;
     timing::step("reading the files");
     let mut made = link::link(&world, &answers)?;
     made.asked = Some(Asked {
@@ -50,11 +54,6 @@ pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Pa
         answers_hash,
         hide_passwords,
     });
-    if hide_passwords {
-        // The only text of the code that a map holds
-        made.notes.iter_mut().for_each(|n| n.text = secrets::hide(&n.text, false));
-        made.questions.iter_mut().flat_map(|q| &mut q.uses).for_each(|u| u.call = secrets::hide(&u.call, false));
-    }
     store::save(&made, map)?;
     // The next question reads this to know whether a refresh is quick. A map that cannot say is
     // only never refreshed. It is written with the map, so that a map never lacks it because a

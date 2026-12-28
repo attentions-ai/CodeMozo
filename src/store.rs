@@ -406,13 +406,18 @@ pub fn asked(db: &Connection) -> Result<Option<crate::map::Asked>> {
 
 /// Whether the user asked that answers hide what looks like a password. A map that does not say hides nothing.
 pub fn hides_passwords(db: &Connection) -> bool {
-    db.query_row("SELECT value FROM made WHERE name = ?", [HIDE], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "1")
+    choice(db) == Some(true)
+}
+
+fn choice(db: &Connection) -> Option<bool> {
+    db.query_row("SELECT value FROM made WHERE name = ?", [HIDE], |r| r.get::<_, String>(0)).ok().map(|v| v == "1")
 }
 
 /// As [`hides_passwords`], for a map that is about to be made again. A map of another version
 /// cannot answer questions, but what the user chose in it still counts.
-pub fn hid_passwords(map: &Path) -> bool {
-    Connection::open_with_flags(map, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).is_ok_and(|db| hides_passwords(&db))
+/// None when there is no map, or it does not say.
+pub fn chosen(map: &Path) -> Option<bool> {
+    choice(&Connection::open_with_flags(map, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?)
 }
 
 /// When the map was made, in seconds since 1970

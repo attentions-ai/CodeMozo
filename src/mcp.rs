@@ -212,7 +212,11 @@ impl Server {
             (true, Some(before)) => (before.folders, text(args, "only")?.map_or(before.only, str::to_string)),
             (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
         };
-        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true, None)?;
+        // Only the user chooses whether answers hide passwords. So a map that says nothing yet takes the
+        // choice of the map that the user works with, and no other map gets around it.
+        let users = self.map.clone().or_else(|| store::nearest(&self.here));
+        let hide = store::chosen(&map).or_else(|| store::chosen(&users?));
+        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true, hide)?;
         let mut out = String::new();
         for repo in answers.not_read(&made.repos) {
             out.push_str(&format!("An answer names {repo}, but no repository with that name was read\n"));
