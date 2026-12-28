@@ -46,6 +46,8 @@ const SHAPE: usize = 16;
 const LEAST: usize = 6;
 /// The names that say that their value is one
 const NAMES: [&str; 8] = ["password", "passwd", "pwd", "pass", "passphrase", "secret", "token", "credential"];
+/// What stands for a password in the address of an example
+const EXAMPLES: [&str; 5] = ["password", "passwd", "pass", "pwd", "secret"];
 /// What the name is about when it ends so, as `token_url` or `secret_name`
 const ABOUT: [&str; 16] =
     ["url", "uri", "path", "file", "name", "type", "field", "header", "label", "length", "prefix", "regex", "pattern", "format", "algorithm", "version"];
@@ -144,12 +146,18 @@ pub fn in_map(db: &Connection) -> Result<Vec<Place>> {
                 file: file.clone(),
                 line: f.line,
                 name: f.name.unwrap_or_else(|| if f.why == Why::Address { "an address with a password" } else { "the form of a key" }.into()),
-                test: *test,
+                test: *test || of_tests(file),
             })
         })
         .collect();
     places.sort_by_key(|p| p.test);
     Ok(places)
+}
+
+/// Whether the folders of a file say that it is for tests. The map says it only for files of code.
+fn of_tests(file: &str) -> bool {
+    let mut folders = file.split('/').rev().skip(1);
+    folders.any(|f| matches!(f, "test" | "tests" | "__tests__" | "testdata" | "fixtures" | "e2e" | "spec" | "specs") || f.ends_with("Test"))
 }
 
 /// How many there are, and whether answers show them. Nothing when there are none.
@@ -207,7 +215,8 @@ fn private_keys(text: &str, all: &mut Vec<Found>) {
         let first = from + kind + close + 5;
         let Some(length) = text[first..].find("-----END ") else { continue };
         let body = &text[first..first + length];
-        if body.contains("-----BEGIN ") || body.chars().filter(|c| c.is_ascii_alphanumeric()).count() < SHAPE {
+        // Code that writes or looks for a key has code between the marks.
+        if body.contains("-----BEGIN ") || body.contains('(') || body.chars().filter(|c| c.is_ascii_alphanumeric()).count() < SHAPE {
             continue;
         }
         let head = body.len() - body.trim_start().len();
@@ -253,7 +262,7 @@ fn addresses(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)
         let host = line[from..].split(|c: char| c.is_whitespace() || "/?#\"'`<>".contains(c)).next().unwrap_or_default();
         let Some((user, _)) = host.rsplit_once('@') else { continue };
         let Some((name, password)) = user.split_once(':') else { continue };
-        if !password.is_empty() && password != HIDDEN && !to_fill_in(password) {
+        if !password.is_empty() && password != HIDDEN && !to_fill_in(password) && !password.contains("***") && !EXAMPLES.contains(&password.to_lowercase().as_str()) {
             let start = from + name.len() + 1;
             add(Why::Address, None, start..start + password.len());
         }
@@ -278,7 +287,7 @@ fn quoted(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
         let mark = line[..at].bytes().rev().take(2).take_while(|b| b.is_ascii_alphabetic() || *b == b'@' || *b == b'$').count();
         let Some(name) = name_before(&line[..at - mark]).or_else(|| name_before(&line[..at])) else { continue };
         let Some(length) = length else { continue };
-        if is_one(&line[from..from + length]) {
+        if is_one(&name, &line[from..from + length]) {
             add(Why::Name, Some(name), from..from + length);
         }
         from += length + 1;
@@ -293,8 +302,8 @@ fn pairs(text: &str, start: usize, add: &mut impl FnMut(Why, Option<String>, Ran
         let length = text[from..].find(|c: char| c.is_whitespace() || "\"'`&;,)|".contains(c)).unwrap_or(text.len() - from);
         let before = &text[..at];
         let name = &before[before.trim_end_matches(in_a_name).len()..];
-        if is_one(&text[from..from + length])
-            && let Some(name) = sensitive(name.trim_start_matches('-'))
+        if let Some(name) = sensitive(name.trim_start_matches('-'))
+            && is_one(&name, &text[from..from + length])
         {
             add(Why::Name, Some(name), start + from..start + from + length);
         }
@@ -315,6 +324,7 @@ fn closes(text: &str, quote: u8) -> Option<usize> {
 fn name_before(before: &str) -> Option<String> {
     let before = before.trim_end();
     let left = before.strip_suffix("=>").or_else(|| before.strip_suffix(":=")).or_else(|| before.strip_suffix(':'));
+    let typed = left.is_none() || before.ends_with(":=");
     let left = match left {
         Some(left) => left,
         // `==`, `!=` and the like compare, and give nothing.
@@ -333,7 +343,7 @@ fn name_before(before: &str) -> Option<String> {
         return Some(name);
     }
     // With its type between: `secret: &str = "..."`, `password: Optional[str] = "..."`, and Go's `password string = "..."`
-    if let Some((named, kind)) = left.rsplit_once(':').filter(|(_, kind)| !kind.contains([',', '(', ')', '{', '}', '"', '\'', '='])) {
+    if let Some((named, kind)) = left.rsplit_once(':').filter(|(_, kind)| typed && !kind.contains([',', '(', ')', '{', '}', '"', '\'', '='])) {
         return Some(kind).filter(|k| !k.trim().is_empty()).and_then(|_| sensitive(&last(named.trim_end().trim_end_matches('?'))));
     }
     if name == "string" { sensitive(&last(left[..left.len() - name.len()].trim_end())) } else { None }
@@ -345,6 +355,10 @@ fn in_a_name(c: char) -> bool {
 
 /// The name, when one of its words says that its value is a password
 fn sensitive(name: &str) -> Option<String> {
+    // The name of a file or of a package, as in a list of them
+    if name.contains('/') {
+        return None;
+    }
     let words = words(name);
     let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
     let says = words.iter().any(|w| NAMES.contains(&w.as_str()) || w == "apikey") || pair("api", "key") || pair("private", "key") || pair("access", "key");
@@ -352,12 +366,24 @@ fn sensitive(name: &str) -> Option<String> {
 }
 
 /// Whether the value of such a name can be a password: no word, no sentence, no place to fill in
-fn is_one(value: &str) -> bool {
+fn is_one(name: &str, value: &str) -> bool {
+    // `max_tokens: 100000` is a number of tokens.
+    let amount = value.chars().all(|c| c.is_ascii_digit()) && words(name).iter().any(|w| w == "token");
     value.chars().count() >= LEAST
+        && !amount
         && !value.contains(char::is_whitespace)
         && value.contains(|c: char| c.is_ascii_digit() || "!@#$%^&*+=".contains(c))
         && !to_fill_in(value)
         && value.chars().any(|c| Some(c) != value.chars().next())
+        && !value.contains("***")
+        && !is_version(value)
+}
+
+/// `^10.0.0` or `1.2.3-beta1`, beside the name of a package
+fn is_version(value: &str) -> bool {
+    let number = value.trim_start_matches(['^', '~', '=', '<', '>', 'v']);
+    let number = number.split(['-', '+']).next().unwrap_or_default();
+    number.matches('.').count() >= 2 && number.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// `${NAME}`, `{name}`, `$(command)`, `%s` or `<your key>`: the value is somewhere else
@@ -388,9 +414,11 @@ fn setting(line: &str, named: &mut Option<String>, add: &mut impl FnMut(Why, Opt
         return;
     }
     let Some(name) = sensitive(key).or_else(|| before.filter(|_| key == "value").and_then(|n| sensitive(&n))) else { return };
-    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\'')).map_or(0, |_| 1);
-    let bare = if quote == 1 { value.trim_matches(['"', '\'']) } else { value };
-    if is_one(bare) {
+    let bare = match value.as_bytes().first() {
+        Some(quote @ (b'"' | b'\'')) => closes(&value[1..], *quote).map_or(value, |end| &value[1..=end]),
+        _ => value,
+    };
+    if is_one(&name, bare) {
         // Both are parts of `line`, so the distance between them is the place of the value.
         let at = bare.as_ptr() as usize - line.as_ptr() as usize;
         add(Why::Name, Some(name), at..at + bare.len());

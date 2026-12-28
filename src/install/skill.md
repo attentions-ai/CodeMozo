@@ -37,6 +37,11 @@ In Claude Code the tools are named `mcp__codemozo__<tool>`.
 | Keep the user's answer about one of them | `answer(repository, name, answer)`, then `index` |
 | One offline page of the whole map | `view` |
 
+When `index` says that values look like passwords or keys, tell the user how many, and give the two commands:
+`codemozo passwords` lists the places, and `codemozo index --no-password` hides the values in every answer. The
+user decides. Never run either of them on your own. `[hidden]` in an answer stands for such a value: do not look
+it up in the file, and do not write `[hidden]` into the code.
+
 ## How to name something
 
 - `Ship.sail`: a method or a field, in every language. `sail`: every function or method with that name.

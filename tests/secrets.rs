@@ -38,6 +38,13 @@ fn a_line_of_compose() {
     assert_eq!(hide("      - DB_PASSWORD=tide-4477\n", true), "      - DB_PASSWORD=[hidden]\n");
 }
 
+#[test]
+fn a_line_of_json() {
+    assert_eq!(hide("  \"password\": \"tide-4477\",\n", true), "  \"password\": \"[hidden]\",\n");
+    assert_eq!(hide("  \"js-tokens\": \"^10.0.0\",\n", true), "  \"js-tokens\": \"^10.0.0\",\n");
+    assert_eq!(hide("- name: API_KEY\n  value: \"tide-4477\" # one\n", true), "- name: API_KEY\n  value: \"[hidden]\" # one\n");
+}
+
 /// Kubernetes writes the name and the value on two lines.
 #[test]
 fn a_name_and_its_value_on_two_lines() {
@@ -116,6 +123,31 @@ fn harmless() {
     for text in ["DB_PASSWORD=${OTHER_1}\n", "DB_PASSWORD=\n", "secretRef: harbor\n", "password: {{ .Values.p1 }}\n"] {
         assert_eq!(hide(text, true), text);
     }
+}
+
+/// What public code is full of, and what is no password
+#[test]
+fn harmless_in_public_code() {
+    for text in [
+        "\"js-tokens\": \"^10.0.0\"",
+        "\"token\": \"1.20.3\"",
+        "\"@tokenizer/token\": \"0.3.0-beta1\"",
+        "\"berth/api_token.py\": \"95d91b3b7b5e3dcb\"",
+        "    role: to moor, pass :data:`pier.BERTH1`",
+        "secret_date = \"****/**/**\"",
+        "url = \"http://user:pass@pier/ships\"",
+        "url = \"http://username:password@pier/ships\"",
+        "url = \"http://user:***@pier/ships\"",
+        "url = \"http://USER:PASS@pier/ships\"",
+        concat!("add(\"-----BEGIN PRIVATE", " KEY-----\")\nadd(encode(key.bytes, 64))\nadd(\"-----END PRIVATE", " KEY-----\")\n"),
+    ] {
+        assert_eq!(hide(text, false), text);
+        assert_eq!(hide(text, true), text);
+    }
+    for text in ["max_tokens: 100000\n", "MAX_TOKENS=128000\n"] {
+        assert_eq!(hide(text, true), text);
+    }
+    assert_eq!(hide("DB_PASSWORD=100000\n", true), "DB_PASSWORD=[hidden]\n");
 }
 
 /// A known limit, which the design names: words around a value say nothing.
@@ -521,6 +553,20 @@ fn a_tool_gives_the_count_and_no_place() {
     assert!(shop.hides() && answer.contains("Answers hide them.") && !answer.contains("Tell the user"), "{answer}");
     let list = Server::new(shop.0.clone(), None).reply(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()).unwrap();
     assert!(!list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "passwords"));
+}
+
+/// The map knows which files of code are tests. A file of data is one by its folder.
+#[test]
+fn a_file_of_data_can_be_of_tests() {
+    let shop = Shop::new("data");
+    for file in ["tests/data.json", "src/jvmTest/data.json", "e2e/data.json", "latest/data.json"] {
+        shop.write(file, "{ \"password\": \"harbor-4471\" }\n");
+    }
+    shop.run(&["index", "shop"]);
+    let answer = shop.run(&["passwords"]);
+    for (file, end) in [("tests/data.json", "  (test)"), ("src/jvmTest/data.json", "  (test)"), ("e2e/data.json", "  (test)"), ("latest/data.json", "")] {
+        assert!(answer.contains(&format!("shop/{file}:1  password{end}\n")), "{file}: {answer}");
+    }
 }
 
 #[test]
