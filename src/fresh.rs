@@ -4,7 +4,7 @@
 //! The check walks the same folders and compares. A file of code whose size or time differs is
 //! read once and its hash compared, so that a file that was only touched does not count.
 
-use crate::world;
+use crate::{secrets, world};
 use anyhow::Result;
 use rayon::prelude::*;
 use rusqlite::Connection;
@@ -222,7 +222,8 @@ pub fn changes(db: &Connection) -> Result<(Fresh, Vec<Changed>)> {
 }
 
 /// The text of a file that the map holds, and whether it is as the map read it. None when it is
-/// gone.
+/// gone. Every line of code in an answer comes from here, so here is where passwords are hidden,
+/// when the user asked for that.
 pub fn read(db: &Connection, repository: &str, path: &str) -> Option<(String, bool)> {
     let root: String =
         db.query_row("SELECT o.path FROM root o JOIN repository r ON r.id = o.repository WHERE r.name = ?1", [repository], |r| r.get(0)).ok()?;
@@ -236,5 +237,7 @@ pub fn read(db: &Connection, repository: &str, path: &str) -> Option<(String, bo
         .ok();
     let same = known.flatten().is_none_or(|hash| crate::cache::hash(&bytes) == hash);
     // As the map reads it: a letter that is not UTF-8 does not make the file unreadable.
-    Some((String::from_utf8_lossy(&bytes).into_owned(), same))
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if crate::store::hides_passwords(db) { secrets::hide(&text, secrets::settings(path)) } else { text.into_owned() };
+    Some((text, same))
 }

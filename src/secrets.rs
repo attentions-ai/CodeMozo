@@ -4,6 +4,7 @@
 //! It looks like one: a real password can be missed, and a harmless text can be found. Nothing
 //! here keeps or prints a value. Only the user decides whether answers hide them.
 
+use crate::lang::Lang;
 use crate::search::words;
 use std::ops::Range;
 
@@ -41,6 +42,11 @@ const NAMES: [&str; 8] = ["password", "passwd", "pwd", "pass", "passphrase", "se
 const ABOUT: [&str; 16] =
     ["url", "uri", "path", "file", "name", "type", "field", "header", "label", "length", "prefix", "regex", "pattern", "format", "algorithm", "version"];
 
+/// Whether the values of a file need no quotes: every file that is of no language, and a script of a shell
+pub fn settings(path: &str) -> bool {
+    Lang::of(path).is_none_or(|lang| lang == Lang::Bash)
+}
+
 /// Everything in `text` that looks like a password or a key, in the order of the text. `settings`
 /// is for a file as `.env` or Docker Compose, where a value needs no quotes.
 pub fn find(text: &str, settings: bool) -> Vec<Found> {
@@ -55,6 +61,7 @@ pub fn find(text: &str, settings: bool) -> Vec<Found> {
         quoted(line, &mut add);
         if settings {
             setting(line, &mut named, &mut add);
+            pairs(line, 0, &mut add);
         }
         start += line.len();
     }
@@ -81,6 +88,20 @@ pub fn hide(text: &str, settings: bool) -> String {
     }
     out.push_str(&text[from..]);
     out
+}
+
+/// The line of an answer that says how many values it hides. Empty when it hides none.
+pub fn hidden(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "\n1 value hidden\n".into(),
+        n => format!("\n{n} values hidden\n"),
+    }
+}
+
+/// For JSON: an answer that hides nothing does not say so.
+pub fn none(count: &usize) -> bool {
+    *count == 0
 }
 
 // ---------- by the form ----------
@@ -154,18 +175,40 @@ fn addresses(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)
 
 /// A quoted text straight after a name and `=`, `:`, `:=` or `=>`
 fn quoted(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
-    let mut from = 0;
+    let (mut from, mut open) = (0, 0);
     while let Some(at) = line[from..].find(['"', '\'', '`']).map(|at| from + at) {
         let quote = line.as_bytes()[at];
         from = at + 1;
+        let length = closes(&line[from..], quote);
+        // A text can hold names of its own, as `"Server=db;Password=..."`.
+        if let Some(length) = length.filter(|_| at >= open) {
+            open = from + length + 1;
+            pairs(&line[from..from + length], from, add);
+        }
         // The letters before a quote, as in `f"..."` or `@"..."`, are not part of the name.
         let mark = line[..at].bytes().rev().take(2).take_while(|b| b.is_ascii_alphabetic() || *b == b'@' || *b == b'$').count();
         let Some(name) = name_before(&line[..at - mark]).or_else(|| name_before(&line[..at])) else { continue };
-        let Some(length) = closes(&line[from..], quote) else { continue };
+        let Some(length) = length else { continue };
         if is_one(&line[from..from + length]) {
             add(Why::Name, Some(name), from..from + length);
         }
         from += length + 1;
+    }
+}
+
+/// Each `name=value` without quotes, as in a command, an address or a connection. `start` is where
+/// `text` is in its line.
+fn pairs(text: &str, start: usize, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
+    for (at, _) in text.match_indices('=') {
+        let from = at + 1;
+        let length = text[from..].find(|c: char| c.is_whitespace() || "\"'`&;,)|".contains(c)).unwrap_or(text.len() - from);
+        let before = &text[..at];
+        let name = &before[before.trim_end_matches(in_a_name).len()..];
+        if is_one(&text[from..from + length])
+            && let Some(name) = sensitive(name.trim_start_matches('-'))
+        {
+            add(Why::Name, Some(name), start + from..start + from + length);
+        }
     }
 }
 
@@ -246,6 +289,9 @@ fn setting(line: &str, named: &mut Option<String>, add: &mut impl FnMut(Why, Opt
     }
     let Some(cut) = text.find(['=', ':']) else { return };
     let key = text[..cut].trim().trim_matches(['"', '\'']);
+    if key.contains(|c| !in_a_name(c)) {
+        return;
+    }
     let rest = &text[cut + 1..];
     let value = rest.split(" #").next().unwrap_or_default().trim();
     if key == "name" {

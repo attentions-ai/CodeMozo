@@ -1,8 +1,10 @@
 //! What looks like a password: found, counted, and hidden when the user asks. All values here are
 //! invented. A known shape is put together from two pieces, so that nobody takes it for a real key.
 
+use codemozo::mcp::Server;
 use codemozo::secrets::{HIDDEN, find, hide};
 use codemozo::store;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -57,6 +59,21 @@ fn a_type_between() {
 fn the_mark_of_a_key_alone() {
     let text = concat!("if \"-----BEGIN PRIVATE", " KEY-----\" in text:\n    return 1\n");
     assert_eq!(hide(text, false), text);
+}
+
+/// The words before a command, as `NAME=value command`, and its options
+#[test]
+fn a_command() {
+    assert_eq!(hide("run: API_TOKEN=tide-4478 pytest tests\n", true), "run: API_TOKEN=[hidden] pytest tests\n");
+    assert_eq!(hide("mysql --password=tide-4478 --port=3306\n", true), "mysql --password=[hidden] --port=3306\n");
+    assert_eq!(hide("curl \"$URL?token=tide-4478\"\n", true), "curl \"$URL?token=[hidden]\"\n");
+}
+
+#[test]
+fn a_name_inside_a_text() {
+    assert_eq!(hide("var db = \"Server=pier;Password=tide-4478;Port=1\";", false), "var db = \"Server=pier;Password=[hidden];Port=1\";");
+    let code = "pay(password=user.password1, token=token_2)";
+    assert_eq!(hide(code, false), code, "outside a text, a name is code");
 }
 
 #[test]
@@ -142,7 +159,13 @@ fn it_says_the_line_and_the_name_and_not_the_value() {
 /// A key of a known shape, as two pieces
 const KEY: &str = concat!("sk-", "harborINVENTED4475");
 /// The values of the repository `shop` that are found
-const VALUES: [&str; 6] = ["harbor-4471", "harbor-4472", "harbor-4474", KEY, "harbor-4476", "harbor-4477"];
+const VALUES: [&str; 9] =
+    ["harbor-4471", "harbor-4472", "harbor-4474", KEY, "harbor-4476", "harbor-4477", "harbor-4478", "harbor-4479", "harbor-4480"];
+
+/// The values that a text holds
+fn seen(text: &str) -> Vec<&'static str> {
+    VALUES.into_iter().filter(|v| text.contains(v)).collect()
+}
 
 struct Shop(PathBuf);
 
@@ -178,6 +201,13 @@ impl Shop {
             ),
         );
         shop.write("docker-compose.yml", "services:\n  db:\n    image: postgres\n    environment:\n      DB_PASSWORD: harbor-4477\n");
+        shop.write(".github/workflows/test.yml", "jobs:\n  test:\n    steps:\n      - run: pytest tests/test_pay.py --token=harbor-4478\n");
+        shop.write("tests/test_pay.py", "from pay import pay\n\n\ndef test_pay():\n    assert pay(1)\n");
+        shop.write(
+            "buoy.py",
+            "import requests\n\n\nclass Buoy:\n    api_key = \"harbor-4480\"\n\n    def ring(self):\n        \
+             return requests.get(\"https://crew:harbor-4479@pier.example.com/ships\")\n\n\ndef tie():\n    return Buoy().ring()\n",
+        );
         git(&shop.code(), &["init", "--quiet"]);
         shop.keep();
         shop
@@ -209,6 +239,15 @@ impl Shop {
 
     fn run(&self, args: &[&str]) -> String {
         said(self.command(args))
+    }
+
+    /// What a tool answers to an assistant
+    fn tool(&self, name: &str, arguments: Value) -> String {
+        let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+        let reply = Server::new(self.0.clone(), None).reply(&call.to_string()).unwrap();
+        let reply: Value = serde_json::to_value(reply).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
     }
 
     /// The row of the map that keeps the choice
@@ -291,4 +330,102 @@ fn the_map_holds_none_when_they_are_hidden() {
     assert_eq!(holds(), 1, "the map keeps the first line of a description");
     shop.run(&["index", "--no-password"]);
     assert_eq!(holds(), 0);
+}
+
+// ---------- the answers ----------
+
+#[test]
+fn nothing_is_hidden_without_the_option() {
+    let shop = Shop::new("shown");
+    shop.run(&["index", "shop"]);
+    let answer = shop.run(&["context", "pay.py::pay", "--code"]);
+    assert_eq!(seen(&answer), ["harbor-4474", KEY, "harbor-4476", "harbor-4478"], "{answer}");
+    assert!(!answer.contains("hidden"), "{answer}");
+    assert!(shop.run(&["context", "DB_PASSWORD", "--code"]).contains("DB_PASSWORD=harbor-4471"));
+    let answer = shop.run(&["like", "buoy", "--code"]);
+    assert_eq!(seen(&answer), ["harbor-4479", "harbor-4480"], "{answer}");
+    assert!(!answer.contains("hidden"), "{answer}");
+    let answer: Value = serde_json::from_str(&shop.run(&["context", "pay.py::pay", "--code", "--json"])).unwrap();
+    assert!(answer.get("hidden").is_none());
+}
+
+#[test]
+fn an_answer_says_how_many_it_hides() {
+    let shop = Shop::new("count");
+    shop.run(&["index", "shop", "--no-password"]);
+    let answer = shop.run(&["context", "pay.py::pay", "--code"]);
+    assert!(answer.contains("password=\"[hidden]\"") && answer.contains("Pays with [hidden] at the pier"), "{answer}");
+    assert!(answer.contains("\n5 values hidden\n"), "{answer}");
+    let answer = shop.run(&["context", "DB_PASSWORD", "--code"]);
+    assert!(answer.contains("DB_PASSWORD=[hidden]"), "{answer}");
+    let answer = shop.run(&["context", "docker-compose.yml:5", "--code"]);
+    assert!(answer.contains("DB_PASSWORD: [hidden]") && answer.contains("\n1 value hidden\n"), "{answer}");
+    let answer = shop.run(&["like", "buoy", "--code"]);
+    assert!(answer.contains("api_key = \"[hidden]\"") && answer.contains("\n2 values hidden\n"), "{answer}");
+    let answer: Value = serde_json::from_str(&shop.run(&["context", "pay.py::pay", "--code", "--json"])).unwrap();
+    assert_eq!(answer["hidden"], 5);
+    let answer: Value = serde_json::from_str(&shop.run(&["like", "buoy", "--code", "--json"])).unwrap();
+    assert_eq!(answer["hidden"], 2);
+    // The size that the answer gives counts the new line too.
+    let answer = shop.run(&["context", "pay.py::pay", "--code"]);
+    assert!(answer.contains(&format!(": {} characters,", answer.chars().count())), "{answer}");
+}
+
+/// Every command and every tool, about every place that holds a value
+#[test]
+fn no_answer_shows_one() {
+    let shop = Shop::new("none");
+    shop.run(&["index", "shop", "--no-password"]);
+    let names = ["pay.py::pay", "pay.py::dock", "API_KEY", "DB_PASSWORD", "shop/.env:1", "docker-compose.yml:5", "Buoy", "ring", "tie"];
+    let check = |what: String, answer: String| {
+        assert_eq!(seen(&answer), [""; 0], "{what}: {answer}");
+    };
+    for name in names {
+        for args in [
+            &["context", name, "--code"][..],
+            &["context", name, "--code", "--json"],
+            &["context", name],
+            &["breaks", name, "--proof"],
+            &["breaks", name, "--json"],
+            &["tests", name],
+            &["tests", name, "--json"],
+        ] {
+            check(args.join(" "), shop.run(args));
+        }
+        check(format!("tool context {name}"), shop.tool("context", json!({ "name": name, "code": true })));
+        check(format!("tool breaks {name}"), shop.tool("breaks", json!({ "name": name })));
+        check(format!("tool tests {name}"), shop.tool("tests", json!({ "name": name })));
+    }
+    for args in [
+        &["like", "buoy", "--code"][..],
+        &["like", "buoy", "--code", "--json"],
+        &["search", "pays at the pier"],
+        &["search", "pays at the pier", "--json"],
+        &["links"],
+        &["status"],
+        &["status", "--json"],
+        &["index"],
+    ] {
+        check(args.join(" "), shop.run(args));
+    }
+    check("tool like".into(), shop.tool("like", json!({ "name": "buoy", "code": true })));
+    check("tool search".into(), shop.tool("search", json!({ "words": "pays at the pier" })));
+    for tool in ["links", "questions", "status", "index", "view"] {
+        check(format!("tool {tool}"), shop.tool(tool, json!({})));
+    }
+    shop.run(&["view", "--page", "page.html"]);
+    check("the page".into(), std::fs::read_to_string(shop.0.join("page.html")).unwrap());
+}
+
+#[test]
+fn line_numbers_stay() {
+    let shop = Shop::new("lines");
+    let key = concat!("-----BEGIN PRIVATE", " KEY-----\nharborAAA1\nharborBBB2\nharborCCC3\n-----END PRIVATE", " KEY-----");
+    shop.write("pier.py", &format!("KEY = \"\"\"{key}\"\"\"\n\n\ndef sail():\n    return KEY\n"));
+    shop.run(&["index", "shop"]);
+    let before = shop.run(&["context", "sail", "--code"]);
+    assert!(before.contains("    8  def sail():"), "{before}");
+    shop.run(&["index", "--no-password"]);
+    assert_eq!(shop.run(&["context", "sail", "--code"]), before);
+    assert!(!shop.run(&["context", "pier.py:1", "--code"]).contains("harborAAA1"));
 }
