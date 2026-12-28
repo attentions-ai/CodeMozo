@@ -483,7 +483,7 @@ fn the_report_says_what_the_guard_cannot_do() {
     let done = run(&home.place(), &BOTH, GUARD, false);
     assert!(matches!(find(&done[1], THE_GUARD), Act::Skip(why) if why.contains("Claude Code only")), "{:?}", done[1]);
     let said = report(&home.place(), &done, false);
-    assert!(said.contains("The guard hides what looks like a password from what the assistant reads. It can miss one.\nIn Claude Code the output of a command that fails is not covered.\n"), "{said}");
+    assert!(said.contains("The guard hides what looks like a password from what the assistant reads. It can miss one.\nClaude Code still shows its model the output of a command that fails, and the new lines of a file that changes after it was read.\n"), "{said}");
 }
 
 #[cfg(unix)]

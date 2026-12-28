@@ -260,7 +260,8 @@ pub fn report(place: &Place, outcomes: &[Outcome], plan: bool) -> String {
     if outcomes.iter().any(has_guard) {
         out.push_str(
             "\nThe guard hides what looks like a password from what the assistant reads. It can miss one.\n\
-             In Claude Code the output of a command that fails is not covered.\n",
+             Claude Code still shows its model the output of a command that fails, and the new lines of a file that \
+             changes after it was read.\n",
         );
         if let Some(version) = claude_version(place).filter(|v| guard::is_older(v)) {
             let from = guard::CLAUDE_FROM.map(|n| n.to_string()).join(".");
