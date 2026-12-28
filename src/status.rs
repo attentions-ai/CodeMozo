@@ -31,6 +31,9 @@ pub struct Status {
     pub unresolved: Unresolved,
     /// Questions that no answer was given to: addresses, and databases
     pub questions: Questions,
+    /// The user asked that answers hide what looks like a password
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hides_passwords: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +102,7 @@ pub fn status(map: &Path, answers: &Path) -> Result<Status> {
             reasons: counts(&db, &format!("SELECT reason, count(*) FROM unresolved GROUP BY reason ORDER BY count(*) DESC, reason LIMIT {MOST_REASONS}"))?,
         },
         questions: Questions { addresses: questions.len() - databases, databases },
+        hides_passwords: store::hides_passwords(&db),
     })
 }
 
@@ -150,6 +154,9 @@ impl Status {
         match not_in_code(self.questions.addresses, self.questions.databases) {
             Some(said) => out.push_str(&format!("{said}. {ask}\n")),
             None => out.push_str("No question waits for an answer\n"),
+        }
+        if self.hides_passwords {
+            out.push_str("Answers hide what looks like a password or a key\n");
         }
         out
     }

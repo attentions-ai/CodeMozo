@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codemozo::ask::{self, Answers};
 use codemozo::breaks::{self, Change, Graph, Show};
-use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, status, store, tested, view, world};
+use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, secrets, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -220,6 +220,15 @@ enum Command {
         /// Show every test, however many there are
         #[arg(long)]
         all: bool,
+    },
+    /// List where the code holds what looks like a password or a key: file and line, never the value
+    Passwords {
+        /// The map to read
+        #[arg(long, default_value = "codemozo.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Say how far to trust the map: when it was made, whether the code changed since, what was
     /// read, how sure the links are, and what stayed open
@@ -441,6 +450,7 @@ fn main() -> Result<()> {
             if let Some(said) = status::not_in_code(addresses, databases) {
                 println!("{said}. If you know them, run `codemozo ask`");
             }
+            print!("{}", secrets::report(&map)?);
         }
         Command::Demo { folder } => {
             demo::write(&folder)?;
@@ -593,6 +603,22 @@ fn main() -> Result<()> {
                 if let Some(warning) = note.text(AGAIN) {
                     println!("\n{warning}");
                 }
+            }
+        }
+        Command::Passwords { map, json } => {
+            let db = store::open(&map)?;
+            let hidden = store::hides_passwords(&db);
+            let places = secrets::in_map(&db)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &serde_json::json!({ "hidden": hidden, "places": places }))?;
+                return Ok(());
+            }
+            for p in &places {
+                println!("{}/{}:{}  {}{}", p.repository, p.file, p.line, p.name, if p.test { "  (test)" } else { "" });
+            }
+            match secrets::told(&places, hidden) {
+                Some(said) => print!("\n{said}{}", if hidden { String::new() } else { secrets::how_to_hide(&map) }),
+                None => println!("Nothing in this map looks like a password or a key"),
             }
         }
         Command::Status { map, answers, json } => {

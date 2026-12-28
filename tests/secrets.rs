@@ -429,3 +429,106 @@ fn line_numbers_stay() {
     assert_eq!(shop.run(&["context", "sail", "--code"]), before);
     assert!(!shop.run(&["context", "pier.py:1", "--code"]).contains("harborAAA1"));
 }
+
+// ---------- what the user is told ----------
+
+const TOLD: &str = "\
+9 values in your code look like passwords or keys, and 1 more in tests. Answers with code can show them.
+See where they are:  codemozo passwords
+Hide them:           codemozo index --no-password
+";
+
+/// The shop with one more value, in a test
+fn with_a_test(test: &str) -> Shop {
+    let shop = Shop::new(test);
+    shop.write("tests/test_pay.py", "from pay import pay\n\n\ndef test_pay():\n    assert pay(1, password=\"harbor-4471\")\n");
+    shop
+}
+
+#[test]
+fn index_says_how_many() {
+    let shop = with_a_test("told");
+    let answer = shop.run(&["index", "shop"]);
+    assert!(answer.ends_with(TOLD), "{answer}");
+    let answer = shop.run(&["index", "--no-password"]);
+    assert!(answer.ends_with("9 values in your code look like passwords or keys, and 1 more in tests. Answers hide them.\n"), "{answer}");
+    assert!(shop.run(&["status"]).contains("\nAnswers hide what looks like a password or a key\n"));
+    shop.run(&["index", "--show-password"]);
+    assert!(!shop.run(&["status"]).contains("password"));
+    // The commands name the map when it is not the usual one.
+    let answer = shop.run(&["index", "shop", "--map", "other.db"]);
+    assert!(answer.contains("codemozo passwords --map other.db\n") && answer.contains("codemozo index --no-password --map other.db\n"), "{answer}");
+}
+
+#[test]
+fn index_says_nothing_when_there_are_none() {
+    let shop = Shop::new("clean");
+    for file in [".env", "pay.py", "docker-compose.yml", "buoy.py", ".github/workflows/test.yml"] {
+        shop.write(file, "");
+    }
+    assert!(!shop.run(&["index", "shop"]).contains("password"));
+    assert_eq!(shop.run(&["passwords"]), "Nothing in this map looks like a password or a key\n");
+    shop.write(".env", "DB_PASSWORD=harbor-4471\n");
+    let answer = shop.run(&["index"]);
+    assert!(answer.contains("\n1 value in your code looks like a password or a key. Answers with code can show it.\n"), "{answer}");
+}
+
+#[test]
+fn passwords_lists_places_and_no_value() {
+    let shop = with_a_test("places");
+    shop.run(&["index", "shop"]);
+    let answer = shop.run(&["passwords"]);
+    assert_eq!(
+        answer,
+        "\
+shop/.env:1  DB_PASSWORD
+shop/.github/workflows/test.yml:4  token
+shop/buoy.py:5  api_key
+shop/buoy.py:8  an address with a password
+shop/docker-compose.yml:5  DB_PASSWORD
+shop/pay.py:3  API_KEY
+shop/pay.py:6  password
+shop/pay.py:7  the form of a key
+shop/pay.py:8  token
+shop/tests/test_pay.py:5  password  (test)
+
+9 values in your code look like passwords or keys, and 1 more in tests. Answers with code can show them.
+Hide them:           codemozo index --no-password
+"
+    );
+    let json: Value = serde_json::from_str(&shop.run(&["passwords", "--json"])).unwrap();
+    assert_eq!(json["hidden"], false);
+    assert_eq!(json["places"][0], json!({ "repository": "shop", "file": ".env", "line": 1, "name": "DB_PASSWORD", "test": false }));
+    assert_eq!(seen(&json.to_string()), [""; 0]);
+    shop.run(&["index", "--no-password"]);
+    assert!(shop.run(&["passwords"]).ends_with(" Answers hide them.\n"));
+}
+
+/// The assistant tells the user, and the user decides.
+#[test]
+fn a_tool_gives_the_count_and_no_place() {
+    let shop = with_a_test("assistant");
+    shop.run(&["index", "shop"]);
+    let answer = shop.tool("index", json!({}));
+    let told = "Tell the user, who decides: `codemozo passwords` lists them, and `codemozo index --no-password` hides them in every answer";
+    assert!(answer.contains("look like passwords or keys") && answer.contains(told), "{answer}");
+    assert!(!answer.contains("pay.py"), "{answer}");
+    // Whatever it asks for, the choice stays as it was.
+    shop.tool("index", json!({ "no_password": true, "hide": true }));
+    assert!(!shop.hides());
+    shop.run(&["index", "--no-password"]);
+    let answer = shop.tool("index", json!({ "show_password": true, "hide": false }));
+    assert!(shop.hides() && answer.contains("Answers hide them.") && !answer.contains("Tell the user"), "{answer}");
+    let list = Server::new(shop.0.clone(), None).reply(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()).unwrap();
+    assert!(!list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "passwords"));
+}
+
+#[test]
+fn files_that_are_gone_or_not_utf8() {
+    let shop = Shop::new("odd");
+    std::fs::write(shop.code().join("old.py"), b"# caf\xe9\nPASSWORD = \"harbor-4471\"\n").unwrap();
+    shop.run(&["index", "shop"]);
+    std::fs::remove_file(shop.code().join("pay.py")).unwrap();
+    let answer = shop.run(&["passwords"]);
+    assert!(answer.contains("shop/old.py:2  PASSWORD\n") && !answer.contains("pay.py"), "{answer}");
+}

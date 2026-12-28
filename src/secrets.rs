@@ -6,7 +6,13 @@
 
 use crate::lang::Lang;
 use crate::search::words;
+use crate::store;
+use anyhow::Result;
+use rayon::prelude::*;
+use rusqlite::Connection;
+use serde::Serialize;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 /// What stands in the place of a value
 pub const HIDDEN: &str = "[hidden]";
@@ -18,6 +24,8 @@ pub enum Why {
     Name,
     /// The form of the value itself
     Shape,
+    /// Its place in an address, as `scheme://user:password@host`
+    Address,
 }
 
 /// A value that looks like a password. It says where, and never what.
@@ -104,6 +112,87 @@ pub fn none(count: &usize) -> bool {
     *count == 0
 }
 
+// ---------- in all the code of a map ----------
+
+/// Where a value is that looks like a password. It never holds the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Place {
+    pub repository: String,
+    pub file: String,
+    pub line: u32,
+    /// The name beside the value, or what gave it away
+    pub name: String,
+    /// It is in a file of tests
+    pub test: bool,
+}
+
+/// Every place in the files that a map was made from, those in tests last. It reads the code as
+/// it is now. A file that is gone is left out.
+pub fn in_map(db: &Connection) -> Result<Vec<Place>> {
+    let mut files = db.prepare(
+        "SELECT r.name, o.path, s.path, coalesce(f.is_test, 0) FROM source s JOIN repository r ON r.id = s.repository
+         JOIN root o ON o.repository = r.id LEFT JOIN file f ON f.repository = s.repository AND f.path = s.path
+         ORDER BY r.name, s.path",
+    )?;
+    let files = files.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<Vec<(String, String, String, bool)>>>()?;
+    let mut places: Vec<Place> = files
+        .par_iter()
+        .flat_map_iter(|(repository, root, file, test)| {
+            let bytes = std::fs::read(PathBuf::from(root).join(file)).unwrap_or_default();
+            find(&String::from_utf8_lossy(&bytes), settings(file)).into_iter().map(|f| Place {
+                repository: repository.clone(),
+                file: file.clone(),
+                line: f.line,
+                name: f.name.unwrap_or_else(|| if f.why == Why::Address { "an address with a password" } else { "the form of a key" }.into()),
+                test: *test,
+            })
+        })
+        .collect();
+    places.sort_by_key(|p| p.test);
+    Ok(places)
+}
+
+/// How many there are, and whether answers show them. Nothing when there are none.
+pub fn told(places: &[Place], hidden: bool) -> Option<String> {
+    let tests = places.iter().filter(|p| p.test).count();
+    let (count, place) = match places.len() - tests {
+        0 => (tests, "tests"),
+        code => (code, "your code"),
+    };
+    let more = if count < places.len() { format!(", and {tests} more in tests") } else { String::new() };
+    let answers = match (hidden, places.len()) {
+        (true, _) => "Answers hide them",
+        (false, 1) => "Answers with code can show it",
+        (false, _) => "Answers with code can show them",
+    };
+    match count {
+        0 => None,
+        1 => Some(format!("1 value in {place} looks like a password or a key{more}. {answers}.\n")),
+        n => Some(format!("{n} values in {place} look like passwords or keys{more}. {answers}.\n")),
+    }
+}
+
+/// What `index` says at its end, for a person: how many, and the two commands. Empty when there are none.
+pub fn report(map: &Path) -> Result<String> {
+    let db = store::open(map)?;
+    let hidden = store::hides_passwords(&db);
+    let Some(mut said) = told(&in_map(&db)?, hidden) else { return Ok(String::new()) };
+    if !hidden {
+        said.push_str(&format!("See where they are:  codemozo passwords{}\n{}", named(map), how_to_hide(map)));
+    }
+    Ok(said)
+}
+
+/// The line with the command that hides them
+pub fn how_to_hide(map: &Path) -> String {
+    format!("Hide them:           codemozo index --no-password{}\n", named(map))
+}
+
+/// The option that names the map, when it is not the usual one
+fn named(map: &Path) -> String {
+    if map == Path::new(store::FILE) { String::new() } else { format!(" --map {}", map.display()) }
+}
+
 // ---------- by the form ----------
 
 /// The lines between the two marks of a private key. A mark alone, as in code that looks for one, is no key.
@@ -166,7 +255,7 @@ fn addresses(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)
         let Some((name, password)) = user.split_once(':') else { continue };
         if !password.is_empty() && password != HIDDEN && !to_fill_in(password) {
             let start = from + name.len() + 1;
-            add(Why::Shape, None, start..start + password.len());
+            add(Why::Address, None, start..start + password.len());
         }
     }
 }
