@@ -8,7 +8,7 @@ use crate::ask::{Answer, Answers};
 use crate::breaks::{self, Change, Graph, Show, Target};
 use crate::map::LinkKind;
 use crate::refresh::{self, Note};
-use crate::{change, context, fresh, index, status, store, tables, tested, view};
+use crate::{change, context, fresh, index, like, status, store, tables, tested, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -111,6 +111,7 @@ impl Server {
             "search" => Server::search,
             "breaks" => Server::breaks,
             "tests" => Server::tests,
+            "like" => Server::like,
             "links" => Server::links,
             "questions" => Server::questions,
             "answer" => Server::answer,
@@ -388,6 +389,23 @@ impl Server {
         Ok(Server::older(&note) + &listed)
     }
 
+    /// The pieces that make up something in the code, as `codemozo like` lists them. It writes no code.
+    fn like(&self, args: &Value) -> Result<String> {
+        let Some(word) = text(args, "name")? else { bail!("give `name`: the class that the new code should be like") };
+        let (db, note) = self.open(args, false)?;
+        let ask = like::Ask { word, repository: text(args, "repository")?, inside: text(args, "folder")?, code: flag(args, "code")? };
+        let answer = like::like(&db, &ask).map_err(|e| {
+            let said = format!("{e:#}").replace("with --repository", "with `repository`");
+            anyhow::anyhow!("{}", said.replace("Run `codemozo index` and ask again", &format!("{AGAIN} and ask again")))
+        })?;
+        if flag(args, "json")? {
+            let mut json = serde_json::to_value(&answer)?;
+            json["map"] = note.json(AGAIN);
+            return Ok(json.to_string());
+        }
+        Ok(Server::older(&note) + &answer.text())
+    }
+
     fn links(&self, args: &Value) -> Result<String> {
         let kinds = texts(args, "kind")?;
         if let Some(wrong) = kinds.iter().find(|k| LinkKind::parse(k).is_none()) {
@@ -556,7 +574,7 @@ fn texts(args: &Value, key: &str) -> Result<Vec<String>> {
 
 // ---------- what the assistant sees ----------
 
-const TOOLS: [&str; 12] = ["context", "check", "status", "index", "find", "search", "breaks", "tests", "links", "questions", "answer", "view"];
+const TOOLS: [&str; 13] = ["context", "check", "status", "index", "find", "search", "breaks", "tests", "like", "links", "questions", "answer", "view"];
 
 fn tools() -> Value {
     let map = json!({ "type": "string", "description": MAP });
@@ -810,6 +828,30 @@ fn tools() -> Value {
                     "json": { "type": "boolean", "description": "Answer in JSON, as `codemozo tests --json` does" },
                     "map": map,
                 },
+            },
+            "annotations": looks,
+        },
+        {
+            "name": "like",
+            "title": "What to write for one more like this",
+            "description": "The pieces that make up something the code already has, in the order to write one more like \
+                it: first what to copy, then what only uses it and may need the new one beside it, such as a \
+                router, an import or a list. Call it before the first edit when the user asks to add something \
+                that is like what is there. Then do one piece at a time, and do not stop after the copies: new \
+                code that nothing uses does nothing. It starts at the class with this name, and cuts Python and \
+                TypeScript files. Tests and migrations are left out. It can miss a place, so run the project's \
+                own checks after. CodeMozo writes no code.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The class that the new code should be like, as `ItemService`" },
+                    "repository": { "type": "string", "description": "The repository. Needed only when the name is in more than one" },
+                    "folder": { "type": "string", "description": "Only files in this folder of the repository, as `backend/app`" },
+                    "code": { "type": "boolean", "description": "Show the lines of code of each piece" },
+                    "json": { "type": "boolean", "description": "Answer in JSON, as `codemozo like --json` does" },
+                    "map": map,
+                },
+                "required": ["name"],
             },
             "annotations": looks,
         },

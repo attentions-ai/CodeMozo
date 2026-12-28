@@ -1,6 +1,6 @@
 ---
 name: codemozo
-description: "Use CodeMozo's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field, table, column or file that other code may use, or change what a function or a web route gives back, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Also use it when a codemozo.db map is in the working folder or a folder above it."
+description: "Use CodeMozo's map of many repositories, in Python, TypeScript, Java, C#, Go, Rust, C++ and two dozen other languages, to learn what breaks when code changes, in every repository, and why. Use it before you rename, remove, or change the parameters of a function, class, method, field, table, column or file that other code may use, or change what a function or a web route gives back, and when the user asks: what breaks if I change X, who uses X, who calls this function or this endpoint over the web, is it safe to change, what does this change or diff break, which services depend on this, review this change across repositories. Use it too before you add something that is like what the code has, as one more endpoint, model or service. Also use it when a codemozo.db map is in the working folder or a folder above it."
 ---
 
 # CodeMozo: what breaks, in every repository, and why
@@ -28,6 +28,7 @@ In Claude Code the tools are named `mcp__codemozo__<tool>`.
 | What breaks for one kind of change? | `breaks(name, change="parameters")` |
 | Which tests reach it, and which command runs them? | `tests(name)`, or `breaks(name, tests=true)` |
 | Which tests reach a diff? | `tests(patch)` |
+| What makes up X, to write one more like it? | `like(name)`, or `like(name, code=true)` |
 | Why is this use linked? | `breaks(name, proof=true)` |
 | Every place, not the short list | `breaks(name, all=true)` |
 | Everything, for a program or a long audit | `breaks(name, json=true)` |
@@ -95,6 +96,21 @@ one you mean. When it matters which one, ask the user, or say which one you chos
 
 A hook adds a short note before an edit to a file that the map holds, when other code uses what the edit
 changes. Take it as a reason to call `context`, not as the whole answer.
+
+## When you add one more of what the code has
+
+When the user asks for something like what is there, as "add toys, like pets":
+
+1. Call `like` on the class of what is there, as `like(name="Pet")`, before the first edit. It lists the
+   pieces to COPY and the pieces to ADJUST. When the name is in more than one repository, give `repository`.
+2. Do the pieces one at a time, in that order. Leave out what the user did not ask for.
+3. Do every ADJUST piece too, or say why it needs nothing. They connect the new code: the router, the
+   imports, the lists. New code that nothing uses does nothing, and the project's checks may not say so.
+4. Run the project's own checks and tests. The list can miss a place, such as a name that stands only in a
+   text. Search with Grep for the old name, and look at what the list does not have.
+
+`like` starts at a class and cuts Python and TypeScript files. It leaves out tests and migrations, so ask
+the user whether they want them.
 
 ## What a diff breaks
 
