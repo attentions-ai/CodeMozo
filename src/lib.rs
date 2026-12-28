@@ -26,6 +26,7 @@ pub mod names;
 pub mod queues;
 pub mod refresh;
 pub mod packages;
+pub mod pieces;
 pub mod responses;
 pub mod rpc;
 pub mod runs;
