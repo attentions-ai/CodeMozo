@@ -2,7 +2,7 @@
 //! invented. A known shape is put together from two pieces, so that nobody takes it for a real key.
 
 use codemozo::mcp::Server;
-use codemozo::secrets::{HIDDEN, find, hide};
+use codemozo::secrets::{HIDDEN, find, hide, hide_output};
 use codemozo::store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -726,4 +726,66 @@ fn the_links_stay() {
     let links = shop.run(&["links"]);
     shop.run(&["index", "--no-password"]);
     assert_eq!(shop.run(&["links"]), links);
+}
+
+// ---------- the output of a command ----------
+
+#[test]
+fn the_output_of_a_command() {
+    for (command, text, hidden, count) in [
+        ("cat .env", "A=1\nDB_PASSWORD=harbor-5501\n", "A=1\nDB_PASSWORD=[hidden]\n", 1),
+        ("printenv", "HOME=/x\nDB_PASSWORD=harbor-5501\n", "HOME=/x\nDB_PASSWORD=[hidden]\n", 1),
+        ("kubectl get secret pier -o yaml", "data:\n  password: harbor5501\n", "data:\n  password: [hidden]\n", 1),
+        (
+            "grep -rn harbor .",
+            "./.env:1:DB_PASSWORD=harbor-5501\n./pay.py:1:API_KEY = \"harbor-4472\"\n",
+            "./.env:1:DB_PASSWORD=[hidden]\n./pay.py:1:API_KEY = \"[hidden]\"\n",
+            2,
+        ),
+        ("grep -r harbor .", "./.env:DB_PASSWORD=harbor-5501\n", "./.env:DB_PASSWORD=[hidden]\n", 1),
+        ("grep -rn -A1 A= .", "./.env:1:A=1\n./.env-2-DB_PASSWORD=harbor-5501\n", "./.env:1:A=1\n./.env-2-DB_PASSWORD=[hidden]\n", 1),
+        ("grep -n harbor .env", "2:DB_PASSWORD=harbor-5501\n", "2:DB_PASSWORD=[hidden]\n", 1),
+        ("grep password app.yml", "pier.db.password: harbor-5501\n", "pier.db.password: [hidden]\n", 1),
+        ("cat -n .env", "     1\tDB_PASSWORD=harbor-5501\n", "     1\tDB_PASSWORD=[hidden]\n", 1),
+        (
+            "git diff",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-db_password=harbor-5501\n+db_password=harbor-5502\n",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-db_password=[hidden]\n+db_password=[hidden]\n",
+            2,
+        ),
+        (
+            "git show",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n@@ -1 +0,0 @@\n-db_password=harbor-5501\n",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n@@ -1 +0,0 @@\n-db_password=[hidden]\n",
+            1,
+        ),
+        ("", "", "", 0),
+    ] {
+        assert_eq!(hide_output(text, command), (hidden.to_string(), count), "{command}");
+    }
+}
+
+#[test]
+fn code_in_the_output_of_a_command_stays() {
+    for (command, text) in [
+        ("cat login.py", "login(user, password=form.password1)\ntoken=request.token_of(user1)\n"),
+        ("grep -rn password src", "src/login.py:4:    password=form1.password,\n"),
+        ("git diff", "diff --git a/login.py b/login.py\n--- a/login.py\n+++ b/login.py\n@@ -1 +1 @@\n+    password=form1.password,\n"),
+        ("cargo test", "test token=ok1234 ... ok\n12:30:01 password reset sent\n"),
+        ("python3.11 -m pytest", "token=ok1234\n"),
+    ] {
+        assert_eq!(hide_output(text, command), (text.to_string(), 0), "{command}");
+    }
+}
+
+#[test]
+fn a_private_key_with_marks_before_its_lines() {
+    let key = [concat!("-----BEGIN PRIVATE", " KEY-----"), "harborAAA1harborAAA1", "harborBBB2==", concat!("-----END PRIVATE", " KEY-----")];
+    let numbered: String = key.iter().enumerate().map(|(i, l)| format!("{:>6}\t{l}\n", i + 1)).collect();
+    let diff: String = "diff --git a/k.pem b/k.pem\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,4 @@\n".to_string() + &key.map(|l| format!("+{l}\n")).concat();
+    for (command, text) in [("cat -n k.pem", numbered), ("git diff", diff)] {
+        let (hidden, count) = hide_output(&text, command);
+        assert!(!hidden.contains("harbor"), "{hidden}");
+        assert_eq!((hidden.lines().count(), count), (text.lines().count(), 1));
+    }
 }

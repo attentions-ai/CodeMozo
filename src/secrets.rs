@@ -64,6 +64,11 @@ pub fn settings(path: &str) -> bool {
 /// Everything in `text` that looks like a password or a key, in the order of the text. `settings`
 /// is for a file as `.env` or Docker Compose, where a value needs no quotes.
 pub fn find(text: &str, settings: bool) -> Vec<Found> {
+    find_by(text, |_| settings)
+}
+
+/// As [`find`], where `settings` says it for each line
+fn find_by(text: &str, settings: impl Fn(&str) -> bool) -> Vec<Found> {
     let mut all = Vec::new();
     private_keys(text, &mut all);
     let (mut start, mut named, mut goes_on) = (0, None, None);
@@ -73,7 +78,7 @@ pub fn find(text: &str, settings: bool) -> Vec<Found> {
         shapes(line, &mut add);
         addresses(line, &mut add);
         quoted(line, &mut goes_on, &mut add);
-        if settings {
+        if settings(line) {
             setting(line, &mut named, &mut add);
             pairs(line, 0, false, &mut add);
         }
@@ -93,9 +98,19 @@ pub fn find(text: &str, settings: bool) -> Vec<Found> {
 
 /// The text with [`HIDDEN`] in the place of each value. It has as many lines as before.
 pub fn hide(text: &str, settings: bool) -> String {
+    hide_count(text, settings).0
+}
+
+/// As [`hide`], and how many values it hid
+pub fn hide_count(text: &str, settings: bool) -> (String, usize) {
+    replace(text, find(text, settings))
+}
+
+fn replace(text: &str, all: Vec<Found>) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
+    let count = all.iter().filter(|f| !f.part).count();
     let mut from = 0;
-    for f in find(text, settings) {
+    for f in all {
         out.push_str(&text[from..f.at.start]);
         match f.why {
             Why::Key => hide_key(&text[f.at.clone()], &mut out),
@@ -104,7 +119,7 @@ pub fn hide(text: &str, settings: bool) -> String {
         from = f.at.end;
     }
     out.push_str(&text[from..]);
-    out
+    (out, count)
 }
 
 /// An address without its scheme, as a question names it, with its password hidden
@@ -152,6 +167,146 @@ pub fn hidden(count: usize) -> String {
 /// For JSON: an answer that hides nothing does not say so.
 pub fn none(count: &usize) -> bool {
     *count == 0
+}
+
+// ---------- in the output of a command ----------
+
+/// Commands that print settings with no file to name
+const TELLERS: [&str; 7] = ["kubectl", "docker", "helm", "vault", "aws", "gcloud", "az"];
+/// Files of settings whose names have no dot
+const NO_DOT: [&str; 2] = ["Dockerfile", "credentials"];
+
+/// What a command printed, with [`HIDDEN`] in the place of each value, and how many it hid. The lines
+/// can have marks before them, as the numbers of `cat -n`, the places of `grep -n`, and the signs of
+/// `git diff`. What a line needs to count as a setting depends on the file that it is of.
+pub fn hide_output(text: &str, command: &str) -> (String, usize) {
+    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || "\"'`;|&<>()=".contains(c)).filter(|w| !w.is_empty()).collect();
+    let named = words.iter().any(|w| is_settings_file(w) || TELLERS.contains(&last_part(w)));
+    let searches = words.iter().any(|w| ["grep", "egrep", "rg", "zgrep"].contains(&last_part(w)));
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut diff = Diff::default();
+    // Lines of one file that follow each other are read as one text: a private key has many lines.
+    let mut groups: Vec<(Option<String>, Vec<(&str, &str)>)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let (mark, file) = match diff.mark(line, lines.get(i + 1).copied().unwrap_or_default()) {
+            Some(mark) => (mark, diff.file.clone()),
+            None => place_before(line, searches),
+        };
+        let cut = line.split_at(mark);
+        match groups.last_mut() {
+            Some((of, group)) if *of == file => group.push(cut),
+            _ => groups.push((file, vec![cut])),
+        }
+    }
+    let (mut out, mut count) = (String::with_capacity(text.len()), 0);
+    for (file, group) in groups {
+        let whole = file.as_deref().map_or(named, settings);
+        let bare: String = group.iter().map(|(_, line)| *line).collect();
+        let (hidden, n) = replace(&bare, find_by(&bare, |line| whole || is_variable(line)));
+        count += n;
+        for ((mark, _), line) in group.iter().zip(hidden.split_inclusive('\n')) {
+            out.push_str(mark);
+            out.push_str(line);
+        }
+    }
+    (out, count)
+}
+
+fn last_part(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Whether a word of a command names a file of settings, as `.env` or `conf/app.yml`
+fn is_settings_file(word: &str) -> bool {
+    let name = last_part(word);
+    let ending = name.rsplit_once('.').is_some_and(|(_, end)| end.starts_with(|c: char| c.is_ascii_alphabetic()));
+    !word.contains("://") && !word.starts_with('-') && (NO_DOT.contains(&name) || ending && settings(word))
+}
+
+/// `NAME=value`, as `printenv` writes it
+fn is_variable(line: &str) -> bool {
+    let line = line.strip_prefix("export ").unwrap_or(line);
+    line.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
+/// Where the text of a line starts, after the place or the number that a command writes before it,
+/// and the file of that place
+fn place_before(line: &str, searches: bool) -> (usize, Option<String>) {
+    let digits = |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    // `     1<tab>` of `cat -n`
+    let space = line.len() - line.trim_start_matches(' ').len();
+    let number = digits(&line[space..]);
+    if number > 0 && line[space + number..].starts_with('\t') {
+        return (space + number + 1, None);
+    }
+    // `12:` or `12-` of a search in one file
+    if searches && number > 0 && line[number..].starts_with([':', '-']) {
+        return (number + 1, None);
+    }
+    let is_path = |path: &str| !path.is_empty() && path.contains(['.', '/']) && path.contains(char::is_alphabetic) && !path.contains(['"', '\'', '=', '(', '\t']);
+    // `path:12:` or, for the lines around, `path-12-`
+    for sign in [':', '-'] {
+        if sign == '-' && !searches {
+            continue;
+        }
+        for (at, _) in line.match_indices(sign).take(20) {
+            let number = digits(&line[at + 1..]);
+            if number > 0 && line[at + 1 + number..].starts_with(sign) && is_path(&line[..at]) {
+                return (at + number + 2, Some(line[..at].to_string()));
+            }
+        }
+    }
+    // `path:`, which can also be the name of a setting, as `pier.db.password: ...`
+    if searches && let Some((path, rest)) = line.split_once(':') {
+        let is_name = rest.starts_with(' ') && sensitive(path).is_some();
+        if is_path(path) && !path.contains(' ') && !is_name {
+            return (path.len() + 1, Some(path.to_string()));
+        }
+    }
+    (0, None)
+}
+
+/// Where a patch is, line by line
+#[derive(Default)]
+struct Diff {
+    file: Option<String>,
+    inside: bool,
+}
+
+impl Diff {
+    /// How long the mark of a line of a patch is, or None when the line is of no patch
+    fn mark(&mut self, line: &str, next: &str) -> Option<usize> {
+        let name = |rest: &str| {
+            let path = rest.trim_end().split('\t').next().unwrap_or_default();
+            let path = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path);
+            (path != "/dev/null").then(|| path.to_string())
+        };
+        if line.starts_with("diff ") || line.starts_with("--- ") && next.starts_with("+++ ") {
+            *self = Diff { file: line.strip_prefix("--- ").and_then(name), inside: false };
+            return self.file.as_ref().map(|_| 0);
+        }
+        if !self.inside && let Some(rest) = line.strip_prefix("+++ ") {
+            self.file = name(rest).or(self.file.take());
+        }
+        if line.starts_with("@@ ") {
+            self.inside = self.file.is_some();
+            return self.file.as_ref().map(|_| 0);
+        }
+        if !self.inside {
+            return self.file.as_ref().map(|_| 0);
+        }
+        if line.starts_with(['+', '-', ' ', '\\']) {
+            return Some(1);
+        }
+        if line.trim().is_empty() {
+            return Some(0);
+        }
+        // The patch is over, as in `git log -p`.
+        *self = Diff::default();
+        None
+    }
 }
 
 // ---------- in all the code of a map ----------
