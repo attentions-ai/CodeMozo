@@ -256,17 +256,29 @@ pub fn report(place: &Place, outcomes: &[Outcome], plan: bool) -> String {
     if !plan && !changed.is_empty() {
         out.push_str(&format!("\nRestart {} to load the change.\n", changed.join(" and ")));
     }
-    let has_guard = |o: &Outcome| o.steps.iter().any(|s| s.what == THE_GUARD && matches!(s.act, Act::Add | Act::Update | Act::Keep));
-    if outcomes.iter().any(has_guard) {
+    let did = |client: Client, what: &str, acts: &[Act]| {
+        outcomes.iter().any(|o| o.client == client && o.steps.iter().any(|s| s.what == what && acts.contains(&s.act)))
+    };
+    let guard = |client: Client| did(client, THE_GUARD, &[Act::Add, Act::Update, Act::Keep]);
+    if Client::ALL.into_iter().any(guard) {
+        out.push_str("\nThe guard hides what looks like a password from what the assistant reads. It can miss one.\n");
+    }
+    if guard(Client::ClaudeCode) {
         out.push_str(
-            "\nThe guard hides what looks like a password from what the assistant reads. It can miss one.\n\
-             Claude Code still shows its model the output of a command that fails, and the new lines of a file that \
+            "Claude Code still shows its model the output of a command that fails, and the new lines of a file that \
              changes after it was read.\n",
         );
         if let Some(version) = claude_version(place).filter(|v| guard::is_older(v)) {
             let from = guard::CLAUDE_FROM.map(|n| n.to_string()).join(".");
             out.push_str(&format!("The claude on your PATH is {version}. The guard needs {from} or newer, and hides nothing there.\n"));
         }
+    }
+    if guard(Client::Codex) {
+        out.push_str("Codex still shows its model what a command prints while it runs, when the command is a slow one.\n");
+    }
+    let new = [Act::Add, Act::Update];
+    if did(Client::Codex, THE_GUARD, &new) || did(Client::Codex, &hooks_what(&CODEX_HOOKS), &new) {
+        out.push_str("\nCodex runs a new hook only after you trust it. Type /hooks in Codex and trust the ones of codemozo.\n");
     }
     out
 }
@@ -279,14 +291,28 @@ fn claude_version(place: &Place) -> Option<String> {
     String::from_utf8_lossy(&said.stdout).split_whitespace().next().map(str::to_string)
 }
 
+/// The hooks of CodeMozo of one kind in the `hooks` of a tool's settings
+fn hooks_of(hooks: &Value, kind: Kind) -> Vec<Entry> {
+    let mut root = Map::from_iter([("hooks".to_string(), hooks.clone())]);
+    take_hooks(&mut root, kind).unwrap_or_default()
+}
+
 /// The tools that the guard is in
 pub fn guarded(place: &Place) -> Vec<Client> {
-    let is_in = |path: PathBuf| {
+    let has = |hooks: Option<&Value>| hooks.is_some_and(|h| !hooks_of(h, Kind::Guard).is_empty());
+    let in_json = |path: PathBuf| {
         let root = read(&path).ok().flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        let groups = root.as_ref().and_then(|r| r.pointer("/hooks/PostToolUse")).and_then(Value::as_array);
-        groups.is_some_and(|all| all.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().any(|h| hook_kind(h) == Some(Kind::Guard)))
+        has(root.as_ref().and_then(|r| r.get("hooks")))
     };
-    Client::ALL.into_iter().filter(|c| *c == Client::ClaudeCode && is_in(place.claude_dir().join("settings.json"))).collect()
+    let in_toml = |path: PathBuf| {
+        let root = read(&path).ok().flatten().and_then(|text| toml::from_str::<toml::Table>(&text).ok());
+        has(root.and_then(|r| r.get("hooks").map(|h| json!(h))).as_ref())
+    };
+    let is_in = |client: &Client| match client {
+        Client::ClaudeCode => in_json(place.claude_dir().join("settings.json")),
+        Client::Codex => in_json(place.codex_dir().join("hooks.json")) || in_toml(place.codex_dir().join("config.toml")),
+    };
+    Client::ALL.into_iter().filter(is_in).collect()
 }
 
 /// The skill and the agents, as Claude Code reads them
@@ -539,6 +565,10 @@ const CLAUDE_GUARD: [Hook; 2] = [
     Hook { event: "PostToolUse", matcher: Some("Read|Bash|PowerShell|Grep|mcp__.*"), timeout: 15 },
     Hook { event: "PreToolUse", matcher: Some("Write|Edit|MultiEdit"), timeout: 15 },
 ];
+const CODEX_GUARD: [Hook; 2] = [
+    Hook { event: "PostToolUse", matcher: Some("Bash|mcp__.*"), timeout: 15 },
+    Hook { event: "PreToolUse", matcher: Some("apply_patch"), timeout: 15 },
+];
 const THE_GUARD: &str = "the password guard";
 /// With it Claude Code reads a file that the user names with `@` as every other file, so that the guard sees it
 const MENTIONS: &str = "CLAUDE_CODE_DISABLE_FILE_MENTIONS";
@@ -673,8 +703,9 @@ fn put_hooks(root: &mut Map<String, Value>, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-/// The steps for the hooks of a JSON file: the ones of the map and, for a tool that has one, the guard
-fn json_hooks_file(path: PathBuf, hooks: &[Hook], guard: Option<&[Hook]>, handler: impl Fn(Kind) -> Value, how: How) -> Result<Vec<Step>> {
+/// The steps for the hooks of a JSON file: the ones of the map and the guard. With `mentions` the guard needs
+/// the setting [`MENTIONS`] too.
+fn json_hooks_file(path: PathBuf, hooks: &[Hook], guard: &[Hook], mentions: bool, handler: impl Fn(Kind) -> Value, how: How) -> Result<Vec<Step>> {
     let entries = |hooks: &[Hook], kind: Kind| -> Vec<Entry> {
         let entry = |hook: &Hook| {
             let mut handler = handler(kind);
@@ -702,12 +733,12 @@ fn json_hooks_file(path: PathBuf, hooks: &[Hook], guard: Option<&[Hook]>, handle
         let want = if !how.remove && how.hooks { entries(hooks, Kind::Map) } else { Vec::new() };
         say(&had, &want, hooks_what(hooks));
         wanted.extend(want);
-        if let Some(guard) = guard {
-            let had = take_hooks(root, Kind::Guard)?;
-            let on = !how.remove && how.guard.unwrap_or(!had.is_empty());
-            let want = if on { entries(guard, Kind::Guard) } else { Vec::new() };
-            say(&had, &want, THE_GUARD.to_string());
-            wanted.extend(want);
+        let had = take_hooks(root, Kind::Guard)?;
+        let on = !how.remove && how.guard.unwrap_or(!had.is_empty());
+        let want = if on { entries(guard, Kind::Guard) } else { Vec::new() };
+        say(&had, &want, THE_GUARD.to_string());
+        wanted.extend(want);
+        if mentions {
             if on {
                 let env = root.entry("env").or_insert_with(|| json!({}));
                 env.as_object_mut().context("its env is not a JSON object")?.entry(MENTIONS).or_insert_with(|| json!("1"));
@@ -765,7 +796,7 @@ fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
         Ok(Some((act, "the codemozo MCP server".to_string())))
     })?);
     let handler = |kind| hook_handler(&crate::world::slashes(&place.program), cfg!(windows), true, kind);
-    steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, Some(&CLAUDE_GUARD), handler, how)?);
+    steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, &CLAUDE_GUARD, true, handler, how)?);
     let skill = (!how.remove).then(|| skill(Client::ClaudeCode)).transpose()?;
     let skill_path = dir.join("skills/codemozo/SKILL.md");
     steps.extend(own_file(skill_path, &dir, "the codemozo skill".into(), skill.map(|t| stamp_markdown(&t)), how.force)?);
@@ -847,6 +878,7 @@ fn others_tables(part: &str) -> String {
         header == "[mcp_servers.codemozo]"
             || CODEX_HOOKS
                 .iter()
+                .chain(&CODEX_GUARD)
                 .any(|h| header == format!("[[hooks.{}]]", h.event) || header == format!("[[hooks.{}.hooks]]", h.event))
     };
     let mut kept = String::new();
@@ -867,7 +899,7 @@ fn others_tables(part: &str) -> String {
 }
 
 /// CodeMozo's part of `config.toml`
-fn codex_part(program: &str, server: bool, command: Option<&str>) -> String {
+fn codex_part(program: &str, server: bool, hooks: &[(String, &[Hook])]) -> String {
     let mut part = format!("{BEGIN}\n# Made by codemozo install. `codemozo uninstall` takes this part out.\n");
     if server {
         // Codex passes on to a server only the variables that it names.
@@ -876,8 +908,8 @@ fn codex_part(program: &str, server: bool, command: Option<&str>) -> String {
             toml_string(program)
         ));
     }
-    if let Some(command) = command {
-        for hook in &CODEX_HOOKS {
+    for (command, hooks) in hooks {
+        for hook in *hooks {
             part.push_str(&format!("\n[[hooks.{}]]\n", hook.event));
             if let Some(matcher) = hook.matcher {
                 part.push_str(&format!("matcher = {}\n", toml_string(matcher)));
@@ -901,7 +933,9 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     let found = find_block(&now, BEGIN, END).with_context(|| format!("in {}", path.display()))?;
     let part = found.as_ref().map_or("", |b| &now[b.start..b.end]);
     let kept = others_tables(part);
-    let (had_server, had_hooks) = (part.contains("[mcp_servers.codemozo]"), part.contains("[[hooks."));
+    let had_server = part.contains("[mcp_servers.codemozo]");
+    let part_table: toml::Table = toml::from_str(part).unwrap_or_default();
+    let hooks_in = |table: &toml::Table, kind: Kind| table.get("hooks").map_or_else(Vec::new, |h| hooks_of(&json!(h), kind));
     // The file without CodeMozo's part, which must be TOML by itself
     let rest = put_block(&now, found.as_ref(), Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
     let rest_table: toml::Table =
@@ -911,9 +945,17 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     let program = place.program.to_string_lossy().into_owned();
     let server = !how.remove && !theirs;
     let hooks = !how.remove && how.hooks && hooks_here;
+    let guard = !how.remove && how.guard == Some(true) && hooks_here;
     let command = hook_command(&place.program);
-    let new = if server || hooks {
-        let part = codex_part(&program, server, hooks.then_some(command.as_str()));
+    let new = if server || hooks || guard {
+        let mut all: Vec<(String, &[Hook])> = Vec::new();
+        if hooks {
+            all.push((command.clone(), &CODEX_HOOKS));
+        }
+        if guard {
+            all.push((format!("{command} --guard"), &CODEX_GUARD));
+        }
+        let part = codex_part(&program, server, &all);
         put_block(&now, found.as_ref(), Some(&format!("{part}{}{kept}", if kept.is_empty() { "" } else { "\n" })))
     } else {
         rest
@@ -927,10 +969,10 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     }
 
     let changed = new != now;
-    let act = |had: bool, want: bool| match (had, want) {
+    let act = |had: bool, want: bool, same: bool| match (had, want) {
         (false, false) => None,
         (true, false) => Some(Act::Remove),
-        (_, true) if !changed => Some(Act::Keep),
+        (true, true) if same => Some(Act::Keep),
         (false, true) => Some(Act::Add),
         (true, true) => Some(Act::Update),
     };
@@ -938,13 +980,21 @@ fn codex_config(path: PathBuf, place: &Place, how: How, hooks_here: bool) -> Res
     let server_act = if theirs && !how.remove {
         Some(Act::Skip("it has a codemozo server that codemozo install did not write".into()))
     } else {
-        act(had_server, server)
+        let server_in = |t: &toml::Table| t.get("mcp_servers").and_then(|s| s.get("codemozo")).cloned();
+        act(had_server, server, server_in(&part_table) == server_in(&table))
     };
     if let Some(act) = server_act {
         steps.push(Step { act, what: "the codemozo MCP server".into(), path: path.clone(), write: None, stays: None });
     }
-    if let Some(act) = act(had_hooks, hooks) {
-        steps.push(Step { act, what: hooks_what(&CODEX_HOOKS), path: path.clone(), write: None, stays: None });
+    for (kind, want, what) in [(Kind::Map, hooks, hooks_what(&CODEX_HOOKS)), (Kind::Guard, guard, THE_GUARD.to_string())] {
+        let had = hooks_in(&part_table, kind);
+        if let Some(act) = act(!had.is_empty(), want, had == hooks_in(&table, kind)) {
+            steps.push(Step { act, what, path: path.clone(), write: None, stays: None });
+        }
+    }
+    if changed && steps.iter().all(|s| matches!(s.act, Act::Keep | Act::Skip(_))) {
+        // Only how the part is written is another.
+        steps.iter_mut().filter(|s| s.act == Act::Keep).for_each(|s| s.act = Act::Update);
     }
     if changed && let Some(step) = steps.iter_mut().find(|s| !matches!(s.act, Act::Skip(_))) {
         step.write = Some(Some(new));
@@ -975,14 +1025,12 @@ fn codex(place: &Place, how: How) -> Result<Vec<Step>> {
     // When the hooks of Codex are in `hooks.json`, CodeMozo's go there too.
     let hooks_json = dir.join("hooks.json");
     let in_json = hooks_json.is_file();
+    // The guard can be in the other file from before.
+    let how = How { guard: how.guard.or_else(|| Some(guarded(place).contains(&Client::Codex))), ..how };
     let mut steps = codex_config(dir.join("config.toml"), place, how, !in_json)?;
     if in_json {
         let handler = |kind| hook_handler(&crate::world::slashes(&place.program), cfg!(windows), false, kind);
-        steps.extend(json_hooks_file(hooks_json, &CODEX_HOOKS, None, handler, how)?);
-    }
-    if how.guard == Some(true) && !how.remove {
-        let act = Act::Skip("it is for Claude Code only for now".into());
-        steps.push(Step { act, what: THE_GUARD.into(), path: dir.join("config.toml"), write: None, stays: None });
+        steps.extend(json_hooks_file(hooks_json, &CODEX_HOOKS, &CODEX_GUARD, false, handler, how)?);
     }
     let pointer = (!how.remove).then_some(POINTER);
     steps.extend(text_block(dir.join("AGENTS.md"), "a line about the skill", pointer)?);

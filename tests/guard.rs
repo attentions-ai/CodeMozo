@@ -142,7 +142,17 @@ fn what_is_left_alone() {
 fn codex_gets_the_text_as_the_reason() {
     let mut event = after("Bash", json!({ "command": "cat .env" }), json!("A=1\nDB_PASSWORD=harbor-5501\n"));
     event["turn_id"] = json!("t1");
-    assert_eq!(answer(event), Some(json!({ "decision": "block", "reason": format!("A=1\nDB_PASSWORD=[hidden]\n\n{NOTE}") })));
+    assert_eq!(answer(event), Some(json!({ "decision": "block", "reason": format!("A=1\nDB_PASSWORD=[hidden]\n\n{NOTE} The tool itself ran.") })));
+}
+
+/// A server of the user's answers in parts. The model gets their text, and no JSON around it.
+#[test]
+fn codex_gets_the_text_of_a_server() {
+    let parts = json!({ "content": [{ "type": "text", "text": "A=1" }, { "type": "text", "text": "DB_PASSWORD=harbor-5501" }], "isError": false });
+    let mut event = after("mcp__files__read", json!({ "path": ".env" }), parts);
+    event["turn_id"] = json!("t1");
+    let reason = answer(event).unwrap()["reason"].as_str().unwrap().to_string();
+    assert!(reason.starts_with("A=1\nDB_PASSWORD=[hidden]\n\n"), "{reason}");
 }
 
 /// An older Claude Code does not take the new result, so nobody may think that something is hidden.

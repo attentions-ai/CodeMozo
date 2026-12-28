@@ -480,10 +480,66 @@ fn the_guard_hook_that_it_writes_runs() {
 #[test]
 fn the_report_says_what_the_guard_cannot_do() {
     let home = Home::new("guard-report");
-    let done = run(&home.place(), &BOTH, GUARD, false);
-    assert!(matches!(find(&done[1], THE_GUARD), Act::Skip(why) if why.contains("Claude Code only")), "{:?}", done[1]);
-    let said = report(&home.place(), &done, false);
-    assert!(said.contains("The guard hides what looks like a password from what the assistant reads. It can miss one.\nClaude Code still shows its model the output of a command that fails, and the new lines of a file that changes after it was read.\n"), "{said}");
+    let said = |clients: &[Client], how: How| report(&home.place(), &run(&home.place(), clients, how, false), false);
+    let hides = "The guard hides what looks like a password from what the assistant reads. It can miss one.\n";
+    let claude = "Claude Code still shows its model the output of a command that fails, and the new lines of a file that changes after it was read.\n";
+    let codex = "Codex still shows its model what a command prints while it runs, when the command is a slow one.\n";
+    let trust = "Codex runs a new hook only after you trust it. Type /hooks in Codex and trust the ones of codemozo.\n";
+    let one = said(&[Client::ClaudeCode], GUARD);
+    assert!(one.contains(&format!("{hides}{claude}")) && !one.contains(codex) && !one.contains(trust), "{one}");
+    let other = said(&[Client::Codex], GUARD);
+    assert!(other.contains(&format!("{hides}{codex}")) && !other.contains(claude) && other.contains(trust), "{other}");
+    // Nothing new to trust the second time
+    assert!(!said(&[Client::Codex], GUARD).contains(trust));
+    let out = said(&[Client::Codex], How { guard: Some(false), ..INSTALL });
+    assert!(!out.contains(hides) && !out.contains(trust), "{out}");
+}
+
+fn codex_guards(hooks: &Value) -> Vec<(String, Value)> {
+    let groups = |event: &str| hooks[event].as_array().cloned().unwrap_or_default();
+    ["PreToolUse", "PostToolUse"]
+        .iter()
+        .flat_map(|e| groups(e).into_iter().map(move |g| (e.to_string(), g)))
+        .filter(|(_, g)| g["hooks"][0]["command"].as_str().unwrap().ends_with(" hook --guard"))
+        .map(|(e, g)| (e, g["matcher"].clone()))
+        .collect()
+}
+
+#[test]
+fn the_guard_goes_into_codex_and_out() {
+    let home = Home::new("guard-codex");
+    let codex = [Client::Codex];
+    let toml = || serde_json::to_value(toml::from_str::<toml::Table>(&home.get(".codex/config.toml")).unwrap()).unwrap();
+    let both = [("PreToolUse".to_string(), json!("apply_patch")), ("PostToolUse".to_string(), json!("Bash|mcp__.*"))];
+    home.put(".codex/config.toml", "model = \"x\"\n");
+    run(&home.place(), &codex, INSTALL, false);
+    let plain = home.get(".codex/config.toml");
+    let done = run(&home.place(), &codex, GUARD, false);
+    assert_eq!(find(&done[0], THE_GUARD), &Act::Add);
+    assert_eq!(codex_guards(&toml()["hooks"]), both);
+    assert_eq!(guarded(&home.place()), codex);
+    // It stays until the user takes it out, also with the hooks of the map gone.
+    let before = home.all();
+    let done = run(&home.place(), &codex, INSTALL, false);
+    assert_eq!((find(&done[0], THE_GUARD), &home.all()), (&Act::Keep, &before));
+    let done = run(&home.place(), &codex, How { hooks: false, ..INSTALL }, false);
+    assert_eq!((find(&done[0], THE_GUARD), find(&done[0], "3 hooks")), (&Act::Keep, &Act::Remove));
+    assert_eq!(codex_guards(&toml()["hooks"]), both);
+    // Once Codex has a `hooks.json`, the guard moves there and is not lost.
+    home.put(".codex/hooks.json", "{}\n");
+    run(&home.place(), &codex, INSTALL, false);
+    assert_eq!(toml().get("hooks"), None);
+    assert_eq!(codex_guards(&home.json(".codex/hooks.json")["hooks"]), both);
+    assert_eq!(home.json(".codex/hooks.json").get("env"), None);
+    assert_eq!(guarded(&home.place()), codex);
+    run(&home.place(), &codex, How { guard: Some(false), ..INSTALL }, false);
+    assert!(guarded(&home.place()).is_empty());
+    std::fs::remove_file(home.0.join(".codex/hooks.json")).unwrap();
+    run(&home.place(), &codex, INSTALL, false);
+    assert_eq!(home.get(".codex/config.toml"), plain);
+    run(&home.place(), &codex, GUARD, false);
+    run(&home.place(), &codex, UNINSTALL, false);
+    assert_eq!(home.get(".codex/config.toml"), "model = \"x\"\n");
 }
 
 #[cfg(unix)]

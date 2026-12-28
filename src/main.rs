@@ -287,7 +287,7 @@ enum Command {
         /// Leave the hooks out, and take out the ones that are there
         #[arg(long)]
         no_hooks: bool,
-        /// Hide what looks like a password from what Claude Code reads by itself, as files and the output of commands
+        /// Hide what looks like a password from what the assistant reads by itself, as files and the output of commands
         #[arg(long)]
         guard: bool,
         /// Take that guard out again. Without either, it stays as it is

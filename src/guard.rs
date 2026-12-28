@@ -47,8 +47,15 @@ fn after(event: &Value) -> Option<Value> {
     };
     if event.get("turn_id").is_some() {
         // Codex gives its model the reason in the place of the result.
-        let text = result.as_str().map_or_else(|| result.to_string(), str::to_string);
-        return Some(json!({ "decision": "block", "reason": format!("{}\n\n{note}", text.trim_end()) }));
+        // It can look like the error of a script, so the note says that the tool ran.
+        let parts = result.get("content").and_then(Value::as_array).into_iter().flatten();
+        let parts: Vec<&str> = parts.filter_map(|p| p.get("text")?.as_str()).collect();
+        let text = match result.as_str() {
+            Some(text) => text.to_string(),
+            None if !parts.is_empty() => parts.join("\n"),
+            None => result.to_string(),
+        };
+        return Some(json!({ "decision": "block", "reason": format!("{}\n\n{note} The tool itself ran.", text.trim_end()) }));
     }
     if let Some(older) = older(event) {
         let from = CLAUDE_FROM.map(|n| n.to_string()).join(".");
