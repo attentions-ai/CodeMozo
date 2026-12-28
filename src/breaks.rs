@@ -735,6 +735,13 @@ impl Graph {
         out
     }
 
+    /// The names outside a symbol that it uses, itself or in something in it, each with the line
+    pub fn uses_from(&self, symbol: usize) -> Vec<(usize, u32)> {
+        let from = self.whole(symbol);
+        let links = from.iter().flat_map(|s| &self.out[*s]).map(|l| &self.links[*l]);
+        links.filter(|l| !from.contains(&l.to)).map(|l| (l.to, l.line)).collect()
+    }
+
     /// The parameters of a class are those of its constructor. Its other methods keep theirs.
     fn made_by(&self, class: usize) -> BTreeSet<usize> {
         let own = last(&self.symbols[class].name);
