@@ -4,7 +4,7 @@
 //! What belongs to the feature starts at the class with its name. A name that has the word is not
 //! enough to belong: it counts only when the map ties its file to what was found before.
 
-use crate::breaks::{Graph, UsedAt};
+use crate::breaks::{Graph, Target, UsedAt};
 use crate::pieces::{self, Cut, Kind, Statement};
 use crate::{fresh, search};
 use anyhow::{Result, bail};
@@ -127,15 +127,40 @@ fn has_words(text: &str, words: &[String]) -> bool {
     search::words(text).windows(words.len()).any(|w| w == words)
 }
 
+/// The entries of `name` that a line of code asks for: `tag` in `EVENTS["tag"]` and in `events.tag`
+fn entries<'l>(line: &'l str, name: &str) -> Vec<&'l str> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let after = line.match_indices(name).filter(|(at, _)| !line[..*at].ends_with(|c| is_word(c) || c == '.')).map(|(at, _)| &line[at + name.len()..]);
+    let entry = |rest: &'l str| {
+        let rest = ["?.", ".", "[\"", "['"].iter().find_map(|start| rest.strip_prefix(start))?;
+        Some(&rest[..rest.find(|c| !is_word(c)).unwrap_or(rest.len())])
+    };
+    after.filter_map(entry).filter(|entry| !entry.is_empty()).collect()
+}
+
+/// Whether a line starts the entry, as `tag: {` and `"tag": 1` do
+fn starts_entry(line: &str, entry: &str) -> bool {
+    let line = line.trim_start().trim_start_matches(['"', '\'']);
+    line.strip_prefix(entry).is_some_and(|rest| rest.trim_start_matches(['"', '\'']).trim_start().starts_with(':'))
+}
+
 fn is_migration(path: &str) -> bool {
     path.rsplit_once('/').is_some_and(|(dir, _)| dir.split('/').any(|d| matches!(d, "migrations" | "alembic")))
 }
 
-/// Every class and function at the top of the file belongs to the feature, and its path has the words
+/// Whether a file has its name from the feature: `harbor_slot.py`, `harborslots.py` and `slot.py`
+/// for the words `harbor slot`
+fn is_named_after(path: &str, words: &[String]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = search::words(name.split('.').next().unwrap_or(name)).concat();
+    has_words(path, words) || (0..words.len()).any(|from| words[from..].concat() == name)
+}
+
+/// Every class and function at the top of the file belongs to the feature, and so does its name
 fn is_whole(own_names: &BTreeSet<(String, String)>, path: &str, cut: &Cut, words: &[String]) -> bool {
     let mut parts = cut.statements.iter().filter(|s| matches!(s.kind, Kind::Class | Kind::Function)).peekable();
     parts.peek().is_some()
-        && has_words(path, words)
+        && is_named_after(path, words)
         && parts.all(|s| s.name.as_ref().is_some_and(|name| own_names.contains(&(path.to_string(), name.clone()))))
 }
 
@@ -230,6 +255,52 @@ pub(crate) fn feature(db: &Connection, graph: &Graph, ask: &Ask) -> Result<Featu
     for s in &own {
         lines.entry(all[*s].1.file.clone()).or_default().insert(all[*s].1.line);
         take(&every[s], &mut lines);
+    }
+    read_all(db, &repository, &lines, &mut files)?;
+    let is_variable = |s: usize, t: &Target| t.kind == "variable" && t.repository == repository && in_folder(&t.file) && counts(s, &t.file);
+    // `tag_router` belongs to `harbor tags`: it has only the last word, so that is not enough, but
+    // the statement `tag_router.register(HarborTagView)` ties it to the feature.
+    let mut short: Vec<(usize, Vec<UsedAt>)> = Vec::new();
+    if let [_, .., head] = &words[..] {
+        for (s, t) in all.iter().filter(|(s, t)| is_variable(*s, t) && !own.contains(s) && has_words(last(&t.name), std::slice::from_ref(head))) {
+            let Some((hits, (_, Some(cut)))) = lines.get(&t.file).zip(files.get(&t.file)) else { continue };
+            let ties = |line: u32| {
+                let bare = |s: &&Statement| matches!(s.kind, Kind::Field | Kind::Other) && (s.first..=s.last).contains(&line);
+                cut.statements.iter().find(bare).is_some_and(|s| hits.range(s.first..=s.last).next().is_some())
+            };
+            let uses = graph.used_at(*s);
+            if uses.iter().any(|u| all[u.by].1.file == t.file && all[u.by].1.repository == repository && ties(u.line)) {
+                short.push((*s, uses));
+            }
+        }
+    }
+    for (s, uses) in short {
+        lines.entry(all[s].1.file.clone()).or_default().insert(all[s].1.line);
+        take(&uses, &mut lines);
+        own.insert(s);
+        every.insert(s, uses);
+    }
+    // The feature uses `events.tag`: the map knows `events`, and the entry is a line in it.
+    let mut asked: BTreeSet<(usize, &str)> = BTreeSet::new();
+    for s in &own {
+        let Some((text, _)) = files.get(&all[*s].1.file) else { continue };
+        for (to, line) in graph.uses_from(*s).into_iter().filter(|(to, _)| is_variable(*to, &all[*to].1)) {
+            let line = text.lines().nth(line as usize - 1).unwrap_or_default();
+            asked.extend(entries(line, last(&all[to].1.name)).into_iter().filter(|entry| has_words(entry, &words)).map(|entry| (to, entry)));
+        }
+    }
+    let mut found: Vec<(String, u32)> = Vec::new();
+    for (to, entry) in asked {
+        let t = &all[to].1;
+        let Some((text, true)) = fresh::read(db, &repository, &t.file) else { continue };
+        // The map has only the first line of a variable.
+        let Some(cut) = pieces::cut(&t.file, &text) else { continue };
+        let Some(whole) = cut.statements.iter().find(|s| (s.first..=s.last).contains(&t.line)) else { continue };
+        let inside = text.lines().enumerate().take(whole.last as usize).skip(whole.first as usize - 1);
+        found.extend(inside.filter(|(_, line)| starts_entry(line, entry)).map(|(i, _)| (t.file.clone(), i as u32 + 1)));
+    }
+    for (file, line) in found {
+        lines.entry(file).or_default().insert(line);
     }
     let own_names: BTreeSet<(String, String)> = own.iter().map(|s| (all[*s].1.file.clone(), all[*s].1.name.clone())).collect();
     read_all(db, &repository, &lines, &mut files)?;

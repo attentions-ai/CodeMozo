@@ -330,3 +330,64 @@ fn a_file_that_is_not_read_in_full_is_named() {
     assert!(text.contains("Not read in full, look at it yourself: src/broken.ts"), "{text}");
     assert!(made.like("tags").partly_read.is_empty());
 }
+
+/// Routers as Django REST framework has them: made on one line, filled on another, and given
+/// their address in another file
+const ROUTERS: [(&str, &str); 3] = [
+    ("dock-api/app/slots.py", "class HarborSlot:\n    pass\n\n\nclass Berth:\n    pass\n"),
+    (
+        "dock-api/app/routes.py",
+        "from app.router import Router\nfrom app.slots import Berth, HarborSlot\n\n\nclass HarborSlotView:\n    model = HarborSlot\n\n\nclass BerthView:\n    model = Berth\n\n\n\
+         berth_router = Router()\nberth_router.register(\"\", BerthView)\n\nslot_router = Router()\nslot_router.register(\n    \"\",\n    HarborSlotView,\n)\n\nslot_colours = [\"red\"]\n",
+    ),
+    ("dock-api/app/urls.py", "from app import routes\n\nberths = routes.berth_router.urls\nslots = routes.slot_router.urls\ncolours = routes.slot_colours\n"),
+];
+
+#[test]
+fn a_name_with_the_last_word_counts_when_one_statement_ties_it_to_the_feature() {
+    let made = made("routers", &ROUTERS);
+    let like = made.like("harbor slots");
+    let copy = of(&like, Work::Copy, "app/routes.py");
+    assert_eq!(copy.iter().flat_map(|p| names(p)).collect::<Vec<_>>(), ["HarborSlotView", "slot_router"]);
+    // Where the router gets its address. The other router and the colours are not of the feature.
+    let lines: Vec<_> = of(&like, Work::Adjust, "app/urls.py").iter().map(|p| p.lines[0].first).collect();
+    assert_eq!(lines, [4]);
+}
+
+const SIGNALS: &str = "export const signals = {\n    crew: {\n        added: 'onCrewAdded',\n    },\n    remark: {\n        added: 'onRemarkAdded',\n    },\n};\n\n\
+                       export const colours = {\n    remark: 'red',\n    crew: 'blue',\n};\n";
+
+#[test]
+fn an_entry_with_the_name_that_the_feature_uses_is_in_the_list() {
+    let mailer = "import { colours, signals } from './signals';\nimport { Remark } from './remark.entity';\n\nexport class RemarkMailer {\n    public send(remark: Remark): void {\n        \
+                  this.dispatch(signals.remark.added, remark, colours.crew);\n    }\n}\n";
+    let made = made("signals", &[("voyage-app/src/signals.ts", SIGNALS), ("voyage-app/src/remark.mailer.ts", mailer)]);
+    let like = made.like("remarks");
+    // `colours` has an entry with the name too, but the feature does not use that one.
+    let found: Vec<_> = of(&like, Work::Adjust, "src/signals.ts").iter().flat_map(|p| names(p)).collect();
+    assert_eq!(found, ["signals"]);
+}
+
+#[test]
+fn an_entry_can_be_asked_for_with_brackets() {
+    let more = [
+        ("yard-api/app/signals.py", "SIGNALS = {\n    \"crane\": \"crane-made\",\n    \"tag\": \"tag-made\",\n}\n"),
+        ("yard-api/app/tag_mail.py", "from app.models import Tag\nfrom app.signals import SIGNALS\n\n\ndef mail_tag(tag: Tag):\n    return SIGNALS[\"tag\"], tag\n"),
+    ];
+    let like = made("brackets", &more).like("tags");
+    assert_eq!(of(&like, Work::Adjust, "app/signals.py").iter().flat_map(|p| names(p)).collect::<Vec<_>>(), ["SIGNALS"]);
+}
+
+#[test]
+fn a_file_named_with_the_last_words_is_copied_whole() {
+    let slot = "class HarborSlot:\n    pass\n";
+    let more = [
+        ("dock-api/app/slot.py", slot),
+        ("dock-api/app/harborslots.py", "from app.slot import HarborSlot\n\n\nclass HarborSlotList:\n    of = HarborSlot\n"),
+        // The name says that more than slots can come here.
+        ("dock-api/app/forms.py", "from app.slot import HarborSlot\n\n\nclass HarborSlotForm:\n    of = HarborSlot\n"),
+    ];
+    let like = made("short-file", &more).like("harbor slots");
+    let whole: Vec<_> = like.pieces.iter().filter(|p| p.whole).map(|p| p.file.as_str()).collect();
+    assert_eq!(whole, ["app/slot.py", "app/harborslots.py"]);
+}
