@@ -5,15 +5,15 @@
 //! It never stops a tool that reads, and when anything goes wrong it says nothing. It stops one
 //! thing: a write that would put `[hidden]` in the place of a value.
 
-use crate::secrets::{HIDDEN, hide_count, hide_output, settings};
+use crate::secrets::{HIDDEN, find, hide, hide_count, hide_output, settings};
 use serde_json::{Value, json};
 use std::io::Read;
 
 /// The first Claude Code that the guard counts on, for the result and for files named with `@`
 pub const CLAUDE_FROM: [u32; 3] = [2, 1, 299];
 
-const LOST: &str = "This would put [hidden] in the place of a value that is in the file. Edit the other lines only, or ask \
-                    the user to change this one.";
+const LOST: &str = "This would put [hidden] in the place of a value. Edit the other lines only, or ask the user to change \
+                    this one.";
 
 /// The answer to one hook event, as the JSON that the hook prints
 pub fn guard(event: &str) -> Option<String> {
@@ -32,7 +32,11 @@ fn after(event: &Value) -> Option<Value> {
     let command = event.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default();
     let count = match tool {
         "Read" => of_read(&mut result)?,
-        "Grep" => of_texts(&mut result, "grep -n"),
+        // A search in one file does not name it in its lines.
+        "Grep" => {
+            let named = ["path", "glob"].map(|n| event.pointer(&format!("/tool_input/{n}")).and_then(Value::as_str).unwrap_or_default());
+            of_texts(&mut result, &format!("grep -n {}", named.join(" ")))
+        }
         // CodeMozo's own answers follow the choice of the map.
         _ if tool.starts_with("mcp__codemozo__") => 0,
         _ if result.get("isImage") == Some(&json!(true)) => 0,
@@ -66,6 +70,10 @@ fn after(event: &Value) -> Option<Value> {
 
 /// Hides in what a file read gave, and says how many values
 fn of_read(result: &mut Value) -> Option<usize> {
+    // A notebook comes in cells.
+    if let Some(cells) = result.pointer_mut("/file/cells") {
+        return Some(of_texts(cells, ""));
+    }
     let path = result.pointer("/file/filePath")?.as_str()?.to_string();
     let first = result.pointer("/file/startLine").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
     let content = result.pointer_mut("/file/content")?;
@@ -122,25 +130,39 @@ pub fn is_older(version: &str) -> bool {
     numbers.len() == 3 && numbers[..] < CLAUDE_FROM[..]
 }
 
-/// Stops a write that has more [`HIDDEN`] than what it replaces
+/// Stops a write that has [`HIDDEN`] where a value belongs
 fn before(event: &Value) -> Option<Value> {
     let input = event.get("tool_input")?;
-    let text = |of: &Value, name: &str| of.get(name).and_then(Value::as_str).unwrap_or_default().matches(HIDDEN).count();
-    let loses = match event.get("tool_name")?.as_str()? {
-        "Write" => {
-            let new = text(input, "content");
-            new > 0 && new > std::fs::read_to_string(input.get("file_path")?.as_str()?).unwrap_or_default().matches(HIDDEN).count()
+    let text = |of: &Value, name: &str| of.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut path = text(input, "file_path");
+    let mut replaced = text(input, "old_string");
+    let new = match event.get("tool_name")?.as_str()? {
+        "Write" => text(input, "content"),
+        "Edit" => text(input, "new_string"),
+        "MultiEdit" => {
+            let of = |name: &str| Some(input.get("edits")?.as_array()?.iter().map(|e| text(e, name)).collect::<Vec<_>>().join("\n"));
+            replaced = of("old_string")?;
+            of("new_string")?
         }
-        "Edit" => text(input, "new_string") > text(input, "old_string"),
-        "MultiEdit" => input.get("edits")?.as_array()?.iter().any(|e| text(e, "new_string") > text(e, "old_string")),
+        "NotebookEdit" => text(input, "new_source"),
         "apply_patch" => {
-            let of = |sign: char| -> usize {
-                let patch = input.get("command").and_then(Value::as_str).unwrap_or_default();
-                patch.lines().filter(|l| l.starts_with(sign)).map(|l| l.matches(HIDDEN).count()).sum()
-            };
-            of('+') > of('-')
+            let patch = text(input, "command");
+            let file = patch.lines().find_map(|l| l.strip_prefix("*** Update File: ")).unwrap_or_default();
+            path = std::path::Path::new(&text(event, "cwd")).join(file).to_string_lossy().into_owned();
+            let old: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix(['-', ' '])).map(str::trim).collect();
+            patch.lines().filter_map(|l| l.strip_prefix('+')).filter(|l| !old.contains(&l.trim())).collect::<Vec<_>>().join("\n")
         }
-        _ => false,
+        _ => return None,
     };
+    if !new.contains(HIDDEN) {
+        return None;
+    }
+    let old = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let shown = hide(&old, settings(&path));
+    let has = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
+    // With a value in its place, the line would have a password. The word alone can be there already.
+    let alone = |line: &str| line.trim_matches(['"', '\'', ',', ';']) == HIDDEN && !replaced.contains(HIDDEN);
+    let of_a_value = |line: &str| alone(line) || !find(&line.replace(HIDDEN, "harbor-44725x"), settings(&path)).is_empty();
+    let loses = new.lines().map(str::trim).filter(|l| l.contains(HIDDEN)).any(|l| !has(&old, l) && (has(&shown, l) || of_a_value(l)));
     loses.then(|| json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": LOST } }))
 }

@@ -17,6 +17,10 @@ files = {
     '.env': 'PORT=80\nDB_PASSWORD=harbor-5501\n',
     'quay.py': 'TOKEN = "harbor-6601"\n',
     'note.py': 'SECRET = "harbor-7701"\n',
+    'app.yml': 'user: crew\npassword: harbor-8801\n',
+    'a.ipynb': json.dumps({'cells': [{'cell_type': 'code', 'id': 'c1', 'metadata': {}, 'execution_count': 1, 'source': ['TOKEN = "harbor-8802"'],
+                                      'outputs': [{'output_type': 'stream', 'name': 'stdout', 'text': ['DB_PASSWORD=harbor-8803']}]}],
+                           'metadata': {'language_info': {'name': 'python'}}, 'nbformat': 4, 'nbformat_minor': 5}),
 }
 run = lambda command: ('Bash', {'command': command, 'description': 'x'})
 # What the stand-in asks for: what it is, the tool with its input, and whether a value can be sent
@@ -26,11 +30,15 @@ steps = [
     ('cat', run('cat .env'), False),
     ('cat -n', run('cat -n quay.py .env'), False),
     ('the search tool', ('Grep', {'pattern': 'harbor', 'path': shop, 'output_mode': 'content', '-n': True}), False),
+    ('the search tool in one file', ('Grep', {'pattern': 'password', 'path': shop + 'app.yml', 'output_mode': 'content', '-n': True}), False),
+    ('a notebook', ('Read', {'file_path': shop + 'a.ipynb'}), False),
+    ('files with no name in the command', run('head -20 *'), False),
     ('grep', run('grep -rn harbor .'), False),
     ('a variable', run('set -a; . ./.env; env | grep PASSWORD'), False),
     ('on the error output', run('cat quay.py >&2'), False),
     ('edit another line', ('Edit', {'file_path': shop + 'pay.py', 'old_string': 'return ship', 'new_string': 'return ship + 1'}), False),
     ('git diff', run("sed -i.bak 's/4472/4473/' pay.py; git diff"), False),
+    ('git diff with colours', run('git diff --color=always'), False),
     ('a write that would lose the value', ('Write', {'file_path': shop + 'pay.py', 'content': 'API_KEY = "[hidden]"\n'}), False),
     ('a command that fails', run('cat quay.py; exit 3'), True),
 ]

@@ -429,7 +429,7 @@ fn the_guard_goes_in_and_out_and_leaves_the_rest() {
     assert_eq!(settings["env"], json!({ "B": "2", "A": "1", MENTIONS: "1" }));
     assert_eq!(settings["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
     assert_eq!(settings["hooks"]["PostToolUse"][1]["matcher"], "Read|Bash|PowerShell|Grep|mcp__.*");
-    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "Write|Edit|MultiEdit");
+    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "Write|Edit|MultiEdit|NotebookEdit");
     assert_eq!(guarded(&home.place()), [Client::ClaudeCode]);
 
     let out = run(&home.place(), &[Client::ClaudeCode], How { guard: Some(false), ..only }, false);
@@ -481,7 +481,7 @@ fn the_guard_hook_that_it_writes_runs() {
 fn the_report_says_what_the_guard_cannot_do() {
     let home = Home::new("guard-report");
     let said = |clients: &[Client], how: How| report(&home.place(), &run(&home.place(), clients, how, false), false);
-    let hides = "The guard hides what looks like a password from what the assistant reads. It can miss one.\n";
+    let hides = "The guard hides what looks like a password from what the assistant reads. It can miss one, and it does not hide what you type yourself.\n";
     let claude = "Claude Code still shows its model the output of a command that fails, and the new lines of a file that changes after it was read.\n";
     let codex = "Codex still shows its model what a command prints while it runs, when the command is a slow one.\n";
     let trust = "Codex runs a new hook only after you trust it. Type /hooks in Codex and trust the ones of codemozo.\n";
@@ -574,4 +574,20 @@ fn status_says_that_the_guard_is_on() {
     assert!(ask(&["status"]).ends_with("Password guard: on in Claude Code\n"), "{}", ask(&["status"]));
     ask(&["install", "--clients", "claude-code", "--no-guard"]);
     assert!(!ask(&["status"]).contains("guard"));
+}
+
+/// A setting of the user's can take the guard's place, and it stays. The report says so.
+#[test]
+fn a_setting_against_the_guard_is_named() {
+    let home = Home::new("guard-against");
+    let said = |settings: Value| {
+        home.put(".claude/settings.json", &settings.to_string());
+        report(&home.place(), &run(&home.place(), &[Client::ClaudeCode], GUARD, false), false)
+    };
+    let mentions = "Your settings have CLAUDE_CODE_DISABLE_FILE_MENTIONS as \"0\", so a file that you name with @ is not hidden.\n";
+    let off = "Your settings have disableAllHooks, so the guard does not run.\n";
+    assert!(said(json!({ "env": { MENTIONS: "0" } })).contains(mentions));
+    assert!(said(json!({ "disableAllHooks": true })).contains(off));
+    let plain = said(json!({}));
+    assert!(!plain.contains(mentions) && !plain.contains(off), "{plain}");
 }

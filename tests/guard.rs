@@ -116,6 +116,10 @@ fn a_search() {
     let response = json!({ "mode": "content", "numFiles": 0, "filenames": [], "content": ".env:1:db_password=harbor-5501\npay.py:1:API_KEY = \"harbor-4472\"", "numLines": 2 });
     let (new, _) = result(after("Grep", json!({ "pattern": "harbor" }), response));
     assert_eq!(new["content"], ".env:1:db_password=[hidden]\npay.py:1:API_KEY = \"[hidden]\"");
+    // A search in one file does not name it in its lines.
+    let one = |path: &str, line: &str| after("Grep", json!({ "pattern": "a", "path": path }), json!({ "mode": "content", "content": line }));
+    assert_eq!(result(one("/x/conf/a.yml", "2:  password: harbor4472")).0["content"], "2:  password: [hidden]");
+    assert_eq!(answer(one("/x/a.py", "2:  password = form.password1")), None);
 }
 
 #[test]
@@ -123,6 +127,13 @@ fn another_server() {
     let response = json!([{ "type": "text", "text": "password: \"harbor-4472\"" }, { "type": "image", "data": "password=\"aGk12345=\"" }]);
     let (new, _) = result(after("mcp__files__read", json!({}), response));
     assert_eq!(new, json!([{ "type": "text", "text": "password: \"[hidden]\"" }, { "type": "image", "data": "password=\"aGk12345=\"" }]));
+}
+
+#[test]
+fn a_notebook() {
+    let cells = |value: &str| json!([{ "cellType": "code", "source": format!("API_KEY = \"{value}\""), "outputs": [{ "text": format!("DB_PASSWORD={value}") }] }]);
+    let event = after("Read", json!({}), json!({ "type": "notebook", "file": { "filePath": "/x/a.ipynb", "cells": cells("harbor-4472") } }));
+    assert_eq!(result(event).0["file"]["cells"], cells("[hidden]"));
 }
 
 #[test]
@@ -182,7 +193,7 @@ fn stopped(answer: Option<Value>) {
     assert_eq!((&of["hookEventName"], &of["permissionDecision"]), (&json!("PreToolUse"), &json!("deny")));
     assert_eq!(
         of["permissionDecisionReason"],
-        "This would put [hidden] in the place of a value that is in the file. Edit the other lines only, or ask the user to change this one."
+        "This would put [hidden] in the place of a value. Edit the other lines only, or ask the user to change this one."
     );
 }
 
@@ -197,6 +208,21 @@ fn a_write_that_would_lose_a_password_is_stopped() {
     stopped(before("apply_patch", json!({ "command": "*** Begin Patch\n*** Update File: pay.py\n@@\n-x = 1\n+API_KEY = \"[hidden]\"\n*** End Patch" })));
 }
 
+/// It is not the number that counts: a file can have the word itself.
+#[test]
+fn a_file_that_has_the_word_itself() {
+    let folder = Folder::new("word");
+    let text = "HIDDEN = \"[hidden]\"\nAPI_KEY = \"harbor-4472\"\n";
+    let path = folder.put("pay.py", text);
+    stopped(before("Write", json!({ "file_path": path, "content": "API_KEY = \"[hidden]\"\n" })));
+    stopped(before("Edit", json!({ "file_path": path, "old_string": "HIDDEN = \"[hidden]\"", "new_string": "API_KEY = \"[hidden]\"" })));
+    assert_eq!(before("Edit", json!({ "file_path": path, "old_string": "x", "new_string": "HIDDEN = \"[hidden]\"\ny = 1" })), None);
+    let key = folder.put("k.pem", &key());
+    stopped(before("Write", json!({ "file_path": key, "content": concat!("-----BEGIN PRIVATE", " KEY-----\n[hidden]\n") })));
+    let book = json!({ "notebook_path": folder.0.join("a.ipynb"), "new_source": "API_KEY = \"[hidden]\"" });
+    stopped(before("NotebookEdit", book));
+}
+
 /// The guard never says "allow": that is for the user and for the program's own rules.
 #[test]
 fn every_other_write_gets_no_answer() {
@@ -207,4 +233,7 @@ fn every_other_write_gets_no_answer() {
     assert_eq!(before("Write", json!({ "file_path": folder.0.join("new.py"), "content": "x = 1\n" })), None);
     assert_eq!(before("apply_patch", json!({ "command": "@@\n-a [hidden]\n+b [hidden]\n" })), None);
     assert_eq!(before("Bash", json!({ "command": "echo [hidden]" })), None);
+    // A text about the guard
+    assert_eq!(before("Write", json!({ "file_path": folder.0.join("new.md"), "content": "The answer shows [hidden] there.\n" })), None);
+    assert_eq!(before("Edit", json!({ "file_path": path, "old_string": "a", "new_string": "It says `[hidden]`, and no more." })), None);
 }

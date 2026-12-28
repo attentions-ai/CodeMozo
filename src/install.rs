@@ -261,13 +261,21 @@ pub fn report(place: &Place, outcomes: &[Outcome], plan: bool) -> String {
     };
     let guard = |client: Client| did(client, THE_GUARD, &[Act::Add, Act::Update, Act::Keep]);
     if Client::ALL.into_iter().any(guard) {
-        out.push_str("\nThe guard hides what looks like a password from what the assistant reads. It can miss one.\n");
+        out.push_str("\nThe guard hides what looks like a password from what the assistant reads. It can miss one, and it does not hide what you type yourself.\n");
     }
     if guard(Client::ClaudeCode) {
         out.push_str(
             "Claude Code still shows its model the output of a command that fails, and the new lines of a file that \
              changes after it was read.\n",
         );
+        let settings = read(&place.claude_dir().join("settings.json")).ok().flatten().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let settings = settings.unwrap_or_default();
+        if let Some(other) = settings["env"][MENTIONS].as_str().filter(|v| *v != "1") {
+            out.push_str(&format!("Your settings have {MENTIONS} as {other:?}, so a file that you name with @ is not hidden.\n"));
+        }
+        if settings["disableAllHooks"] == json!(true) {
+            out.push_str("Your settings have disableAllHooks, so the guard does not run.\n");
+        }
         if let Some(version) = claude_version(place).filter(|v| guard::is_older(v)) {
             let from = guard::CLAUDE_FROM.map(|n| n.to_string()).join(".");
             out.push_str(&format!("The claude on your PATH is {version}. The guard needs {from} or newer, and hides nothing there.\n"));
@@ -563,7 +571,7 @@ const CLAUDE_HOOKS: [Hook; 3] = [
 /// The hooks of the guard
 const CLAUDE_GUARD: [Hook; 2] = [
     Hook { event: "PostToolUse", matcher: Some("Read|Bash|PowerShell|Grep|mcp__.*"), timeout: 15 },
-    Hook { event: "PreToolUse", matcher: Some("Write|Edit|MultiEdit"), timeout: 15 },
+    Hook { event: "PreToolUse", matcher: Some("Write|Edit|MultiEdit|NotebookEdit"), timeout: 15 },
 ];
 const CODEX_GUARD: [Hook; 2] = [
     Hook { event: "PostToolUse", matcher: Some("Bash|mcp__.*"), timeout: 15 },
