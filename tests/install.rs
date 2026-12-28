@@ -1,7 +1,7 @@
 //! `codemozo install` sets CodeMozo up in Claude Code and Codex, changes only its own part of the
 //! files that other things share, and `codemozo uninstall` leaves them as they were.
 
-use codemozo::install::{Act, Client, How, Outcome, Place, agent, report, run};
+use codemozo::install::{Act, Client, How, Outcome, Place, agent, guarded, report, run};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,8 +68,8 @@ impl Home {
 }
 
 const BOTH: [Client; 2] = [Client::ClaudeCode, Client::Codex];
-const INSTALL: How = How { remove: false, hooks: true, force: false };
-const UNINSTALL: How = How { remove: true, hooks: false, force: false };
+const INSTALL: How = How { remove: false, hooks: true, guard: None, force: false };
+const UNINSTALL: How = How { remove: true, hooks: false, guard: None, force: false };
 
 fn force(how: How) -> How {
     How { force: true, ..how }
@@ -371,4 +371,223 @@ fn the_command_takes_tools_by_name() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&none.stderr).contains("found neither Claude Code nor Codex"));
+}
+
+// ---------- the password guard ----------
+
+const GUARD: How = How { guard: Some(true), ..INSTALL };
+const THE_GUARD: &str = "the password guard";
+const MENTIONS: &str = "CLAUDE_CODE_DISABLE_FILE_MENTIONS";
+
+fn guard_groups(home: &Home) -> Vec<(String, Value)> {
+    let settings = home.json(".claude/settings.json");
+    let all = settings["hooks"].as_object().unwrap().iter();
+    let ours = |g: &Value| g["hooks"][0].to_string().contains("--guard");
+    all.flat_map(|(event, groups)| groups.as_array().unwrap().iter().filter(|g| ours(g)).map(|g| (event.clone(), g["matcher"].clone())).collect::<Vec<_>>()).collect()
+}
+
+#[test]
+fn the_guard_is_off_unless_asked() {
+    let home = Home::new("guard-off");
+    let done = run(&home.place(), &BOTH, INSTALL, false);
+    assert!(done.iter().all(|o| o.steps.iter().all(|s| s.what != THE_GUARD)));
+    assert_eq!(guard_groups(&home), []);
+    assert_eq!(home.json(".claude/settings.json").get("env"), None);
+    assert!(guarded(&home.place()).is_empty());
+    assert!(!report(&home.place(), &done, false).contains("guard"));
+}
+
+#[test]
+fn the_guard_goes_in_and_out_and_leaves_the_rest() {
+    let home = Home::new("guard-in-out");
+    let theirs = r#"{
+  "model": "x",
+  "env": {
+    "B": "2",
+    "A": "1"
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/other hook --guard"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+    home.put(".claude/settings.json", theirs);
+    let only = How { hooks: false, ..GUARD };
+    let done = run(&home.place(), &[Client::ClaudeCode], only, false);
+    assert_eq!(find(&done[0], THE_GUARD), &Act::Add);
+    let settings = home.json(".claude/settings.json");
+    assert_eq!(settings["env"], json!({ "B": "2", "A": "1", MENTIONS: "1" }));
+    assert_eq!(settings["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
+    assert_eq!(settings["hooks"]["PostToolUse"][1]["matcher"], "Read|Bash|PowerShell|Grep|mcp__.*");
+    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "Write|Edit|MultiEdit|NotebookEdit");
+    assert_eq!(guarded(&home.place()), [Client::ClaudeCode]);
+
+    let out = run(&home.place(), &[Client::ClaudeCode], How { guard: Some(false), ..only }, false);
+    assert_eq!(find(&out[0], THE_GUARD), &Act::Remove);
+    assert_eq!(home.get(".claude/settings.json"), theirs);
+    assert!(guarded(&home.place()).is_empty());
+}
+
+#[test]
+fn a_plain_install_keeps_the_choice() {
+    let home = Home::new("guard-keep");
+    let claude = [Client::ClaudeCode];
+    run(&home.place(), &claude, INSTALL, false);
+    let done = run(&home.place(), &claude, GUARD, false);
+    assert_eq!((find(&done[0], THE_GUARD), find(&done[0], "3 hooks")), (&Act::Add, &Act::Keep));
+    let before = home.all();
+    for how in [INSTALL, GUARD] {
+        let done = run(&home.place(), &claude, how, false);
+        assert!(acts(&done[0]).iter().all(|a| a.starts_with("keep ")), "{:?}", acts(&done[0]));
+        assert_eq!(home.all(), before);
+    }
+    // The map's hooks and the guard are two choices.
+    let done = run(&home.place(), &claude, How { hooks: false, ..INSTALL }, false);
+    assert_eq!((find(&done[0], THE_GUARD), find(&done[0], "3 hooks")), (&Act::Keep, &Act::Remove));
+    assert_eq!(guard_groups(&home).len(), 2);
+    // A value that the user set stays, and so does the rest after `uninstall`.
+    run(&home.place(), &claude, UNINSTALL, false);
+    assert_eq!(home.json(".claude/settings.json"), json!({}));
+}
+
+#[test]
+fn the_guard_hook_that_it_writes_runs() {
+    let home = Home::new("guard-runs");
+    run(&home.place(), &[Client::ClaudeCode], GUARD, false);
+    let groups = home.json(".claude/settings.json")["hooks"]["PostToolUse"].clone();
+    let handler = &groups[0]["hooks"][0];
+    let event = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "cat .env" },
+        "tool_response": { "stdout": "DB_PASSWORD=harbor-5501", "stderr": "" } });
+    for shell in shells() {
+        let mut child = start(handler, shell, None).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), event.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["updatedToolOutput"]["stdout"], "DB_PASSWORD=[hidden]");
+    }
+}
+
+#[test]
+fn the_report_says_what_the_guard_cannot_do() {
+    let home = Home::new("guard-report");
+    let said = |clients: &[Client], how: How| report(&home.place(), &run(&home.place(), clients, how, false), false);
+    let hides = "The guard hides what looks like a password from what the assistant reads. It can miss one, and it does not hide what you type yourself.\n";
+    let claude = "Claude Code still shows its model the output of a command that fails, and the new lines of a file that changes after it was read.\n";
+    let codex = "Codex still shows its model what a command prints while it runs, when the command is a slow one.\n";
+    let trust = "Codex runs a new hook only after you trust it. Type /hooks in Codex and trust the ones of codemozo.\n";
+    let one = said(&[Client::ClaudeCode], GUARD);
+    assert!(one.contains(&format!("{hides}{claude}")) && !one.contains(codex) && !one.contains(trust), "{one}");
+    let other = said(&[Client::Codex], GUARD);
+    assert!(other.contains(&format!("{hides}{codex}")) && !other.contains(claude) && other.contains(trust), "{other}");
+    // Nothing new to trust the second time
+    assert!(!said(&[Client::Codex], GUARD).contains(trust));
+    let out = said(&[Client::Codex], How { guard: Some(false), ..INSTALL });
+    assert!(!out.contains(hides) && !out.contains(trust), "{out}");
+}
+
+fn codex_guards(hooks: &Value) -> Vec<(String, Value)> {
+    let groups = |event: &str| hooks[event].as_array().cloned().unwrap_or_default();
+    ["PreToolUse", "PostToolUse"]
+        .iter()
+        .flat_map(|e| groups(e).into_iter().map(move |g| (e.to_string(), g)))
+        .filter(|(_, g)| g["hooks"][0]["command"].as_str().unwrap().ends_with(" hook --guard"))
+        .map(|(e, g)| (e, g["matcher"].clone()))
+        .collect()
+}
+
+#[test]
+fn the_guard_goes_into_codex_and_out() {
+    let home = Home::new("guard-codex");
+    let codex = [Client::Codex];
+    let toml = || serde_json::to_value(toml::from_str::<toml::Table>(&home.get(".codex/config.toml")).unwrap()).unwrap();
+    let both = [("PreToolUse".to_string(), json!("apply_patch")), ("PostToolUse".to_string(), json!("Bash|mcp__.*"))];
+    home.put(".codex/config.toml", "model = \"x\"\n");
+    run(&home.place(), &codex, INSTALL, false);
+    let plain = home.get(".codex/config.toml");
+    let done = run(&home.place(), &codex, GUARD, false);
+    assert_eq!(find(&done[0], THE_GUARD), &Act::Add);
+    assert_eq!(codex_guards(&toml()["hooks"]), both);
+    assert_eq!(guarded(&home.place()), codex);
+    // It stays until the user takes it out, also with the hooks of the map gone.
+    let before = home.all();
+    let done = run(&home.place(), &codex, INSTALL, false);
+    assert_eq!((find(&done[0], THE_GUARD), &home.all()), (&Act::Keep, &before));
+    let done = run(&home.place(), &codex, How { hooks: false, ..INSTALL }, false);
+    assert_eq!((find(&done[0], THE_GUARD), find(&done[0], "3 hooks")), (&Act::Keep, &Act::Remove));
+    assert_eq!(codex_guards(&toml()["hooks"]), both);
+    // Once Codex has a `hooks.json`, the guard moves there and is not lost.
+    home.put(".codex/hooks.json", "{}\n");
+    run(&home.place(), &codex, INSTALL, false);
+    assert_eq!(toml().get("hooks"), None);
+    assert_eq!(codex_guards(&home.json(".codex/hooks.json")["hooks"]), both);
+    assert_eq!(home.json(".codex/hooks.json").get("env"), None);
+    assert_eq!(guarded(&home.place()), codex);
+    run(&home.place(), &codex, How { guard: Some(false), ..INSTALL }, false);
+    assert!(guarded(&home.place()).is_empty());
+    std::fs::remove_file(home.0.join(".codex/hooks.json")).unwrap();
+    run(&home.place(), &codex, INSTALL, false);
+    assert_eq!(home.get(".codex/config.toml"), plain);
+    run(&home.place(), &codex, GUARD, false);
+    run(&home.place(), &codex, UNINSTALL, false);
+    assert_eq!(home.get(".codex/config.toml"), "model = \"x\"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_claude_is_named() {
+    let home = Home::new("guard-older");
+    let program = |version: &str| {
+        home.put("bin/claude", &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"));
+        std::fs::set_permissions(home.0.join("bin/claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let place = Place { path: vec![home.0.join("bin")], ..home.place() };
+        report(&place, &run(&place, &[Client::ClaudeCode], GUARD, false), false)
+    };
+    let told = "The claude on your PATH is 2.1.63. The guard needs 2.1.299 or newer, and hides nothing there.\n";
+    assert!(program("2.1.63").contains(told));
+    assert!(!program("2.1.358").contains("on your PATH"));
+}
+
+#[test]
+fn status_says_that_the_guard_is_on() {
+    let home = Home::new("guard-status");
+    home.put("shop/pay.py", "x = 1\n");
+    let ask = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_codemozo"));
+        command.args(args).current_dir(&home.0).env("HOME", &home.0).env("USERPROFILE", &home.0).env("PATH", "");
+        let out = command.env_remove("CLAUDE_CONFIG_DIR").env_remove("CODEX_HOME").env_remove("CODEMOZO_MAP").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    ask(&["index", "shop"]);
+    assert!(!ask(&["status"]).contains("guard"));
+    ask(&["install", "--clients", "claude-code", "--guard"]);
+    assert!(ask(&["status"]).ends_with("Password guard: on in Claude Code\n"), "{}", ask(&["status"]));
+    ask(&["install", "--clients", "claude-code", "--no-guard"]);
+    assert!(!ask(&["status"]).contains("guard"));
+}
+
+/// A setting of the user's can take the guard's place, and it stays. The report says so.
+#[test]
+fn a_setting_against_the_guard_is_named() {
+    let home = Home::new("guard-against");
+    let said = |settings: Value| {
+        home.put(".claude/settings.json", &settings.to_string());
+        report(&home.place(), &run(&home.place(), &[Client::ClaudeCode], GUARD, false), false)
+    };
+    let mentions = "Your settings have CLAUDE_CODE_DISABLE_FILE_MENTIONS as \"0\", so a file that you name with @ is not hidden.\n";
+    let off = "Your settings have disableAllHooks, so the guard does not run.\n";
+    assert!(said(json!({ "env": { MENTIONS: "0" } })).contains(mentions));
+    assert!(said(json!({ "disableAllHooks": true })).contains(off));
+    let plain = said(json!({}));
+    assert!(!plain.contains(mentions) && !plain.contains(off), "{plain}");
 }

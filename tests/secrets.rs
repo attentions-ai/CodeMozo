@@ -2,7 +2,7 @@
 //! invented. A known shape is put together from two pieces, so that nobody takes it for a real key.
 
 use codemozo::mcp::Server;
-use codemozo::secrets::{HIDDEN, find, hide};
+use codemozo::secrets::{HIDDEN, find, hide, hide_output};
 use codemozo::store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -726,4 +726,170 @@ fn the_links_stay() {
     let links = shop.run(&["links"]);
     shop.run(&["index", "--no-password"]);
     assert_eq!(shop.run(&["links"]), links);
+}
+
+// ---------- the output of a command ----------
+
+#[test]
+fn the_output_of_a_command() {
+    for (command, text, hidden, count) in [
+        ("cat .env", "A=1\nDB_PASSWORD=harbor-5501\n", "A=1\nDB_PASSWORD=[hidden]\n", 1),
+        ("printenv", "HOME=/x\nDB_PASSWORD=harbor-5501\n", "HOME=/x\nDB_PASSWORD=[hidden]\n", 1),
+        ("kubectl get secret pier -o yaml", "data:\n  password: harbor5501\n", "data:\n  password: [hidden]\n", 1),
+        (
+            "grep -rn harbor .",
+            "./.env:1:DB_PASSWORD=harbor-5501\n./pay.py:1:API_KEY = \"harbor-4472\"\n",
+            "./.env:1:DB_PASSWORD=[hidden]\n./pay.py:1:API_KEY = \"[hidden]\"\n",
+            2,
+        ),
+        ("grep -r harbor .", "./.env:DB_PASSWORD=harbor-5501\n", "./.env:DB_PASSWORD=[hidden]\n", 1),
+        ("grep -rn -A1 A= .", "./.env:1:A=1\n./.env-2-DB_PASSWORD=harbor-5501\n", "./.env:1:A=1\n./.env-2-DB_PASSWORD=[hidden]\n", 1),
+        ("grep -n harbor .env", "2:DB_PASSWORD=harbor-5501\n", "2:DB_PASSWORD=[hidden]\n", 1),
+        ("grep password app.yml", "pier.db.password: harbor-5501\n", "pier.db.password: [hidden]\n", 1),
+        ("cat -n .env", "     1\tDB_PASSWORD=harbor-5501\n", "     1\tDB_PASSWORD=[hidden]\n", 1),
+        (
+            "git diff",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-db_password=harbor-5501\n+db_password=harbor-5502\n",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-db_password=[hidden]\n+db_password=[hidden]\n",
+            2,
+        ),
+        (
+            "git show",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n@@ -1 +0,0 @@\n-db_password=harbor-5501\n",
+            "diff --git a/.env b/.env\n--- a/.env\n+++ /dev/null\n@@ -1 +0,0 @@\n-db_password=[hidden]\n",
+            1,
+        ),
+        ("", "", "", 0),
+    ] {
+        assert_eq!(hide_output(text, command), (hidden.to_string(), count), "{command}");
+    }
+}
+
+#[test]
+fn code_in_the_output_of_a_command_stays() {
+    for (command, text) in [
+        ("cat login.py", "login(user, password=form.password1)\ntoken=request.token_of(user1)\n"),
+        ("grep -rn password src", "src/login.py:4:    password=form1.password,\n"),
+        ("git diff", "diff --git a/login.py b/login.py\n--- a/login.py\n+++ b/login.py\n@@ -1 +1 @@\n+    password=form1.password,\n"),
+        ("cargo test", "test token=ok1234 ... ok\n12:30:01 password reset sent\n"),
+        ("python3.11 -m pytest", "token=ok1234\n"),
+        ("grep -n 'self.token' src/a.py", "4:        self.token = tokens[0]\n"),
+        ("cd ~/shop.app && cat a.py", "    token = tokens[0]\n    password = hash1(form)\n"),
+        ("cat a.py && cat package.json", "password = hash1(form)\nkey = os.environ[\"API_KEY1\"]\n"),
+        ("cat a.ts b.json", "  token: tokenSha256,\n  password: password12,\n  secret: opts.secretV2x10\n  token::x1234567\n"),
+        ("cargo test 2>&1 | tee out.log", "error: unexpected token: `foo1bar`\ntoken == other-12345\n"),
+        ("npm test", "tokens used: 12-34567\n  1) password: at least 8-12 letters\n"),
+        ("cat a.html", "<b>token</b>\n<script>\ntoken = tokens[0]\n</script>\n"),
+        ("curl -h", "  -u, --user <user:password1>\n  --password <value-1>\n"),
+    ] {
+        assert_eq!(hide_output(text, command), (text.to_string(), 0), "{command}");
+    }
+}
+
+#[test]
+fn a_private_key_with_marks_before_its_lines() {
+    let key = [concat!("-----BEGIN PRIVATE", " KEY-----"), "harborAAA1harborAAA1", "harborBBB2==", concat!("-----END PRIVATE", " KEY-----")];
+    let numbered: String = key.iter().enumerate().map(|(i, l)| format!("{:>6}\t{l}\n", i + 1)).collect();
+    let diff: String = "diff --git a/k.pem b/k.pem\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,4 @@\n".to_string() + &key.map(|l| format!("+{l}\n")).concat();
+    for (command, text) in [("cat -n k.pem", numbered), ("git diff", diff)] {
+        let (hidden, count) = hide_output(&text, command);
+        assert!(!hidden.contains("harbor"), "{hidden}");
+        assert_eq!((hidden.lines().count(), count), (text.lines().count(), 1));
+    }
+}
+
+/// One line, as many commands print it, from a file that the output does not name
+#[test]
+fn a_setting_with_no_file_named() {
+    for (command, line) in [
+        ("cat conf/*", "  password: V"),
+        ("git blame conf/app.yml", "3f2a91bc (Crew One 2026-12-01 10:00:00 +0530 3)   password: V"),
+        ("git blame a.yml", "^3f2a91b conf/a.yml (Crew One 2026-12-01 10:00:00 +0530  3)   password: V"),
+        ("diff .env conf/app.yml", ">   password: V"),
+        ("git log -p --graph", "| +DB_PASSWORD=V"),
+        ("git log -p --graph", "| | -  password: V"),
+        ("git diff --word-diff", "{+DB_PASSWORD=V+}"),
+        ("git diff --word-diff", "DB_PASSWORD=[-V-]{+V+}"),
+        ("grep -rh password .", "  password: V"),
+        ("grep -r -A1 user .", "./conf/app.yml-  password: V"),
+        ("grep -r password .", "./conf/my app.ini:password = V"),
+        ("rg --heading -n password", "3:  password: V"),
+        ("rg --heading -n -A1 user", "3-  password: V"),
+        ("bat -n config.yml", "   3   password: V"),
+        ("docker-compose config", "      password: V"),
+        ("terraform output", "db_password = V"),
+        ("vault kv get kv/pier", "password    V"),
+        ("cat ~/.netrc", "machine pier.example login crew password V"),
+        ("cat ~/.netrc", "  password V"),
+        ("cat a.xml", "  <password>V</password>"),
+        ("env", "PGPASSWORD=V"),
+        ("cat .env", "ENCRYPTION_KEY=V"),
+        ("cat .env", "APP_KEY=V"),
+        ("cat a.yml", "db: {password: V, port: 1}"),
+        ("cat run.sh", "curl -H 'x-api-key: V' https://pier.example"),
+        ("cat run.sh", "curl -H \"Authorization: Bearer V\" https://pier.example"),
+        ("cat run.sh", "curl -u crew:V https://pier.example"),
+        ("cat run.sh", "dock --password V --fast"),
+        ("cat notes", "x-api-key: V"),
+    ] {
+        let (out, count) = hide_output(&format!("{}\n", line.replace('V', "harbor-44725x")), command);
+        assert_eq!(out, format!("{}\n", line.replace('V', HIDDEN)), "{command}");
+        assert_eq!(count, line.matches('V').count(), "{command}: {line}");
+    }
+}
+
+#[test]
+fn a_block_of_yaml() {
+    assert_eq!(hide("password: |\n  harbor-4472\nport: 1\n", true), "password: |\n  [hidden]\nport: 1\n");
+}
+
+#[test]
+fn the_two_files_of_one_patch() {
+    let text = "diff --git a/conf/app.yml b/src/pay.py\n--- a/conf/app.yml\n+++ b/src/pay.py\n@@ -1 +1 @@\n-  password: harbor5501\n+token=form1.token\n";
+    assert_eq!(hide_output(text, "git diff --no-index conf/app.yml src/pay.py"), (text.replace("harbor5501", HIDDEN), 1));
+}
+
+/// The colours go only when something is hidden.
+#[test]
+fn colours() {
+    let text = "\x1b[1mdiff --git a/.env b/.env\x1b[m\n\x1b[1m--- a/.env\x1b[m\n\x1b[1m+++ b/.env\x1b[m\n\x1b[36m@@ -1 +1 @@\x1b[m\n\x1b[31m-db_password=harbor5501\x1b[m\n\x1b[32m+\x1b[m\x1b[32mdb_password=harbor5502\x1b[m\n";
+    let plain = "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-db_password=[hidden]\n+db_password=[hidden]\n";
+    assert_eq!(hide_output(text, "git diff --color=always"), (plain.to_string(), 2));
+    let text = "\x1b[34;1m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"harbor-4472\"\x1b[0m\n";
+    assert_eq!(hide_output(text, "jq -C . a.json"), ("\"password\": \"[hidden]\"\n".to_string(), 1));
+    let text = "\x1b[32mok\x1b[0m 12 \x1b]8;;https://pier.example\x07link\x1b]8;;\x07\n";
+    assert_eq!(hide_output(text, "cargo test"), (text.to_string(), 0));
+}
+
+/// `head`, `tail` and `sed` can show a key without one of its marks, or without both.
+#[test]
+fn a_part_of_a_private_key() {
+    let (begin, end) = (concat!("-----BEGIN PRIVATE", " KEY-----\n"), concat!("-----END PRIVATE", " KEY-----\n"));
+    let body = "harborAAA1harborAAA1harborAAA1harborAAA1harborAAA1harborAAA1abcd\nharborBBB2harborBBB2harborBBB2harborBBB2harborBBB2harborBBB2abcd\n";
+    for (command, text) in [("head -3 k", format!("{begin}{body}")), ("tail -3 k", format!("{body}{end}")), ("sed -n '10,12p' k.pem", body.to_string()), ("tail -4 ~/.ssh/id_rsa", body.to_string())] {
+        let (hidden, count) = hide_output(&text, command);
+        assert!(!hidden.contains("harbor") && count > 0, "{command}: {hidden}");
+        assert_eq!(hidden.lines().count(), text.lines().count(), "{command}");
+    }
+    let code = format!("if text.starts_with(\"{}\") {{\n    return true;\n}}\n", begin.trim_end());
+    assert_eq!(hide(&code, false), code);
+}
+
+#[test]
+fn many_pairs_in_one_line_are_quick() {
+    for line in ["e.token=t.token1,".repeat(60_000), "a_password=".repeat(90_000), "token: a1-".repeat(100_000)] {
+        let start = std::time::Instant::now();
+        hide_output(&line, "cat .env");
+        assert!(start.elapsed().as_secs_f32() < 5.0, "{:?} for {}", start.elapsed(), &line[..12]);
+    }
+}
+
+/// Code in a JSON file, as in a notebook, and JSON in a text of code
+#[test]
+fn escaped_quotes() {
+    let text = r#"  "source": ["TOKEN = \"harbor-4472\"\n", "x = \"a1b2c3\""],"#;
+    assert_eq!(hide(text, true), text.replace("harbor-4472", HIDDEN));
+    let text = r#"body = "{\"password\": \"harbor-4472\", \"port\": \"80\", \"token\": \"\"}""#;
+    assert_eq!(hide(text, false), text.replace("harbor-4472", HIDDEN));
+    assert_eq!(find(text, false)[0].name.as_deref(), Some("password"));
 }

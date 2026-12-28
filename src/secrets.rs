@@ -56,14 +56,33 @@ const EXAMPLES: [&str; 5] = ["password", "passwd", "pass", "pwd", "secret"];
 const ABOUT: [&str; 16] =
     ["url", "uri", "path", "file", "name", "type", "field", "header", "label", "length", "prefix", "regex", "pattern", "format", "algorithm", "version"];
 
+/// Pages with code in them, whose values have quotes as in every code
+const PAGES: [&str; 5] = [".html", ".htm", ".vue", ".svelte", ".astro"];
+
 /// Whether the values of a file need no quotes: every file that is of no language, and a script of a shell
 pub fn settings(path: &str) -> bool {
-    Lang::of(path).is_none_or(|lang| lang == Lang::Bash)
+    Lang::of(path).is_none_or(|lang| lang == Lang::Bash) && !PAGES.iter().any(|end| path.ends_with(end))
+}
+
+/// Whether a value of a line needs quotes to be one
+#[derive(Clone, Copy, PartialEq)]
+enum Quotes {
+    /// It is code.
+    Needed,
+    /// Nobody says what it is. A value without them must look like no code.
+    Unsure,
+    /// It is a file of settings.
+    Free,
 }
 
 /// Everything in `text` that looks like a password or a key, in the order of the text. `settings`
 /// is for a file as `.env` or Docker Compose, where a value needs no quotes.
 pub fn find(text: &str, settings: bool) -> Vec<Found> {
+    find_by(text, |_| if settings { Quotes::Free } else { Quotes::Needed })
+}
+
+/// As [`find`], where `quotes` says it for each line
+fn find_by(text: &str, quotes: impl Fn(&str) -> Quotes) -> Vec<Found> {
     let mut all = Vec::new();
     private_keys(text, &mut all);
     let (mut start, mut named, mut goes_on) = (0, None, None);
@@ -72,14 +91,27 @@ pub fn find(text: &str, settings: bool) -> Vec<Found> {
         let mut add = |why, name: Option<String>, at: Range<usize>, part| all.push(Found { line: number, name, why, at: start + at.start..start + at.end, part });
         shapes(line, &mut add);
         addresses(line, &mut add);
+        bearer(line, &mut add);
+        escaped(line, &mut add);
         quoted(line, &mut goes_on, &mut add);
-        if settings {
+        let quotes = quotes(line);
+        if quotes != Quotes::Needed {
+            marked(line, &mut add);
+            options(line, &mut add);
+            tags(line, &mut add);
+        }
+        if quotes == Quotes::Free {
             setting(line, &mut named, &mut add);
             pairs(line, 0, false, &mut add);
+            flow(line, &mut add);
         }
         start += line.len();
     }
-    // Rules can find the same value, or parts of it. What any of them covers is one value.
+    merged(all)
+}
+
+/// Rules can find the same value, or parts of it. What any of them covers is one value.
+fn merged(mut all: Vec<Found>) -> Vec<Found> {
     all.sort_by_key(|f| (f.at.start, std::cmp::Reverse(f.at.end)));
     let mut out: Vec<Found> = Vec::new();
     for f in all {
@@ -93,9 +125,19 @@ pub fn find(text: &str, settings: bool) -> Vec<Found> {
 
 /// The text with [`HIDDEN`] in the place of each value. It has as many lines as before.
 pub fn hide(text: &str, settings: bool) -> String {
+    hide_count(text, settings).0
+}
+
+/// As [`hide`], and how many values it hid
+pub fn hide_count(text: &str, settings: bool) -> (String, usize) {
+    replace(text, find(text, settings))
+}
+
+fn replace(text: &str, all: Vec<Found>) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
+    let count = all.iter().filter(|f| !f.part).count();
     let mut from = 0;
-    for f in find(text, settings) {
+    for f in all {
         out.push_str(&text[from..f.at.start]);
         match f.why {
             Why::Key => hide_key(&text[f.at.clone()], &mut out),
@@ -104,7 +146,7 @@ pub fn hide(text: &str, settings: bool) -> String {
         from = f.at.end;
     }
     out.push_str(&text[from..]);
-    out
+    (out, count)
 }
 
 /// An address without its scheme, as a question names it, with its password hidden
@@ -152,6 +194,220 @@ pub fn hidden(count: usize) -> String {
 /// For JSON: an answer that hides nothing does not say so.
 pub fn none(count: &usize) -> bool {
     *count == 0
+}
+
+// ---------- in the output of a command ----------
+
+/// Commands that print settings with no file to name
+const TELLERS: [&str; 15] =
+    ["kubectl", "oc", "docker", "docker-compose", "podman", "helm", "vault", "aws", "gcloud", "az", "terraform", "tofu", "heroku", "sops", "doppler"];
+/// Files of settings whose names have no ending
+const NO_ENDING: [&str; 5] = ["Dockerfile", "credentials", ".netrc", ".pgpass", ".npmrc"];
+/// How the names of files of settings end
+const ENDINGS: [&str; 20] = [
+    "env", "envrc", "yml", "yaml", "ini", "cfg", "cnf", "conf", "config", "toml", "json", "json5", "properties", "tfvars", "tfstate", "hcl", "xml", "plist", "sh", "bash",
+];
+/// How the names of files of private keys start or end
+const KEYS: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+const KEY_ENDINGS: [&str; 4] = [".pem", ".key", ".p8", ".ppk"];
+
+/// What a command printed, with [`HIDDEN`] in the place of each value, and how many it hid. The lines
+/// can have marks before them, as the numbers of `cat -n`, the places of `grep -n`, and the signs of
+/// `git diff`. What a line needs to count as a setting depends on the file that it is of. When it
+/// hides something in a text with colours, the colours go.
+pub fn hide_output(text: &str, command: &str) -> (String, usize) {
+    if text.contains('\x1b') {
+        let (hidden, count) = hide_plain(&without_colours(text), command);
+        return if count == 0 { (text.to_string(), 0) } else { (hidden, count) };
+    }
+    hide_plain(text, command)
+}
+
+/// The text without the signs that a terminal takes for colours and links
+fn without_colours(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split('\x1b');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let rest = if let Some(colour) = part.strip_prefix('[') {
+            colour.find(|c: char| ('@'..='~').contains(&c)).map(|end| &colour[end + 1..])
+        } else if let Some(link) = part.strip_prefix(']') {
+            // It ends with a bell, or with another escape and `\`.
+            Some(link.split_once('\x07').map_or("", |(_, rest)| rest))
+        } else {
+            Some(part.strip_prefix('\\').unwrap_or(part))
+        };
+        out.push_str(rest.unwrap_or_default());
+    }
+    out
+}
+
+fn hide_plain(text: &str, command: &str) -> (String, usize) {
+    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || "\"'`;|&<>()=".contains(c)).filter(|w| !w.is_empty()).collect();
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(&last_part(w)));
+    let code = words.iter().any(|w| !w.starts_with('-') && !settings(w));
+    let named = has(&TELLERS) || !code && words.iter().any(|w| is_settings_file(w));
+    let key = words.iter().map(|w| last_part(w)).any(|w| KEYS.contains(&w) || KEY_ENDINGS.iter().any(|end| w.ends_with(end)));
+    let (searches, blames) = (has(&["grep", "egrep", "rg", "zgrep"]), has(&["blame", "annotate"]));
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut diff = Diff::default();
+    // Lines of one file that follow each other are read as one text: a private key has many lines.
+    let mut groups: Vec<(Option<String>, Vec<(&str, &str)>)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let (mark, file) = match diff.mark(line, lines.get(i + 1).copied().unwrap_or_default()) {
+            Some(mark) => (mark, diff.file_of(line)),
+            None if blames => (blame(line), None),
+            None => place_before(line, searches),
+        };
+        let cut = line.split_at(mark);
+        match groups.last_mut() {
+            Some((of, group)) if *of == file => group.push(cut),
+            _ => groups.push((file, vec![cut])),
+        }
+    }
+    let (mut out, mut count) = (String::with_capacity(text.len()), 0);
+    for (file, group) in groups {
+        let quotes = match file.as_deref() {
+            None if named => Quotes::Free,
+            None => Quotes::Unsure,
+            Some(file) if settings(file) => Quotes::Free,
+            Some(_) => Quotes::Needed,
+        };
+        let bare: String = group.iter().map(|(_, line)| *line).collect();
+        let mut found = find_by(&bare, |line| if is_variable(line) { Quotes::Free } else { quotes });
+        if key {
+            lines_of_keys(&bare, &mut found);
+            found = merged(found);
+        }
+        let (hidden, n) = replace(&bare, found);
+        count += n;
+        for ((mark, _), line) in group.iter().zip(hidden.split_inclusive('\n')) {
+            out.push_str(mark);
+            out.push_str(line);
+        }
+    }
+    (out, count)
+}
+
+fn last_part(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Whether a word of a command names a file of settings, as `.env` or `conf/app.yml`
+fn is_settings_file(word: &str) -> bool {
+    let name = last_part(word);
+    let ending = name.rsplit_once('.').is_some_and(|(_, end)| ENDINGS.contains(&end));
+    !word.contains("://") && !word.starts_with('-') && (NO_ENDING.contains(&name) || name.starts_with(".env") || ending)
+}
+
+/// Where the text of a line of `git blame` starts: `3f2a91bc (Crew One 2026-12-01 10:00:00 +0530 3) text`
+fn blame(line: &str) -> usize {
+    let hash = line.trim_start_matches('^');
+    if hash.len() - hash.trim_start_matches(|c: char| c.is_ascii_hexdigit()).len() < 7 {
+        return 0;
+    }
+    let Some(open) = line.find('(') else { return 0 };
+    let number = |at: usize| line[open..at].ends_with(|c: char| c.is_ascii_digit());
+    line[open..].match_indices(") ").map(|(at, _)| open + at).find(|at| number(*at)).map_or(0, |at| at + 2)
+}
+
+/// `NAME=value`, as `printenv` writes it
+fn is_variable(line: &str) -> bool {
+    let line = line.strip_prefix("export ").unwrap_or(line);
+    line.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
+/// Where the text of a line starts, after the place or the number that a command writes before it,
+/// and the file of that place
+fn place_before(line: &str, searches: bool) -> (usize, Option<String>) {
+    let digits = |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    // `     1<tab>` of `cat -n`
+    let space = line.len() - line.trim_start_matches(' ').len();
+    let number = digits(&line[space..]);
+    if number > 0 && line[space + number..].starts_with('\t') {
+        return (space + number + 1, None);
+    }
+    // `12:` or `12-` of a search in one file
+    if searches && number > 0 && line[number..].starts_with([':', '-']) {
+        return (number + 1, None);
+    }
+    let is_path = |path: &str| !path.is_empty() && path.contains(['.', '/']) && path.contains(char::is_alphabetic) && !path.contains(['"', '\'', '=', '(', '\t']);
+    // `path:12:` or, for the lines around, `path-12-`
+    for sign in [':', '-'] {
+        if sign == '-' && !searches {
+            continue;
+        }
+        for (at, _) in line.match_indices(sign).take(20) {
+            let number = digits(&line[at + 1..]);
+            if number > 0 && line[at + 1 + number..].starts_with(sign) && is_path(&line[..at]) {
+                return (at + number + 2, Some(line[..at].to_string()));
+            }
+        }
+    }
+    // `path:`, which can also be the name of a setting, as `pier.db.password: ...`
+    if searches && let Some((path, rest)) = line.split_once(':') {
+        let is_name = rest.starts_with(' ') && sensitive(path).is_some();
+        if is_path(path) && (!path.contains(' ') || is_settings_file(path)) && !is_name {
+            return (path.len() + 1, Some(path.to_string()));
+        }
+    }
+    // `path-`, for the lines around with no numbers
+    if searches && let Some((at, _)) = line.match_indices('-').take(20).find(|(at, _)| is_path(&line[..*at]) && is_settings_file(&line[..*at])) {
+        return (at + 1, Some(line[..at].to_string()));
+    }
+    (0, None)
+}
+
+/// Where a patch is, line by line
+#[derive(Default)]
+struct Diff {
+    file: Option<String>,
+    /// The file before, which can be another one
+    old: Option<String>,
+    inside: bool,
+}
+
+impl Diff {
+    /// The file that a line of the patch is of
+    fn file_of(&self, line: &str) -> Option<String> {
+        let old = self.old.as_ref().filter(|_| self.inside && line.starts_with('-'));
+        old.or(self.file.as_ref()).cloned()
+    }
+
+    /// How long the mark of a line of a patch is, or None when the line is of no patch
+    fn mark(&mut self, line: &str, next: &str) -> Option<usize> {
+        let name = |rest: &str| {
+            let path = rest.trim_end().split('\t').next().unwrap_or_default();
+            let path = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path);
+            (path != "/dev/null").then(|| path.to_string())
+        };
+        if line.starts_with("diff ") || line.starts_with("--- ") && next.starts_with("+++ ") {
+            let old = line.strip_prefix("--- ").and_then(name);
+            *self = Diff { file: old.clone(), old, inside: false };
+            return self.file.as_ref().map(|_| 0);
+        }
+        if !self.inside && let Some(rest) = line.strip_prefix("+++ ") {
+            self.file = name(rest).or(self.file.take());
+        }
+        if line.starts_with("@@ ") {
+            self.inside = self.file.is_some();
+            return self.file.as_ref().map(|_| 0);
+        }
+        if !self.inside {
+            return self.file.as_ref().map(|_| 0);
+        }
+        if line.starts_with(['+', '-', ' ', '\\']) {
+            return Some(1);
+        }
+        if line.trim().is_empty() {
+            return Some(0);
+        }
+        // The patch is over, as in `git log -p`.
+        *self = Diff::default();
+        None
+    }
 }
 
 // ---------- in all the code of a map ----------
@@ -247,6 +503,13 @@ type Add<'a> = &'a mut dyn FnMut(Why, Option<String>, Range<usize>, bool);
 
 /// The lines between the two marks of a private key. A mark alone, as in code that looks for one, is no key.
 fn private_keys(text: &str, all: &mut Vec<Found>) {
+    // `tail` cut its start off.
+    if let Some(end) = text.find("-----END ").filter(|end| !text[..*end].contains("-----BEGIN "))
+        && text[end..].lines().next().is_some_and(|l| l.contains("PRIVATE KEY-----"))
+    {
+        let run: usize = text[..end].split_inclusive('\n').rev().take_while(|l| l.ends_with('\n') && is_of_a_key(l)).map(str::len).sum();
+        lines_of_a_key(text, end - run, all);
+    }
     let (mut from, mut line, mut counted) = (0, 1, 0);
     while let Some(at) = text[from..].find("-----BEGIN ") {
         let begin = from + at;
@@ -256,7 +519,12 @@ fn private_keys(text: &str, all: &mut Vec<Found>) {
         let Some(kind) = head.find("PRIVATE KEY") else { continue };
         let Some(close) = head[kind..].find("-----") else { continue };
         let first = from + kind + close + 5;
-        let Some(length) = text[first..].find("-----END ") else { break };
+        let Some(length) = text[first..].find("-----END ") else {
+            // `head` cut its end off.
+            let start = first + text[first..].find('\n').map_or(text.len() - first, |at| at + 1);
+            lines_of_a_key(text, start, all);
+            break;
+        };
         let body = &text[first..first + length];
         // The next key starts before this one ends.
         if let Some(next) = body.find("-----BEGIN ") {
@@ -273,6 +541,35 @@ fn private_keys(text: &str, all: &mut Vec<Found>) {
         line += text[counted..at.start].matches('\n').count() as u32;
         counted = at.start;
         all.push(Found { line, name: None, why: Why::Key, at, part: false });
+    }
+}
+
+/// Whether a line is of the letters of a key, and of nothing else
+fn is_of_a_key(line: &str) -> bool {
+    let line = line.trim_end();
+    !line.is_empty() && line.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
+/// The lines of a key from `start` on, without its marks. It gives where they end. A key has long lines.
+fn lines_of_a_key(text: &str, start: usize, all: &mut Vec<Found>) -> usize {
+    let (mut end, mut longest) = (start, 0);
+    for line in text[start..].split_inclusive('\n').take_while(|l| is_of_a_key(l)) {
+        end += line.len();
+        longest = longest.max(line.trim_end().len());
+    }
+    if longest >= 40 {
+        let line = text[..start].matches('\n').count() as u32 + 1;
+        all.push(Found { line, name: None, why: Why::Key, at: start..start + text[start..end].trim_end().len(), part: false });
+    }
+    end
+}
+
+/// Every run of such lines, in what a command printed of the file of a key
+fn lines_of_keys(text: &str, all: &mut Vec<Found>) {
+    let mut at = 0;
+    while at < text.len() {
+        let end = lines_of_a_key(text, at, all);
+        at = if end > at { end } else { at + text[at..].find('\n').map_or(text.len() - at, |n| n + 1) };
     }
 }
 
@@ -367,6 +664,14 @@ fn quoted(line: &str, goes_on: &mut Option<bool>, add: Add) {
         // A text can hold names of its own, as `"Server=db;Password=..."`.
         if at >= open {
             pairs(&line[first..end], first, true, add);
+            // A header, as in `'x-api-key: ...'`
+            if let Some((name, value)) = line[first..end].split_once(": ")
+                && name.chars().all(in_a_name)
+                && let Some(name) = sensitive(name)
+                && is_no_code(&name, value)
+            {
+                add(Why::Name, Some(name), end - value.len()..end, false);
+            }
             open = (end + wide).min(line.len());
         }
         let Some(name) = name else {
@@ -384,6 +689,21 @@ fn quoted(line: &str, goes_on: &mut Option<bool>, add: Add) {
             from = pieces(line, from, goes_on, add);
         }
         open = open.max(from);
+    }
+}
+
+/// As [`quoted`], for code in a text of its own, whose quotes are `\"`
+fn escaped(line: &str, add: Add) {
+    let mut quotes = line.match_indices("\\\"").map(|(at, _)| at).peekable();
+    while let Some(at) = quotes.next() {
+        let Some(end) = quotes.peek().copied() else { return };
+        let value = &line[at + 2..end];
+        if value.len() <= LONGEST
+            && let Some(name) = name_before(&near(line, at).replace("\\\"", "\""))
+            && is_one(&name, value)
+        {
+            add(Why::Name, Some(name), at + 2..end, false);
+        }
     }
 }
 
@@ -427,17 +747,143 @@ fn pairs(text: &str, start: usize, whole: bool, add: Add) {
             || matches!(c, '&' | '|') && !connection
             || c == ')' && !whole
     };
+    // Where the last value ended, and the last one that was found. A long line can hold very many.
+    let (mut end, mut found) = (0, 0);
     for (at, _) in text.match_indices('=') {
         let from = at + 1;
+        if from < found {
+            continue;
+        }
         let before = near(text, at);
         let name = &before[before.trim_end_matches(in_a_name).len()..];
         // `$TOKEN=` puts the value of a variable there.
         let Some(name) = sensitive(name.trim_start_matches('-')).filter(|name| !name.starts_with('$')) else { continue };
-        let value = &text[from..from + text[from..].find(ends).unwrap_or(text.len() - from)];
+        if end < from {
+            end = from + text[from..].find(ends).unwrap_or(text.len() - from);
+        }
+        let value = &text[from..end];
+        if value.len() > LONGEST {
+            continue;
+        }
         // `token=getToken1(user)` is code.
         let call = value.find('(').is_some_and(|open| open > 0 && value[..open].chars().all(in_a_name));
         if !call && is_one(&name, value) {
             add(Why::Name, Some(name), start + from..start + from + value.len(), false);
+            found = end;
+        }
+    }
+}
+
+/// The most letters of a value in the middle of a line. More are the code of a page in one line.
+const LONGEST: usize = 2048;
+
+/// Whether a value without quotes can only be a value: `harbor-4472` is one, and `form.token1` or `tokens[0]` can be code
+fn is_no_code(name: &str, value: &str) -> bool {
+    let word = value.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    let lower = value.to_lowercase();
+    let speaks = value.contains('.') || NAMES.iter().chain(&["sha", "base64", "key"]).any(|n| lower.contains(n));
+    let random = value.len() >= 8 && value.chars().filter(char::is_ascii_digit).count() >= 2 && !speaks;
+    is_one(name, value) && !value.contains(['(', ')', '[', ']', ',', ';', '"', '\'', '`']) && (!word || random)
+}
+
+/// The bytes of `part` in the line that it is cut from
+fn place_in(line: &str, part: &str) -> Range<usize> {
+    let at = part.as_ptr() as usize - line.as_ptr() as usize;
+    at..at + part.len()
+}
+
+/// A token in a header: `Authorization: Bearer ...`
+fn bearer(line: &str, add: Add) {
+    for (at, word) in line.match_indices("Bearer ") {
+        let from = at + word.len();
+        let end = from + line[from..].find(|c: char| !(c.is_ascii_alphanumeric() || "-._~+/=".contains(c))).unwrap_or(line.len() - from);
+        if end - from >= 12 && line[from..end].contains(|c: char| c.is_ascii_digit()) {
+            add(Why::Name, Some("Bearer".into()), from..end, false);
+        }
+    }
+}
+
+/// `name: value` or `name = value` with no quotes, after any marks that a command writes before a line, as
+/// `  12  ` or `| +`. A changed value of `git diff --word-diff` is as `[-old-]{+new+}`.
+fn marked(line: &str, add: Add) {
+    let Some(start) = line.find(|c: char| c.is_alphabetic() || c == '_') else { return };
+    let text = line[start..].trim_end();
+    // `password value`, as in `.netrc` and in what a vault prints
+    let words: Vec<&str> = text.split_whitespace().take(8).collect();
+    if let Some(i) = words.iter().position(|w| matches!(*w, "password" | "passwd"))
+        && let Some(value) = words.get(i + 1)
+        && (i == 0 || matches!(words[0], "machine" | "login" | "default"))
+        && (i + 2 == words.len() || words[0] == "machine")
+        && is_no_code(words[i], value)
+    {
+        add(Why::Name, Some(words[i].into()), place_in(line, value), false);
+    }
+    let Some(cut) = text.find([':', '=']) else { return };
+    let (key, rest) = (text[..cut].trim_end(), &text[cut + 1..]);
+    let gives = if text[cut..].starts_with(':') { rest.starts_with(' ') } else { !rest.starts_with(['=', '>', '~']) };
+    if !gives || key.ends_with('-') || key.contains(|c| !in_a_name(c)) || text.ends_with([',', ';', '{']) {
+        return;
+    }
+    let Some(name) = sensitive(key) else { return };
+    let mut parts = vec![rest.trim()];
+    for sign in ["[-", "-]", "{+", "+}"] {
+        parts = parts.into_iter().flat_map(|p| p.split(sign)).filter(|p| !p.is_empty()).collect();
+    }
+    for value in parts.into_iter().filter(|v| is_no_code(&name, v)) {
+        add(Why::Name, Some(name.clone()), place_in(line, value), false);
+    }
+}
+
+/// The options of a command: `--password value`, `--password=value`, and `curl -u name:value`
+fn options(line: &str, add: Add) {
+    if !line.contains(" -") && !line.starts_with('-') {
+        return;
+    }
+    let mut words = line.split_whitespace().peekable();
+    let mut curl = false;
+    while let Some(word) = words.next() {
+        curl |= last_part(word) == "curl";
+        let next = words.peek().map(|v| v.trim_matches(['"', '\'']));
+        let (name, value) = match word.strip_prefix("--") {
+            _ if curl && matches!(word, "-u" | "--user") => ("password", next.and_then(|v| Some(v.split_once(':')?.1))),
+            Some(option) => match option.split_once('=') {
+                Some((name, value)) => (name, Some(value.trim_matches(['"', '\'']))),
+                None => (option, next),
+            },
+            None => continue,
+        };
+        if let Some(value) = value.filter(|v| !v.starts_with('-') && v.len() <= LONGEST)
+            && let Some(name) = sensitive(name)
+            && is_one(&name, value)
+        {
+            add(Why::Name, Some(name), place_in(line, value), false);
+        }
+    }
+}
+
+/// `<password>value</password>`
+fn tags(line: &str, add: Add) {
+    let mut from = 0;
+    for (at, _) in line.match_indices("</") {
+        let name = line[at + 2..].split(['>', '<']).next().unwrap_or_default();
+        let value = &line[line[from..at].rfind('>').map_or(at, |open| from + open + 1)..at];
+        from = at + 2;
+        if let Some(name) = sensitive(name).filter(|name| is_one(name, value)) {
+            add(Why::Name, Some(name), place_in(line, value), false);
+        }
+    }
+}
+
+/// `{password: value, port: 1}` of YAML
+fn flow(line: &str, add: Add) {
+    let Some(open) = line.find('{') else { return };
+    for part in line[open..].split(['{', ',', '}']) {
+        let Some((name, value)) = part.trim().split_once(": ") else { continue };
+        if name.chars().all(in_a_name)
+            && let Some(name) = sensitive(name)
+            && is_no_code(&name, value)
+        {
+            add(Why::Name, Some(name), place_in(line, value), false);
         }
     }
 }
@@ -455,6 +901,10 @@ fn closes(text: &str, quote: u8) -> Option<usize> {
 /// The name that gets the value after `before`, when it says that the value is a password
 fn name_before(before: &str) -> Option<String> {
     let before = before.trim_end();
+    // What a parser says of a text that it cannot read
+    if before.ends_with("nexpected token:") {
+        return None;
+    }
     let left = before.strip_suffix("=>").or_else(|| before.strip_suffix(":=")).or_else(|| before.strip_suffix(':'));
     let typed = left.is_none() || before.ends_with(":=");
     let left = match left {
@@ -493,7 +943,9 @@ fn sensitive(name: &str) -> Option<String> {
     }
     let words = words(name);
     let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
-    let says = words.iter().any(|w| NAMES.contains(&w.as_str()) || w == "apikey") || pair("api", "key") || pair("private", "key") || pair("access", "key");
+    // `PGPASSWORD` is one word.
+    let is_name = |w: &String| NAMES.contains(&w.as_str()) || w == "apikey" || w.ends_with("password") || w.ends_with("passwd");
+    let says = words.iter().any(is_name) || ["api", "private", "access", "encryption", "app", "signing", "master"].iter().any(|of| pair(of, "key"));
     (says && words.last().is_none_or(|w| !ABOUT.contains(&w.as_str()))).then(|| name.to_string())
 }
 
@@ -524,10 +976,17 @@ fn to_fill_in(value: &str) -> bool {
 }
 
 /// A line of a file of settings, with a value that needs no quotes. `named` is the name of the
-/// line before, for Kubernetes, which writes `name: X` and then `value: y`.
-fn setting(line: &str, named: &mut Option<String>, add: Add) {
+/// line before, for Kubernetes, which writes `name: X` and then `value: y`. With `true` the whole
+/// line is its value, as after `password: |`.
+fn setting(line: &str, named: &mut Option<(String, bool)>, add: Add) {
     let before = named.take();
     let mut text = line.trim();
+    if let Some((name, true)) = &before {
+        if is_one(name, text) {
+            add(Why::Name, Some(name.clone()), place_in(line, text), false);
+        }
+        return;
+    }
     for start in ["- ", "export ", "ENV ", "ARG "] {
         text = text.strip_prefix(start).unwrap_or(text).trim_start();
     }
@@ -541,10 +1000,14 @@ fn setting(line: &str, named: &mut Option<String>, add: Add) {
     }
     let rest = text[cut + 1..].trim();
     if key == "name" {
-        *named = Some(rest.split(" #").next().unwrap_or_default().trim().trim_matches(['"', '\'']).to_string());
+        *named = Some(rest.split(" #").next().unwrap_or_default().trim().trim_matches(['"', '\'']).to_string()).map(|name| (name, false));
         return;
     }
-    let Some(name) = sensitive(key).or_else(|| before.filter(|_| key == "value").and_then(|n| sensitive(&n))) else { return };
+    let Some(name) = sensitive(key).or_else(|| before.filter(|_| key == "value").and_then(|(n, _)| sensitive(&n))) else { return };
+    if matches!(rest, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+        *named = Some((name, true));
+        return;
+    }
     let bare = match rest.as_bytes().first() {
         Some(quote @ (b'"' | b'\'')) => {
             // A shell and YAML let a value go on after its quote, as in `'it''s'`.
@@ -556,9 +1019,7 @@ fn setting(line: &str, named: &mut Option<String>, add: Add) {
         _ => rest.split(" #").next().unwrap_or_default().trim_end().trim_end_matches(','),
     };
     if is_one(&name, bare) {
-        // Both are parts of `line`, so the distance between them is the place of the value.
-        let at = bare.as_ptr() as usize - line.as_ptr() as usize;
-        add(Why::Name, Some(name), at..at + bare.len(), false);
+        add(Why::Name, Some(name), place_in(line, bare), false);
     }
 }
 

@@ -39,8 +39,9 @@ In Claude Code the tools are named `mcp__codemozo__<tool>`.
 
 When `index` says that values look like passwords or keys, tell the user how many, and give the two commands:
 `codemozo passwords` lists the places, and `codemozo index --no-password` hides the values in every answer. The
-user decides. Never run either of them on your own. `[hidden]` in an answer stands for such a value: do not look
-it up in the file, and do not write `[hidden]` into the code.
+user decides. Never run either of them on your own. `[hidden]` in an answer, in a file that you read or in the
+output of a command stands for such a value. Do not look for the value another way, and do not write `[hidden]`
+into the code. When a task needs the value, ask the user.
 
 ## How to name something
 

@@ -14,6 +14,7 @@ pub mod format;
 pub mod fresh;
 pub mod git;
 pub mod graphql;
+pub mod guard;
 pub mod hook;
 pub mod index;
 pub mod install;
