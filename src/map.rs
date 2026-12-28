@@ -116,6 +116,8 @@ pub struct Asked {
     /// The file with the answers of the user, and the hash of its text when it was read
     pub answers: std::path::PathBuf,
     pub answers_hash: String,
+    /// The user asked that answers hide what looks like a password
+    pub hide_passwords: bool,
 }
 
 /// An address that is not in the code. Somebody who knows where it goes can say so.

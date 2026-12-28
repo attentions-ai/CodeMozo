@@ -90,7 +90,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true, None).unwrap();
     }
 
     /// Adds two functions to a file of one repository: `moor`, and `dock` that calls it
@@ -169,7 +169,7 @@ fn the_same_as_a_fresh_map() {
     }
     assert!(at.refresh().updated.is_some());
     let fresh = at.0.join("fresh.db");
-    index::run(&[at.code()], "", &fresh, &at.0.join("codemozo.answers.toml"), false).unwrap();
+    index::run(&[at.code()], "", &fresh, &at.0.join("codemozo.answers.toml"), false, None).unwrap();
     assert_eq!(rows(&at.map()), rows(&fresh));
 }
 
@@ -226,7 +226,7 @@ fn an_edit_made_while_the_question_waited_does_not_refresh() {
 #[test]
 fn a_map_made_with_read_all_keeps_nothing_after_a_refresh() {
     let at = copy("read-all", true);
-    index::run(&[at.code()], "", &at.map(), &at.0.join("codemozo.answers.toml"), false).unwrap();
+    index::run(&[at.code()], "", &at.map(), &at.0.join("codemozo.answers.toml"), false, None).unwrap();
     let kept = at.0.join(format!("{}.facts", store::FILE));
     assert!(!kept.exists());
     at.edit("berths", ROUTES);

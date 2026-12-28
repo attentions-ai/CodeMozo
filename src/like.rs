@@ -6,7 +6,7 @@
 
 use crate::breaks::{Graph, Target, UsedAt};
 use crate::pieces::{self, Cut, Kind, Statement};
-use crate::{fresh, search};
+use crate::{fresh, search, secrets, store};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -100,6 +100,9 @@ pub struct Like {
     pub not_cut: Vec<String>,
     /// Files with a part that could not be read, so that a piece can be wrong or missing
     pub partly_read: Vec<String>,
+    /// How many values that look like a password the answer hides, when the user asked for that
+    #[serde(skip_serializing_if = "secrets::none")]
+    pub hidden: usize,
 }
 
 pub(crate) struct Feature {
@@ -395,7 +398,12 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
             p.code = Some(code(&found.files[&p.file].0, &p.lines));
         }
     }
-    Ok(Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut, partly_read })
+    let mut like =
+        Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut, partly_read, hidden: 0 };
+    if store::hides_passwords(db) {
+        like.hidden = like.text().matches(secrets::HIDDEN).count();
+    }
+    Ok(like)
 }
 
 /// The two facts of a piece to copy: the parents that the code defines, and how its functions
@@ -464,6 +472,7 @@ impl Like {
         for file in &self.partly_read {
             out.push_str(&format!("Not read in full, look at it yourself: {file}\n"));
         }
+        out.push_str(&secrets::hidden(self.hidden));
         out
     }
 }
@@ -593,7 +602,7 @@ mod tests {
             std::fs::write(code.join(path), text).unwrap();
         }
         let map = folder.join(store::FILE);
-        index::run(&[code], "", &map, &folder.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[code], "", &map, &folder.join("codemozo.answers.toml"), true, None).unwrap();
         let db = store::open(&map).unwrap();
         (Made(folder), db)
     }

@@ -8,7 +8,7 @@ use crate::ask::{Answer, Answers};
 use crate::breaks::{self, Change, Graph, Show, Target};
 use crate::map::LinkKind;
 use crate::refresh::{self, Note};
-use crate::{change, context, fresh, index, like, status, store, tables, tested, view};
+use crate::{change, context, fresh, index, like, secrets, status, store, tables, tested, view};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -212,7 +212,11 @@ impl Server {
             (true, Some(before)) => (before.folders, text(args, "only")?.map_or(before.only, str::to_string)),
             (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
         };
-        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true)?;
+        // Only the user chooses whether answers hide passwords. So a map that says nothing yet takes the
+        // choice of the map that the user works with, and no other map gets around it.
+        let users = self.map.clone().or_else(|| store::nearest(&self.here));
+        let hide = store::chosen(&map).or_else(|| store::chosen(&users?));
+        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true, hide)?;
         let mut out = String::new();
         for repo in answers.not_read(&made.repos) {
             out.push_str(&format!("An answer names {repo}, but no repository with that name was read\n"));
@@ -234,6 +238,15 @@ impl Server {
             out.push_str(&format!("{} files did not change and were not read again, {} were read\n", files.kept, files.read));
         }
         out.push_str(&not_in_code(made.questions.iter().map(|q| q.name.as_str())));
+        // The assistant hears how many and not where. Only the user can choose, in a terminal.
+        let db = store::open(&map)?;
+        let hidden = store::hides_passwords(&db);
+        if let Some(said) = secrets::told(&secrets::in_map(&db)?, hidden) {
+            out.push_str(&said);
+            if !hidden {
+                out.push_str("Tell the user, who decides: `codemozo passwords` lists them, and `codemozo index --no-password` hides them in every answer\n");
+            }
+        }
         Ok(out)
     }
 

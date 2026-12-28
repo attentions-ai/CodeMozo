@@ -10,6 +10,7 @@
 //! belongs to, with the start of the path if the address already has one.
 
 use crate::store::SavedQuestion;
+use crate::secrets;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -80,7 +81,12 @@ impl Answers {
     }
 
     pub fn get(&self, repo: &str, name: &str) -> Option<&Answer> {
-        self.0.get(repo)?.get(name)
+        let answers = self.0.get(repo)?;
+        // An address with a password has another name in a map that hides it.
+        answers.get(name).or_else(|| {
+            let hidden = secrets::hide_in_address(name);
+            answers.iter().find(|(old, _)| (hidden != name || old.contains(secrets::HIDDEN) || name.contains(secrets::HIDDEN)) && secrets::hide_in_address(old) == hidden).map(|(_, a)| a)
+        })
     }
 
     pub fn set(&mut self, repo: &str, name: &str, answer: Answer) {

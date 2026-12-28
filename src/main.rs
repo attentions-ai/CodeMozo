@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use codemozo::ask::{self, Answers};
 use codemozo::breaks::{self, Change, Graph, Show};
-use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, status, store, tested, view, world};
+use codemozo::{change, demo, hook, index, install, link, mcp, refresh, score, secrets, status, store, tested, view, world};
 use std::path::PathBuf;
 
 /// A quicker allocator: the linker makes and drops many small values.
@@ -36,6 +36,12 @@ enum Command {
         /// says is kept next to the map, and only files that changed are read again
         #[arg(long)]
         read_all: bool,
+        /// Hide what looks like a password or a key in every answer. The map remembers it
+        #[arg(long, conflicts_with = "show_password")]
+        no_password: bool,
+        /// Show again what `--no-password` hid
+        #[arg(long)]
+        show_password: bool,
     },
     /// Try CodeMozo without code of your own: write small invented repositories into a folder
     /// and map them
@@ -214,6 +220,15 @@ enum Command {
         /// Show every test, however many there are
         #[arg(long)]
         all: bool,
+    },
+    /// List where the code holds what looks like a password or a key: file and line, never the value
+    Passwords {
+        /// The map to read
+        #[arg(long, default_value = "codemozo.db")]
+        map: PathBuf,
+        /// Print JSON for other programs
+        #[arg(long)]
+        json: bool,
     },
     /// Say how far to trust the map: when it was made, whether the code changed since, what was
     /// read, how sure the links are, and what stayed open
@@ -402,14 +417,15 @@ fn one(graph: &Graph, name: &str, json: bool) -> Result<usize> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Index { folders, only, map, answers, read_all } => {
+        Command::Index { folders, only, map, answers, read_all, no_password, show_password } => {
             // With no folder, the map is made again from the folders it was made from.
             let (folders, only) = match (folders.is_empty(), index::asked_before(&map)) {
                 (false, _) => (folders, only.unwrap_or_default()),
                 (true, Some(before)) => (before.folders, only.unwrap_or(before.only)),
                 (true, None) => anyhow::bail!("give a repository, or a folder of repositories"),
             };
-            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all)?;
+            let hide = (no_password || show_password).then_some(no_password);
+            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all, hide)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
@@ -434,11 +450,12 @@ fn main() -> Result<()> {
             if let Some(said) = status::not_in_code(addresses, databases) {
                 println!("{said}. If you know them, run `codemozo ask`");
             }
+            print!("{}", secrets::report(&map)?);
         }
         Command::Demo { folder } => {
             demo::write(&folder)?;
             let map = folder.join("codemozo.db");
-            index::run(std::slice::from_ref(&folder), "", &map, &folder.join("codemozo.answers.toml"), true)?;
+            index::run(std::slice::from_ref(&folder), "", &map, &folder.join("codemozo.answers.toml"), true, None)?;
             println!("Wrote {} small invented repositories to {}, and mapped them.", demo::repositories(), folder.display());
             println!();
             println!("Now ask it something:");
@@ -586,6 +603,22 @@ fn main() -> Result<()> {
                 if let Some(warning) = note.text(AGAIN) {
                     println!("\n{warning}");
                 }
+            }
+        }
+        Command::Passwords { map, json } => {
+            let db = store::open(&map)?;
+            let hidden = store::hides_passwords(&db);
+            let places = secrets::in_map(&db)?;
+            if json {
+                serde_json::to_writer(std::io::stdout().lock(), &serde_json::json!({ "hidden": hidden, "places": places }))?;
+                return Ok(());
+            }
+            for p in &places {
+                println!("{}/{}:{}  {}{}", p.repository, p.file, p.line, p.name, if p.test { "  (test)" } else { "" });
+            }
+            match secrets::told(&places, hidden) {
+                Some(said) => print!("\n{said}{}", if hidden { String::new() } else { secrets::how_to_hide(&map) }),
+                None => println!("Nothing in this map looks like a password or a key"),
             }
         }
         Command::Status { map, answers, json } => {

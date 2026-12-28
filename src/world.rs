@@ -6,8 +6,10 @@ use crate::format::{Config, Format};
 use crate::lists::{self, Entry};
 use crate::lang::powerbuilder::pbl;
 use crate::lang::{csharp, golang, java, powerbuilder, python};
+use crate::secrets;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -243,15 +245,16 @@ impl File {
 /// Each folder is one repository if it holds `.git`, else a folder of repositories.
 /// Repositories whose name does not start with `only` are left out.
 pub fn load(folders: &[PathBuf], only: &str) -> Result<World> {
-    load_with(folders, only, None)
+    load_with(folders, only, None, false)
 }
 
-/// As [`load`]. A file whose facts the cache holds is not read again.
-pub fn load_with(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<World> {
+/// As [`load`]. A file whose facts the cache holds is not read again. With `hide`, what looks like a
+/// password is taken out of each text before anything reads it, so that no map and no cache holds it.
+pub fn load_with(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) -> Result<World> {
     // Code that a program writes, as SQL built from thousands of strings, can be nested deeper
     // than a thread's usual stack allows.
     let pool = rayon::ThreadPoolBuilder::new().stack_size(READING_STACK).build()?;
-    pool.install(|| load_all(folders, only, cache))
+    pool.install(|| load_all(folders, only, cache, hide))
 }
 
 /// The stack of each thread that reads files
@@ -273,8 +276,9 @@ fn made_from(source: &str) -> Option<String> {
     source.lines().take(40).find_map(named).filter(|path| path.ends_with(".proto"))
 }
 
-fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<World> {
+fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) -> Result<World> {
     let roots = repositories(folders, only)?;
+    let shown = |path: &str, text: String| if hide { secrets::hide(&text, secrets::settings(path)) } else { text };
     let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), roots: Vec::new(), sources: Vec::new() };
     let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
         .into_iter()
@@ -335,6 +339,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
                 let bytes = std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))?;
                 let hash = crate::cache::hash(&bytes);
                 let source = String::from_utf8_lossy(&bytes);
+                let source = if hide { Cow::Owned(shown(&path, source.into_owned())) } else { source };
                 let source = source.trim_start_matches('\u{feff}');
                 let spec = lang.spec();
                 let read = || -> Result<Vec<(String, Module)>> {
@@ -353,7 +358,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
                 let modules = match cache {
                     Some(cache) => {
                         let lang_name = format!("{lang:?}");
-                        let key = crate::cache::key(&[b"code", lang_name.as_bytes(), name.as_bytes(), path.as_bytes(), given(lang).as_bytes(), hash.as_bytes()]);
+                        let key = crate::cache::key(&[b"code", lang_name.as_bytes(), name.as_bytes(), path.as_bytes(), given(lang).as_bytes(), hash.as_bytes(), if hide { b"hidden" } else { b"" }]);
                         match cache.get(&key) {
                             Some(kept) => kept,
                             None => {
@@ -397,6 +402,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
         let files: Vec<File> = files
             .into_iter()
             .chain(std::mem::take(&mut powerbuilder[at]).into_par_iter().map(|(path, source)| {
+                let source = shown(&path, source);
                 let kind = path.rsplit_once('.').map_or(String::new(), |(_, k)| k.to_ascii_lowercase());
                 let key = cache.map(|_| crate::cache::key(&[b"powerbuilder", kind.as_bytes(), pb_given.as_bytes(), source.as_bytes()]));
                 let module = match cache.zip(key.as_ref()).and_then(|(cache, key)| cache.get(key)) {
@@ -417,7 +423,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             if is_test(&inside) || path.metadata().is_ok_and(|m| m.len() > LARGEST_LIST) {
                 continue;
             }
-            let entries = std::fs::read_to_string(path).map(|text| lists::read(&text)).unwrap_or_default();
+            let entries = std::fs::read_to_string(path).map(|text| lists::read(&shown(&inside, text))).unwrap_or_default();
             if !entries.is_empty() {
                 world.lists.push(List { repo, path: inside, entries });
             }
@@ -429,7 +435,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             if is_test(&inside) || !Format::claiming(&inside).any(|f| fits(&f)) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let Ok(text) = std::fs::read_to_string(path).map(|text| shown(&inside, text)) else { continue };
             // A file may start with the mark of its byte order, which is not part of the text.
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             // The first format that finds something in the file
@@ -448,7 +454,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>) -> Result<Wo
             for part in std::mem::take(&mut config.elsewhere) {
                 let Ok(other) = full(&folder.join(&part.file)) else { continue };
                 let small = |p: &Path| p.metadata().is_ok_and(|m| m.len() <= format.spec().largest);
-                let text = read.entry(other.clone()).or_insert_with(|| Some(&other).filter(|p| p.starts_with(&root) && small(p)).and_then(|p| std::fs::read_to_string(p).ok()));
+                let text = read.entry(other.clone()).or_insert_with(|| Some(&other).filter(|p| p.starts_with(&root) && small(p)).and_then(|p| std::fs::read_to_string(p).ok()).map(|text| shown(&part.file, text)));
                 if let Some(text) = text {
                     config.operations.extend(crate::format::openapi::read_elsewhere(&part, text));
                 }

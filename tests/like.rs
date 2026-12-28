@@ -58,7 +58,7 @@ fn made(test: &str, more: &[(&str, &str)]) -> Made {
         std::fs::write(code.join(path), text).unwrap();
     }
     let made = Made(folder);
-    index::run(&[code], "", &made.map(), &made.0.join("codemozo.answers.toml"), true).unwrap();
+    index::run(&[code], "", &made.map(), &made.0.join("codemozo.answers.toml"), true, None).unwrap();
     made
 }
 
@@ -315,7 +315,7 @@ fn a_file_that_is_not_utf_8_does_not_stop_the_answer() {
     let made = made("latin", &[]);
     let code = made.0.join("code");
     std::fs::write(code.join("yard-api/app/latin.py"), b"# caf\xe9\nfrom app.models import Tag\n\n\ndef serve():\n    return Tag()\n").unwrap();
-    index::run(&[code], "", &made.map(), &made.0.join("codemozo.answers.toml"), true).unwrap();
+    index::run(&[code], "", &made.map(), &made.0.join("codemozo.answers.toml"), true, None).unwrap();
     let list = made.like("tags");
     assert!(of(&list, Work::Adjust, "app/latin.py").into_iter().any(|p| names(p) == ["serve"]));
 }

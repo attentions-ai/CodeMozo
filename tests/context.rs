@@ -35,7 +35,7 @@ fn copy(test: &str) -> Copy {
     let _ = std::fs::remove_dir_all(&folder);
     copy_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor"), &folder.join("code"));
     let at = Copy(folder);
-    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codemozo.answers.toml"), true).unwrap();
+    index::run(&[at.0.join("code")], "", &at.map(), &at.0.join("codemozo.answers.toml"), true, None).unwrap();
     at
 }
 

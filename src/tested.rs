@@ -8,6 +8,7 @@
 
 use crate::breaks::{Test, TestCommand};
 use crate::format::{self, Format};
+use crate::secrets;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -161,6 +162,7 @@ fn read(db: &Connection, repository: &str) -> Option<Vec<(Format, String, format
     let root: String = db
         .query_row("SELECT o.path FROM root o JOIN repository r ON r.id = o.repository WHERE r.name = ?1", [repository], |r| r.get(0))
         .ok()?;
+    let hide = crate::store::hides_passwords(db);
     let mut paths = db.prepare("SELECT s.path FROM source s JOIN repository r ON r.id = s.repository WHERE r.name = ?1 ORDER BY s.path").ok()?;
     let paths: Vec<String> = paths.query_map([repository], |r| r.get(0)).ok()?.filter_map(Result::ok).collect();
     let mut out = Vec::new();
@@ -175,7 +177,10 @@ fn read(db: &Connection, repository: &str) -> Option<Vec<(Format, String, format
         if file.metadata().map_or(true, |m| m.len() > format.spec().largest) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let Ok(mut text) = std::fs::read_to_string(&file) else { continue };
+        if hide {
+            text = secrets::hide(&text, true);
+        }
         out.extend((format.spec().read)(&text).commands.into_iter().map(|c| (format, path.clone(), c)));
     }
     out.sort_by_key(|(format, ..)| *format == Format::Workflow);

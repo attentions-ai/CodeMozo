@@ -15,7 +15,7 @@
 
 use crate::breaks::{self, Breaks, Change, Graph, NotProven, Place, Test, Tied};
 use crate::change::{self, How};
-use crate::{fresh, tested};
+use crate::{fresh, secrets, store, tested};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -36,6 +36,8 @@ const PER_TOKEN: usize = 4;
 
 /// The room that is kept for the last lines: what was left out, and the count
 const LAST_LINES: usize = 420;
+/// Characters kept for the line that says how many values are hidden
+const HIDDEN_LINE: usize = 40;
 
 /// How many tests are shown one by one. The rest are counted by file.
 const TESTS_SHOWN: usize = 12;
@@ -85,6 +87,9 @@ pub struct Context {
     pub left_out: Vec<LeftOut>,
     /// Every place that the text shows, for a program
     pub places: Vec<Shown>,
+    /// How many values that look like a password the text hides, when the user asked for that
+    #[serde(skip_serializing_if = "secrets::none")]
+    pub hidden: usize,
     /// Whether the code changed since the map was made
     pub map: serde_json::Value,
 }
@@ -393,7 +398,8 @@ pub fn context_with(db: &Connection, ask: &Ask, note: &crate::refresh::Note, aga
         map.push_str(&format!("NOT CHECKED: {note}\n"));
     }
     let all = limit * PER_TOKEN;
-    let kept = map.chars().count() + LAST_LINES;
+    let hides = store::hides_passwords(db);
+    let kept = map.chars().count() + LAST_LINES + if hides { HIDDEN_LINE } else { 0 };
     let mut out = Out { text: String::new(), used: 0, room: all.saturating_sub(kept), full: false, left_out: Vec::new(), places: Vec::new() };
     // The first lines are the answer's own name, so they are there whatever the limit.
     out.used = head.chars().count();
@@ -508,7 +514,9 @@ pub fn context_with(db: &Connection, ask: &Ask, note: &crate::refresh::Note, aga
 
     // The last lines: the map, what was left out, and the count of the text itself
     let mut text = out.text;
+    let hidden = if hides { text.matches(secrets::HIDDEN).count() } else { 0 };
     text.push_str(&map);
+    text.push_str(&secrets::hidden(hidden));
     if !out.left_out.is_empty() {
         let parts: Vec<String> = out.left_out.iter().map(|l| format!("{} {}", l.count, l.what)).collect();
         text.push_str(&format!("\nLEFT OUT to fit the limit: {}. Ask again with a larger limit, or ask `breaks` about one name.\n", parts.join(", ")));
@@ -524,7 +532,7 @@ pub fn context_with(db: &Connection, ask: &Ask, note: &crate::refresh::Note, aga
         characters = before + line.chars().count();
     };
     text.push_str(&last);
-    Ok(Context { version: breaks::VERSION, text, limit, tokens: characters.div_ceil(PER_TOKEN), characters, left_out: out.left_out, places: out.places, map: note.json(again) })
+    Ok(Context { version: breaks::VERSION, text, limit, tokens: characters.div_ceil(PER_TOKEN), characters, left_out: out.left_out, places: out.places, hidden, map: note.json(again) })
 }
 
 /// The definition with its exact lines. A long one gets two fifths of the room, and says how

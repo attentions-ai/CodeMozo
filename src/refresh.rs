@@ -157,7 +157,7 @@ pub fn with_limit(map: &Path, limit: Option<Duration>) -> Note {
     let updated = Some(Updated { files: files.0 + files.1 + files.2, repositories });
     // A map that was made with `--read-all` keeps nothing next to it, and neither does its refresh.
     let keep = crate::cache::beside(map).exists();
-    let run = index::run_locked(&asked.folders, &asked.only, map, &asked.answers, keep);
+    let run = index::run_locked(&asked.folders, &asked.only, map, &asked.answers, keep, None);
     let now = store::open(map).map(|db| fresh::check(&db));
     match (run, now) {
         (Ok(_), now) => Note { fresh: now.unwrap_or_default(), updated, not: None },
