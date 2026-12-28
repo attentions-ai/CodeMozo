@@ -18,6 +18,7 @@ pub mod hook;
 pub mod index;
 pub mod install;
 pub mod lang;
+pub mod like;
 pub mod link;
 pub mod lists;
 pub mod map;

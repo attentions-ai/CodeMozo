@@ -328,6 +328,19 @@ pub struct Graph {
     aliases: HashMap<String, Vec<usize>>,
 }
 
+/// A place that uses a symbol
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsedAt {
+    /// The symbol, or the part of it that is used
+    pub uses: usize,
+    /// The symbol that the use is in
+    pub by: usize,
+    pub line: u32,
+    /// The kind of link, as `call`
+    pub how: String,
+    pub is_test: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Use {
     link: usize,
@@ -554,7 +567,7 @@ impl Graph {
 
     // ---------- what uses it ----------
 
-    fn is_test(&self, symbol: usize) -> bool {
+    pub fn is_test(&self, symbol: usize) -> bool {
         self.symbols[symbol].test || self.files[self.symbols[symbol].file].is_test
     }
 
@@ -698,6 +711,23 @@ impl Graph {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Every place outside a symbol that uses it or something in it, without proof: where the
+    /// name is enough, and `breaks` would read more than is needed
+    pub fn used_at(&self, target: usize) -> Vec<UsedAt> {
+        let targets = self.whole(target);
+        let uses = targets.iter().flat_map(|t| self.uses(*t).into_iter().map(move |u| (*t, u)));
+        let mut out: Vec<UsedAt> = uses
+            .filter(|(_, u)| !targets.contains(&self.links[u.link].from))
+            .map(|(uses, u)| {
+                let l = &self.links[u.link];
+                UsedAt { uses, by: l.from, line: l.line, how: l.kind.clone(), is_test: self.is_test(l.from) }
+            })
+            .collect();
+        out.sort_by(|a, b| (a.by, a.line, a.uses, &a.how).cmp(&(b.by, b.line, b.uses, &b.how)));
+        out.dedup();
+        out
     }
 
     /// The parameters of a class are those of its constructor. Its other methods keep theirs.
