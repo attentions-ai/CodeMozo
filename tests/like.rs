@@ -377,3 +377,17 @@ fn an_entry_can_be_asked_for_with_brackets() {
     let like = made("brackets", &more).like("tags");
     assert_eq!(of(&like, Work::Adjust, "app/signals.py").iter().flat_map(|p| names(p)).collect::<Vec<_>>(), ["SIGNALS"]);
 }
+
+#[test]
+fn a_file_named_with_the_last_words_is_copied_whole() {
+    let slot = "class HarborSlot:\n    pass\n";
+    let more = [
+        ("dock-api/app/slot.py", slot),
+        ("dock-api/app/harborslots.py", "from app.slot import HarborSlot\n\n\nclass HarborSlotList:\n    of = HarborSlot\n"),
+        // The name says that more than slots can come here.
+        ("dock-api/app/forms.py", "from app.slot import HarborSlot\n\n\nclass HarborSlotForm:\n    of = HarborSlot\n"),
+    ];
+    let like = made("short-file", &more).like("harbor slots");
+    let whole: Vec<_> = like.pieces.iter().filter(|p| p.whole).map(|p| p.file.as_str()).collect();
+    assert_eq!(whole, ["app/slot.py", "app/harborslots.py"]);
+}

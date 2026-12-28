@@ -148,11 +148,19 @@ fn is_migration(path: &str) -> bool {
     path.rsplit_once('/').is_some_and(|(dir, _)| dir.split('/').any(|d| matches!(d, "migrations" | "alembic")))
 }
 
-/// Every class and function at the top of the file belongs to the feature, and its path has the words
+/// Whether a file has its name from the feature: `harbor_slot.py`, `harborslots.py` and `slot.py`
+/// for the words `harbor slot`
+fn is_named_after(path: &str, words: &[String]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = search::words(name.split('.').next().unwrap_or(name)).concat();
+    has_words(path, words) || (0..words.len()).any(|from| words[from..].concat() == name)
+}
+
+/// Every class and function at the top of the file belongs to the feature, and so does its name
 fn is_whole(own_names: &BTreeSet<(String, String)>, path: &str, cut: &Cut, words: &[String]) -> bool {
     let mut parts = cut.statements.iter().filter(|s| matches!(s.kind, Kind::Class | Kind::Function)).peekable();
     parts.peek().is_some()
-        && has_words(path, words)
+        && is_named_after(path, words)
         && parts.all(|s| s.name.as_ref().is_some_and(|name| own_names.contains(&(path.to_string(), name.clone()))))
 }
 
