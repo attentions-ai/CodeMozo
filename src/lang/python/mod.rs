@@ -8,7 +8,9 @@ use super::{Spec, one};
 pub static SPEC: Spec = Spec {
     name: "Python",
     claims: |name| name.ends_with(".py"),
-    read: |source, _| one(read(source)),
+    read: |source, cx| {
+        one(read(source).map(|module| Module { test: is_tests(cx.path, &module), ..module }))
+    },
     mark: "  # ",
     builtin: |name| BUILTINS.contains(name),
     // `from a import *` passes on no name that starts with `_`.
@@ -23,6 +25,13 @@ pub static SPEC: Spec = Spec {
 static BUILTINS: std::sync::LazyLock<std::collections::HashSet<&str>> =
     std::sync::LazyLock::new(|| include_str!("builtins.txt").lines().collect());
 
+
+/// Whether a file is Django's `tests.py`. The name alone does not say it: a program can have
+/// functions for its templates in a file of this name. A class with a test in it does.
+fn is_tests(path: &str, module: &Module) -> bool {
+    let has_test = |class: &Class| class.body.iter().any(|s| matches!(s, Stmt::Function(f) if f.name.starts_with("test")));
+    path.rsplit('/').next() == Some("tests.py") && module.body.iter().any(|s| matches!(s, Stmt::Class(class) if has_test(class)))
+}
 
 pub fn read(source: &str) -> Result<Module> {
     let mut parser = Parser::new();
@@ -695,6 +704,28 @@ mod tests {
 
     fn name(n: &str) -> ExprKind {
         ExprKind::Name(n.into())
+    }
+
+    #[test]
+    fn a_file_named_tests_is_a_test_when_a_class_in_it_has_tests() {
+        let folder = std::env::temp_dir().join(format!("codemozo-tests-py-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for (path, text) in [
+            ("yard/berths/tests.py", "from django.test import TestCase\n\n\nclass BerthTests(TestCase):\n    def test_free(self):\n        pass\n"),
+            ("yard/ships/tests.py", "class Late:\n    async def test_free(self):\n        pass\n"),
+            // What a template can ask about a value, as `x is odd`: code of the program
+            ("yard/pages/tests.py", "def test_odd(value):\n    return value % 2 == 1\n"),
+            ("yard/crew/tests.py", "class Medical:\n    def result(self):\n        return 1\n"),
+            ("yard/crew/checks.py", "class Checks:\n    def test_free(self):\n        return 1\n"),
+        ] {
+            std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+            std::fs::write(folder.join(path), text).unwrap();
+        }
+        let world = crate::world::load(std::slice::from_ref(&folder), "").unwrap();
+        let mut tests: Vec<&str> = world.files.iter().filter(|f| f.is_test).map(|f| f.path.as_str()).collect();
+        tests.sort();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(tests, ["berths/tests.py", "ships/tests.py"]);
     }
 
     #[test]
