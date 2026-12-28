@@ -71,19 +71,19 @@ That is all. The script asks for no password. You can read [install.sh](install.
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.6/codemozo-0.1.6-$target.tar.gz
-tar -xzf codemozo-0.1.6-$target.tar.gz
-sudo mv codemozo-0.1.6-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.7/codemozo-0.1.7-$target.tar.gz
+tar -xzf codemozo-0.1.7-$target.tar.gz
+sudo mv codemozo-0.1.7-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.6/codemozo-0.1.6-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.6-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.7/codemozo-0.1.7-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.7-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.6-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.7-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -190,6 +190,7 @@ codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
 | What breaks when I only rename it? | `codemozo breaks book_berth --change rename` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
 | What should I know before I edit it? | `codemozo context book_berth` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
 | Which tests reach it, and how do I run them? | `codemozo tests book_berth` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
+| What do I need to write one more like it? | `codemozo like ItemService` | <img src="https://img.shields.io/badge/before_you_edit-0f766e" alt="before you edit"> |
 | I edited the code. Which callers did I leave behind? | `git diff HEAD \| codemozo check` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
 | What does this whole branch break? | `git diff main...HEAD \| codemozo breaks --patch -` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
 | How far can I trust this map? | `codemozo status` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
@@ -227,12 +228,17 @@ codemozo install           # sets up Claude Code and Codex
 Then restart the assistant. The first of the three happens by itself: a hook runs before each edit.
 The other two are tools that the assistant calls, and its skill says when. Any other assistant that speaks MCP can start `codemozo mcp` itself.
 
+**It works with small models that you host yourself.** Your model doesn't have to search the whole
+repository for what to change. `codemozo like` lists the pieces of a feature that you already have, so you
+can give your model one piece at a time. CodeMozo finds the places. Your model writes the code.
+[What happened when a 7B model got a real feature to build](https://codemozo.ai/guides/adding-a-feature-with-a-7b-model)
+
 <details>
 <summary><strong>Everything the assistant gets</strong></summary>
 
 | | |
 |---|---|
-| **Twelve tools over MCP** | `context`, `check`, `status`, `index`, `find`, `search`, `breaks`, `tests`, `links`, `questions`, `answer` and `view`. They give the same answers as the commands. |
+| **Thirteen tools over MCP** | `context`, `check`, `status`, `index`, `find`, `search`, `breaks`, `tests`, `like`, `links`, `questions`, `answer` and `view`. They give the same answers as the commands. |
 | **Hooks** | When a session or a subagent starts: where the map is. Before an edit: what other code uses the functions and classes that the edit changes. |
 | **A skill** | When to ask what breaks, how to name things, and how to read the answer. |
 | **Three agents** | A scout for a first look, a verifier that reads the proof of each use, and an auditor for a whole change. They only read. |
