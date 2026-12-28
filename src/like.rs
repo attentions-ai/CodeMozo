@@ -96,8 +96,10 @@ pub struct Like {
     pub left_out: usize,
     /// Other repositories that use the feature, with how many places
     pub elsewhere: BTreeMap<String, usize>,
-    /// Files with a use that could not be cut, as another language
+    /// Files with a use that is in no piece, as one in another language
     pub not_cut: Vec<String>,
+    /// Files with a part that could not be read, so that a piece can be wrong or missing
+    pub partly_read: Vec<String>,
 }
 
 pub(crate) struct Feature {
@@ -258,7 +260,7 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
     let found = feature(db, &graph, ask)?;
     let own_names: BTreeSet<(String, String)> = found.own.iter().map(|s| graph.target(*s)).map(|t| (t.file, t.name)).collect();
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut not_cut = Vec::new();
+    let (mut not_cut, mut partly_read) = (Vec::new(), Vec::new());
     for path in order(&graph, &found) {
         let (text, cut) = &found.files[&path];
         let Some(cut) = cut else {
@@ -269,6 +271,9 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
             let lines = parts.iter().map(|s| Lines { first: s.first, last: s.last, name: s.name.clone() }).collect();
             pieces.push(piece(work, &path, inside.and_then(|c| c.name.clone()), lines));
         };
+        if !cut.clean {
+            partly_read.push(path.clone());
+        }
         if is_whole(&own_names, &path, cut, &words) {
             let lines = vec![Lines { first: 1, last: text.lines().count() as u32, name: None }];
             pieces.push(Piece { whole: true, ..piece(Work::Copy, &path, None, lines) });
@@ -296,11 +301,17 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
             if !own.is_empty() {
                 add(Work::Copy, Some(s), &own);
             }
+            // The lines above the members use the feature too, as a parent or a decorator does.
+            let head = Statement { last: s.members[0].first.saturating_sub(1).max(s.first), members: Vec::new(), ..s.clone() };
+            if touched(&head) {
+                add(Work::Adjust, None, &[&head]);
+            }
             rest.into_iter().filter(|m| touched(m)).for_each(|m| add(Work::Adjust, Some(s), &[m]));
         }
-        // A line in a part that could not be read is in no piece, so the file is named.
-        if hits.iter().any(|line| !cut.statements.iter().any(|s| (s.first..=s.last).contains(line))) {
-            not_cut.push(path.clone());
+        // A use that is in no piece must not go missing without a word, so its file is named.
+        let covered = |line: &u32| pieces.iter().filter(|p| p.file == path).flat_map(|p| &p.lines).any(|l| (l.first..=l.last).contains(line));
+        if !hits.iter().all(covered) {
+            not_cut.push(path);
         }
     }
     pieces.sort_by_key(|p| p.work == Work::Adjust);
@@ -313,7 +324,7 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
             p.code = Some(code(&found.files[&p.file].0, &p.lines));
         }
     }
-    Ok(Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut })
+    Ok(Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut, partly_read })
 }
 
 /// The two facts of a piece to copy: the parents that the code defines, and how its functions
@@ -378,6 +389,9 @@ impl Like {
         }
         for file in &self.not_cut {
             out.push_str(&format!("Not cut into pieces, look at it yourself: {file}\n"));
+        }
+        for file in &self.partly_read {
+            out.push_str(&format!("Not read in full, look at it yourself: {file}\n"));
         }
         out
     }

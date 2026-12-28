@@ -39,6 +39,15 @@ fn a_comment_above_belongs_to_what_follows() {
 }
 
 #[test]
+fn a_comment_on_the_first_line_of_a_class_is_not_of_its_first_member() {
+    let ts = read("a.ts", "export class Head { // the head\n  first: Remark;\n}\n");
+    assert_eq!(rows(&ts.statements[0].members), [(Kind::Field, Some("first"), 2, 2)]);
+    let py = read("a.py", "class Head:  # the head\n    first = 1\n\n\nclass Next:\n    # Its number\n    second = 2\n");
+    assert_eq!(rows(&py.statements[0].members), [(Kind::Field, Some("first"), 2, 2)]);
+    assert_eq!(rows(&py.statements[1].members), [(Kind::Field, Some("second"), 6, 7)]);
+}
+
+#[test]
 fn an_import_over_many_lines_is_one_statement() {
     let py = read("a.py", "import os\nfrom app.models import (\n    Ship,\n    Tag,\n)\n\nrouter = make()\nrouter.add(Tag)\n");
     assert_eq!(rows(&py.statements), [(Kind::Import, None, 1, 1), (Kind::Import, None, 2, 5), (Kind::Field, Some("router"), 7, 7), (Kind::Other, None, 8, 8)]);

@@ -283,3 +283,50 @@ fn other_repositories_are_named() {
     let badge = made.like("badges");
     assert_eq!(badge.pieces[0].parents[0].file, "label-kit/label_kit/labels.py");
 }
+
+/// A long TypeScript class: its first lines, and then methods that have nothing to do with it
+fn long_class(head: &str) -> String {
+    let methods: String = (0..25).map(|i| format!("  turn{i}() {{\n    return {i};\n  }}\n")).collect();
+    format!("import {{ Remark }} from './remark.entity';\n\n{head}\n{methods}}}\n")
+}
+
+#[test]
+fn a_use_on_the_head_of_a_long_class_is_in_the_list() {
+    let made = made(
+        "head",
+        &[
+            ("voyage-app/src/shelf.ts", &long_class("export class Shelf extends Remark {")),
+            ("voyage-app/src/deco.ts", &long_class("@Holds(Remark)\nexport class Deco {")),
+            ("yard-api/app/long.py", &format!("from app.models import Tag\n\n\nclass Yard(Tag):\n{}", (0..70).map(|i| format!("    x{i} = {i}\n")).collect::<String>())),
+        ],
+    );
+    let heads = |word: &str, file: &str| -> Vec<(String, u32, u32)> {
+        let list = made.like(word);
+        let pieces = of(&list, Work::Adjust, file).into_iter().flat_map(|p| &p.lines);
+        pieces.filter_map(|l| Some((l.name.clone()?, l.first, l.last))).collect()
+    };
+    assert_eq!(heads("remarks", "src/shelf.ts"), [("Shelf".to_string(), 3, 3)]);
+    assert_eq!(heads("remarks", "src/deco.ts"), [("Deco".to_string(), 3, 4)]);
+    assert_eq!(heads("tags", "app/long.py"), [("Yard".to_string(), 4, 4)]);
+}
+
+#[test]
+fn a_file_that_is_not_utf_8_does_not_stop_the_answer() {
+    let made = made("latin", &[]);
+    let code = made.0.join("code");
+    std::fs::write(code.join("yard-api/app/latin.py"), b"# caf\xe9\nfrom app.models import Tag\n\n\ndef serve():\n    return Tag()\n").unwrap();
+    index::run(&[code], "", &made.map(), &made.0.join("codemozo.answers.toml"), true).unwrap();
+    let list = made.like("tags");
+    assert!(of(&list, Work::Adjust, "app/latin.py").into_iter().any(|p| names(p) == ["serve"]));
+}
+
+#[test]
+fn a_file_that_is_not_read_in_full_is_named() {
+    let broken = "import { Remark } from './remark.entity';\n\nexport function good() {\n  return new Remark();\n}\n\nexport function bad( {{{\n\nexport function last() {\n  return new Remark();\n}\n";
+    let made = made("unclean", &[("voyage-app/src/broken.ts", broken)]);
+    let list = made.like("remarks");
+    assert_eq!(list.partly_read, ["src/broken.ts"]);
+    let text = String::from_utf8(made.run(&["remarks"]).stdout).unwrap();
+    assert!(text.contains("Not read in full, look at it yourself: src/broken.ts"), "{text}");
+    assert!(made.like("tags").partly_read.is_empty());
+}

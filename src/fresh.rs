@@ -226,7 +226,7 @@ pub fn changes(db: &Connection) -> Result<(Fresh, Vec<Changed>)> {
 pub fn read(db: &Connection, repository: &str, path: &str) -> Option<(String, bool)> {
     let root: String =
         db.query_row("SELECT o.path FROM root o JOIN repository r ON r.id = o.repository WHERE r.name = ?1", [repository], |r| r.get(0)).ok()?;
-    let text = std::fs::read_to_string(Path::new(&root).join(path)).ok()?;
+    let bytes = std::fs::read(Path::new(&root).join(path)).ok()?;
     let known: Option<Option<String>> = db
         .query_row(
             "SELECT s.hash FROM source s JOIN repository r ON r.id = s.repository WHERE r.name = ?1 AND s.path = ?2",
@@ -234,6 +234,7 @@ pub fn read(db: &Connection, repository: &str, path: &str) -> Option<(String, bo
             |r| r.get(0),
         )
         .ok();
-    let same = known.flatten().is_none_or(|hash| crate::cache::hash(text.as_bytes()) == hash);
-    Some((text, same))
+    let same = known.flatten().is_none_or(|hash| crate::cache::hash(&bytes) == hash);
+    // As the map reads it: a letter that is not UTF-8 does not make the file unreadable.
+    Some((String::from_utf8_lossy(&bytes).into_owned(), same))
 }

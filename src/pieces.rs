@@ -75,7 +75,9 @@ fn join(nodes: Vec<Node>, source: &str, member: bool, out: &mut Vec<Statement>) 
         let (first, last) = (first_line(node), last_line(node));
         match node.kind() {
             "comment" => {
-                if out.last().is_some_and(|s| s.last == first) {
+                // A comment after something on the same line belongs to that.
+                let line = source[..node.start_byte()].rsplit('\n').next().unwrap_or("");
+                if !line.trim().is_empty() {
                     continue;
                 }
                 before = match before {
