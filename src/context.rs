@@ -15,12 +15,12 @@
 
 use crate::breaks::{self, Breaks, Change, Graph, NotProven, Place, Test, Tied};
 use crate::change::{self, How};
-use crate::{cache, tested};
+use crate::{fresh, tested};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The limit in tokens when none is given
 pub const LIMIT: usize = 4000;
@@ -109,7 +109,6 @@ pub struct Shown {
 /// Reads the files of the code where the map says they are, each one once
 struct Code<'a> {
     db: &'a Connection,
-    roots: HashMap<String, Option<PathBuf>>,
     /// The lines of a file, and whether the file is as the map read it
     files: HashMap<(String, String), Option<(Vec<String>, bool)>>,
     /// The lines that the answer shows already, so that none is shown twice
@@ -122,25 +121,7 @@ impl Code<'_> {
     fn file(&mut self, repository: &str, path: &str) -> Option<&(Vec<String>, bool)> {
         let key = (repository.to_string(), path.to_string());
         if !self.files.contains_key(&key) {
-            let db = self.db;
-            let root = self.roots.entry(repository.to_string()).or_insert_with(|| {
-                let found: Option<String> = db
-                    .query_row("SELECT o.path FROM root o JOIN repository r ON r.id = o.repository WHERE r.name = ?1", [repository], |r| r.get(0))
-                    .ok();
-                found.map(PathBuf::from)
-            });
-            let text = root.as_ref().and_then(|root| std::fs::read_to_string(root.join(path)).ok());
-            let read = text.map(|text| {
-                let known: Option<Option<String>> = db
-                    .query_row(
-                        "SELECT s.hash FROM source s JOIN repository r ON r.id = s.repository WHERE r.name = ?1 AND s.path = ?2",
-                        [repository, path],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                let same = known.flatten().is_none_or(|hash| cache::hash(text.as_bytes()) == hash);
-                (text.lines().map(str::to_string).collect(), same)
-            });
+            let read = fresh::read(self.db, repository, path).map(|(text, same)| (text.lines().map(str::to_string).collect(), same));
             self.files.insert(key.clone(), read);
         }
         self.files.get(&key).and_then(Option::as_ref)
@@ -328,7 +309,7 @@ pub fn context_with(db: &Connection, ask: &Ask, note: &crate::refresh::Note, aga
         bail!("the limit is {limit} tokens. The smallest answer needs {SMALLEST}");
     }
     let graph = Graph::load(db)?;
-    let mut code = Code { db, roots: HashMap::new(), files: HashMap::new(), shown: HashSet::new(), off: !ask.code };
+    let mut code = Code { db, files: HashMap::new(), shown: HashSet::new(), off: !ask.code };
     let task = ask.task.map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(200).collect::<String>());
     let mut notes: Vec<String> = Vec::new();
 

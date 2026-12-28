@@ -220,3 +220,21 @@ pub fn changes(db: &Connection) -> Result<(Fresh, Vec<Changed>)> {
     fresh.stale = !fresh.repositories.is_empty() || !fresh.new_repositories.is_empty() || !fresh.gone_repositories.is_empty() || fresh.answers_changed;
     Ok((fresh, all))
 }
+
+/// The text of a file that the map holds, and whether it is as the map read it. None when it is
+/// gone.
+pub fn read(db: &Connection, repository: &str, path: &str) -> Option<(String, bool)> {
+    let root: String =
+        db.query_row("SELECT o.path FROM root o JOIN repository r ON r.id = o.repository WHERE r.name = ?1", [repository], |r| r.get(0)).ok()?;
+    let bytes = std::fs::read(Path::new(&root).join(path)).ok()?;
+    let known: Option<Option<String>> = db
+        .query_row(
+            "SELECT s.hash FROM source s JOIN repository r ON r.id = s.repository WHERE r.name = ?1 AND s.path = ?2",
+            [repository, path],
+            |r| r.get(0),
+        )
+        .ok();
+    let same = known.flatten().is_none_or(|hash| crate::cache::hash(&bytes) == hash);
+    // As the map reads it: a letter that is not UTF-8 does not make the file unreadable.
+    Some((String::from_utf8_lossy(&bytes).into_owned(), same))
+}
