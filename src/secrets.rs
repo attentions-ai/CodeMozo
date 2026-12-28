@@ -1,0 +1,263 @@
+//! What looks like a password or a key in a text, in any language. It is found by the name beside
+//! it, as `api_key = "..."`, or by its form, as the keys of well-known services have.
+//!
+//! It looks like one: a real password can be missed, and a harmless text can be found. Nothing
+//! here keeps or prints a value. Only the user decides whether answers hide them.
+
+use crate::search::words;
+use std::ops::Range;
+
+/// What stands in the place of a value
+pub const HIDDEN: &str = "[hidden]";
+
+/// How a value was found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The name beside it, as `password`
+    Name,
+    /// The form of the value itself
+    Shape,
+}
+
+/// A value that looks like a password. It says where, and never what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub line: u32,
+    pub name: Option<String>,
+    pub why: Why,
+    /// The bytes of the value in the text, without its quotes
+    pub at: Range<usize>,
+}
+
+/// How the keys of well-known services start
+const STARTS: [&str; 8] = ["sk-", "ghp_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxs-", "AIza"];
+/// The least letters after such a start
+const SHAPE: usize = 16;
+/// The least letters of a value that is found by its name
+const LEAST: usize = 6;
+/// The names that say that their value is one
+const NAMES: [&str; 8] = ["password", "passwd", "pwd", "pass", "passphrase", "secret", "token", "credential"];
+/// What the name is about when it ends so, as `token_url` or `secret_name`
+const ABOUT: [&str; 16] =
+    ["url", "uri", "path", "file", "name", "type", "field", "header", "label", "length", "prefix", "regex", "pattern", "format", "algorithm", "version"];
+
+/// Everything in `text` that looks like a password or a key, in the order of the text. `settings`
+/// is for a file as `.env` or Docker Compose, where a value needs no quotes.
+pub fn find(text: &str, settings: bool) -> Vec<Found> {
+    let mut all = Vec::new();
+    private_keys(text, &mut all);
+    let (mut start, mut named) = (0, None);
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let number = i as u32 + 1;
+        let mut add = |why, name: Option<String>, at: Range<usize>| all.push(Found { line: number, name, why, at: start + at.start..start + at.end });
+        shapes(line, &mut add);
+        addresses(line, &mut add);
+        quoted(line, &mut add);
+        if settings {
+            setting(line, &mut named, &mut add);
+        }
+        start += line.len();
+    }
+    // Two rules can find the same value. The one that covers more stays.
+    all.sort_by_key(|f| (f.at.start, std::cmp::Reverse(f.at.end)));
+    let mut end = 0;
+    all.retain(|f| {
+        let new = f.at.start >= end;
+        end = if new { f.at.end } else { end };
+        new
+    });
+    all
+}
+
+/// The text with [`HIDDEN`] in the place of each value. It has as many lines as before.
+pub fn hide(text: &str, settings: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for f in find(text, settings) {
+        out.push_str(&text[from..f.at.start]);
+        out.push_str(HIDDEN);
+        out.extend(text[f.at.clone()].matches('\n'));
+        from = f.at.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+// ---------- by the form ----------
+
+/// The lines between the two marks of a private key. A mark alone, as in code that looks for one, is no key.
+fn private_keys(text: &str, all: &mut Vec<Found>) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("-----BEGIN ") {
+        let begin = from + at;
+        from = begin + 11;
+        let head = text[from..].split(['\n', '"', '\'']).next().unwrap_or_default();
+        let Some(kind) = head.find("PRIVATE KEY") else { continue };
+        let Some(close) = head[kind..].find("-----") else { continue };
+        let first = from + kind + close + 5;
+        let Some(length) = text[first..].find("-----END ") else { continue };
+        let body = &text[first..first + length];
+        if body.contains("-----BEGIN ") || body.chars().filter(|c| c.is_ascii_alphanumeric()).count() < SHAPE {
+            continue;
+        }
+        let head = body.len() - body.trim_start().len();
+        let at = first + head..first + body.trim_end().len();
+        all.push(Found { line: line_of(text, at.start), name: None, why: Why::Shape, at });
+        from = first + length;
+    }
+}
+
+fn line_of(text: &str, at: usize) -> u32 {
+    text[..at].matches('\n').count() as u32 + 1
+}
+
+fn in_a_key(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn shapes(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
+    let whole = |from: usize| from + line[from..].find(|c| !in_a_key(c)).unwrap_or(line.len() - from);
+    let alone = |at: usize| !line[..at].ends_with(in_a_key);
+    for start in STARTS {
+        for (at, _) in line.match_indices(start) {
+            let end = whole(at);
+            let rest = &line[at + start.len()..end];
+            // `sk-fading-circle-large` is a name of a style. A key has digits.
+            if alone(at) && rest.len() >= SHAPE && rest.contains(|c: char| c.is_ascii_digit()) {
+                add(Why::Shape, None, at..end);
+            }
+        }
+    }
+    for (at, _) in line.match_indices("AKIA") {
+        let end = whole(at);
+        if alone(at) && end - at == 20 && line[at..end].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+            add(Why::Shape, None, at..end);
+        }
+    }
+}
+
+/// The password of an address, as in `postgres://crew:password@host`
+fn addresses(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
+    for (at, _) in line.match_indices("://") {
+        let from = at + 3;
+        let host = line[from..].split(|c: char| c.is_whitespace() || "/?#\"'`<>".contains(c)).next().unwrap_or_default();
+        let Some((user, _)) = host.rsplit_once('@') else { continue };
+        let Some((name, password)) = user.split_once(':') else { continue };
+        if !password.is_empty() && password != HIDDEN && !to_fill_in(password) {
+            let start = from + name.len() + 1;
+            add(Why::Shape, None, start..start + password.len());
+        }
+    }
+}
+
+// ---------- by the name ----------
+
+/// A quoted text straight after a name and `=`, `:`, `:=` or `=>`
+fn quoted(line: &str, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
+    let mut from = 0;
+    while let Some(at) = line[from..].find(['"', '\'', '`']).map(|at| from + at) {
+        let quote = line.as_bytes()[at];
+        from = at + 1;
+        // The letters before a quote, as in `f"..."` or `@"..."`, are not part of the name.
+        let mark = line[..at].bytes().rev().take(2).take_while(|b| b.is_ascii_alphabetic() || *b == b'@' || *b == b'$').count();
+        let Some(name) = name_before(&line[..at - mark]).or_else(|| name_before(&line[..at])) else { continue };
+        let Some(length) = closes(&line[from..], quote) else { continue };
+        if is_one(&line[from..from + length]) {
+            add(Why::Name, Some(name), from..from + length);
+        }
+        from += length + 1;
+    }
+}
+
+/// How far the closing quote is. A quote after `\` closes nothing.
+fn closes(text: &str, quote: u8) -> Option<usize> {
+    let mut skip = false;
+    text.bytes().position(|b| {
+        let end = b == quote && !skip;
+        skip = b == b'\\' && !skip;
+        end
+    })
+}
+
+/// The name that gets the value after `before`, when it says that the value is a password
+fn name_before(before: &str) -> Option<String> {
+    let before = before.trim_end();
+    let left = before.strip_suffix("=>").or_else(|| before.strip_suffix(":=")).or_else(|| before.strip_suffix(':'));
+    let left = match left {
+        Some(left) => left,
+        // `==`, `!=` and the like compare, and give nothing.
+        None => before.strip_suffix('=').filter(|l| !l.ends_with(['=', '!', '<', '>', '~']))?,
+    };
+    let left = left.trim_end();
+    // A key in quotes, as in JSON or `env["PASSWORD"]`
+    let key = left.strip_suffix(']').unwrap_or(left);
+    if let Some(quote) = key.chars().last().filter(|c| matches!(c, '"' | '\'' | '`')) {
+        let inside = &key[..key.len() - 1];
+        return sensitive(&inside[inside.rfind(quote)? + 1..]);
+    }
+    let last = |text: &str| -> String { text[text.trim_end_matches(in_a_name).len()..].to_string() };
+    let name = last(left);
+    if let Some(name) = sensitive(&name) {
+        return Some(name);
+    }
+    // With its type between: `secret: &str = "..."`, `password: Optional[str] = "..."`, and Go's `password string = "..."`
+    if let Some((named, kind)) = left.rsplit_once(':').filter(|(_, kind)| !kind.contains([',', '(', ')', '{', '}', '"', '\'', '='])) {
+        return Some(kind).filter(|k| !k.trim().is_empty()).and_then(|_| sensitive(&last(named.trim_end().trim_end_matches('?'))));
+    }
+    if name == "string" { sensitive(&last(left[..left.len() - name.len()].trim_end())) } else { None }
+}
+
+fn in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$')
+}
+
+/// The name, when one of its words says that its value is a password
+fn sensitive(name: &str) -> Option<String> {
+    let words = words(name);
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+    let says = words.iter().any(|w| NAMES.contains(&w.as_str()) || w == "apikey") || pair("api", "key") || pair("private", "key") || pair("access", "key");
+    (says && words.last().is_none_or(|w| !ABOUT.contains(&w.as_str()))).then(|| name.to_string())
+}
+
+/// Whether the value of such a name can be a password: no word, no sentence, no place to fill in
+fn is_one(value: &str) -> bool {
+    value.chars().count() >= LEAST
+        && !value.contains(char::is_whitespace)
+        && value.contains(|c: char| c.is_ascii_digit() || "!@#$%^&*+=".contains(c))
+        && !to_fill_in(value)
+        && value.chars().any(|c| Some(c) != value.chars().next())
+}
+
+/// `${NAME}`, `{name}`, `$(command)`, `%s` or `<your key>`: the value is somewhere else
+fn to_fill_in(value: &str) -> bool {
+    value.contains(['{', '<']) || value.contains("%s") || value.contains("$(") || value.starts_with('$')
+}
+
+/// A line of a file of settings, with a value that needs no quotes. `named` is the name of the
+/// line before, for Kubernetes, which writes `name: X` and then `value: y`.
+fn setting(line: &str, named: &mut Option<String>, add: &mut impl FnMut(Why, Option<String>, Range<usize>)) {
+    let before = named.take();
+    let mut text = line.trim();
+    for start in ["- ", "export ", "ENV ", "ARG "] {
+        text = text.strip_prefix(start).unwrap_or(text).trim_start();
+    }
+    if text.is_empty() || text.starts_with(['#', ';', '!']) {
+        return;
+    }
+    let Some(cut) = text.find(['=', ':']) else { return };
+    let key = text[..cut].trim().trim_matches(['"', '\'']);
+    let rest = &text[cut + 1..];
+    let value = rest.split(" #").next().unwrap_or_default().trim();
+    if key == "name" {
+        *named = Some(value.trim_matches(['"', '\'']).to_string());
+        return;
+    }
+    let Some(name) = sensitive(key).or_else(|| before.filter(|_| key == "value").and_then(|n| sensitive(&n))) else { return };
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\'')).map_or(0, |_| 1);
+    let bare = if quote == 1 { value.trim_matches(['"', '\'']) } else { value };
+    if is_one(bare) {
+        // Both are parts of `line`, so the distance between them is the place of the value.
+        let at = bare.as_ptr() as usize - line.as_ptr() as usize;
+        add(Why::Name, Some(name), at..at + bare.len());
+    }
+}
