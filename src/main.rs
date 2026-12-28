@@ -287,6 +287,12 @@ enum Command {
         /// Leave the hooks out, and take out the ones that are there
         #[arg(long)]
         no_hooks: bool,
+        /// Hide what looks like a password from what Claude Code reads by itself, as files and the output of commands
+        #[arg(long)]
+        guard: bool,
+        /// Take that guard out again. Without either, it stays as it is
+        #[arg(long, conflicts_with = "guard")]
+        no_guard: bool,
         /// Replace files and entries that codemozo did not write, or that somebody edited
         #[arg(long)]
         force: bool,
@@ -630,6 +636,11 @@ fn main() -> Result<()> {
                 serde_json::to_writer(std::io::stdout().lock(), &status)?;
             } else {
                 print!("{}", status.text(AGAIN, "If you know them, run `codemozo ask`"));
+                let guarded = install::Place::here().map(|place| install::guarded(&place)).unwrap_or_default();
+                if !guarded.is_empty() {
+                    let names: Vec<&str> = guarded.iter().map(|c| c.title()).collect();
+                    println!("Password guard: on in {}", names.join(" and "));
+                }
             }
         }
         Command::View { map, page } => {
@@ -664,12 +675,12 @@ fn main() -> Result<()> {
                 println!("{out}");
             }
         }
-        Command::Install { clients, plan, no_hooks, force } => {
-            let how = install::How { remove: false, hooks: !no_hooks, force };
+        Command::Install { clients, plan, no_hooks, guard, no_guard, force } => {
+            let how = install::How { remove: false, hooks: !no_hooks, guard: (guard || no_guard).then_some(guard), force };
             set_up(clients, how, plan)?;
         }
         Command::Uninstall { clients, plan, force } => {
-            let how = install::How { remove: true, hooks: false, force };
+            let how = install::How { remove: true, hooks: false, guard: None, force };
             set_up(clients, how, plan)?;
         }
         Command::Score { folder, only, answers, addresses, show } => {
