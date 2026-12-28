@@ -5,10 +5,11 @@
 //! enough to belong: it counts only when the map ties its file to what was found before.
 
 use crate::breaks::{Graph, UsedAt};
-use crate::pieces::{self, Cut, Kind};
+use crate::pieces::{self, Cut, Kind, Statement};
 use crate::{fresh, search};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// What is asked for
@@ -20,6 +21,77 @@ pub struct Ask<'a> {
     pub inside: Option<&'a str>,
     /// With the lines of code
     pub code: bool,
+}
+
+/// The version of the JSON answer
+pub const VERSION: u32 = 1;
+
+/// The longest class, in lines, that is one piece. A longer one is cut into its members.
+const LONGEST: u32 = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Work {
+    /// Write a new one like it
+    Copy,
+    /// It uses the feature, and may need the new one beside it
+    Adjust,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Lines {
+    pub first: u32,
+    pub last: u32,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Piece {
+    pub number: usize,
+    pub work: Work,
+    pub file: String,
+    /// The whole file is the piece
+    pub whole: bool,
+    /// The class that the lines are inside, when the class was cut into its members
+    pub inside: Option<String>,
+    pub lines: Vec<Lines>,
+    /// The parent classes that the code defines
+    pub parents: Vec<Parent>,
+    /// How the functions of the piece are called today
+    pub calls: Vec<Call>,
+    /// Only with [`Ask::code`]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Parent {
+    pub name: String,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Call {
+    pub name: String,
+    /// The function that calls it
+    pub by: String,
+    pub file: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Like {
+    pub version: u32,
+    pub word: String,
+    pub repository: String,
+    pub pieces: Vec<Piece>,
+    /// Files of tests and of migrations that were left out
+    pub left_out: usize,
+    /// Other repositories that use the feature, with how many places
+    pub elsewhere: BTreeMap<String, usize>,
+    /// Files with a use that could not be cut, as another language
+    pub not_cut: Vec<String>,
 }
 
 pub(crate) struct Feature {
@@ -171,6 +243,100 @@ pub(crate) fn feature(db: &Connection, graph: &Graph, ask: &Ask) -> Result<Featu
     let uses = own.iter().map(|s| (*s, every.remove(s).unwrap_or_default().into_iter().filter(|u| wanted(u)).collect())).collect();
     let elsewhere = elsewhere.into_iter().map(|(name, places)| (name, places.len())).collect();
     Ok(Feature { repository, own, lines, uses, files, left_out: left_out.len(), elsewhere })
+}
+
+/// The work list: first what to copy, then what to adjust, each in the order to write it
+pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
+    let words = search::words(ask.word);
+    let graph = Graph::load(db)?;
+    let found = feature(db, &graph, ask)?;
+    let own_names: BTreeSet<(String, String)> = found.own.iter().map(|s| graph.target(*s)).map(|t| (t.file, t.name)).collect();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut not_cut = Vec::new();
+    for path in order(&graph, &found) {
+        let (text, cut) = &found.files[&path];
+        let Some(cut) = cut else {
+            not_cut.push(path);
+            continue;
+        };
+        let mut add = |work: Work, inside: Option<&Statement>, parts: &[&Statement]| {
+            let lines = parts.iter().map(|s| Lines { first: s.first, last: s.last, name: s.name.clone() }).collect();
+            pieces.push(piece(work, &path, inside.and_then(|c| c.name.clone()), lines));
+        };
+        if is_whole(&own_names, &path, cut, &words) {
+            let lines = vec![Lines { first: 1, last: text.lines().count() as u32, name: None }];
+            pieces.push(Piece { whole: true, ..piece(Work::Copy, &path, None, lines) });
+            continue;
+        }
+        let hits = &found.lines[&path];
+        let touched = |s: &Statement| hits.range(s.first..=s.last).next().is_some();
+        let mine = |s: &Statement, class: Option<&Statement>| {
+            let name = match class {
+                Some(class) => class.name.as_ref().zip(s.name.as_ref()).map(|(c, m)| format!("{c}.{m}")),
+                None => s.name.clone(),
+            };
+            name.is_some_and(|name| own_names.contains(&(path.clone(), name)))
+        };
+        let (own, rest): (Vec<&Statement>, Vec<&Statement>) = cut.statements.iter().partition(|s| mine(s, None));
+        if !own.is_empty() {
+            add(Work::Copy, None, &own);
+        }
+        for s in rest.into_iter().filter(|s| touched(s)) {
+            if s.members.is_empty() || s.last - s.first < LONGEST {
+                add(Work::Adjust, None, &[s]);
+                continue;
+            }
+            let (own, rest): (Vec<&Statement>, Vec<&Statement>) = s.members.iter().partition(|m| mine(m, Some(s)));
+            if !own.is_empty() {
+                add(Work::Copy, Some(s), &own);
+            }
+            rest.into_iter().filter(|m| touched(m)).for_each(|m| add(Work::Adjust, Some(s), &[m]));
+        }
+        // A line in a part that could not be read is in no piece, so the file is named.
+        if hits.iter().any(|line| !cut.statements.iter().any(|s| (s.first..=s.last).contains(line))) {
+            not_cut.push(path.clone());
+        }
+    }
+    pieces.sort_by_key(|p| p.work == Work::Adjust);
+    for (i, p) in pieces.iter_mut().enumerate() {
+        p.number = i + 1;
+        if ask.code {
+            p.code = Some(code(&found.files[&p.file].0, &p.lines));
+        }
+    }
+    Ok(Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut })
+}
+
+fn piece(work: Work, file: &str, inside: Option<String>, lines: Vec<Lines>) -> Piece {
+    Piece { number: 0, work, file: file.to_string(), whole: false, inside, lines, parents: Vec::new(), calls: Vec::new(), code: None }
+}
+
+/// The files of the feature, each after the files with the parts that it uses. In a circle, the
+/// file with the fewest open needs comes first.
+fn order(graph: &Graph, found: &Feature) -> Vec<String> {
+    let mut needs: BTreeMap<&str, BTreeSet<String>> = found.lines.keys().map(|f| (f.as_str(), BTreeSet::new())).collect();
+    for (part, uses) in &found.uses {
+        let home = graph.target(*part).file;
+        for u in uses {
+            let by = graph.target(u.by).file;
+            if by != home && let Some(needs) = needs.get_mut(by.as_str()) {
+                needs.insert(home.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(next) = needs.iter().min_by_key(|(file, wants)| (wants.iter().filter(|w| needs.contains_key(w.as_str())).count(), **file)).map(|(f, _)| *f) {
+        needs.remove(next);
+        out.push(next.to_string());
+    }
+    out
+}
+
+/// The lines of a piece, with an empty line between two parts
+fn code(text: &str, lines: &[Lines]) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    let part = |l: &Lines| all[l.first as usize - 1..(l.last as usize).min(all.len())].iter().map(|line| format!("{line}\n")).collect::<String>();
+    lines.iter().map(part).collect::<Vec<_>>().join("\n")
 }
 
 /// What to say when no class has the name: the classes that come nearest
