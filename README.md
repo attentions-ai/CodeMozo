@@ -71,19 +71,19 @@ That is all. The script asks for no password. You can read [install.sh](install.
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.7/codemozo-0.1.7-$target.tar.gz
-tar -xzf codemozo-0.1.7-$target.tar.gz
-sudo mv codemozo-0.1.7-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.8/codemozo-0.1.8-$target.tar.gz
+tar -xzf codemozo-0.1.8-$target.tar.gz
+sudo mv codemozo-0.1.8-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.7/codemozo-0.1.7-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.7-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.8/codemozo-0.1.8-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.8-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.7-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.8-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -194,6 +194,7 @@ codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
 | I edited the code. Which callers did I leave behind? | `git diff HEAD \| codemozo check` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
 | What does this whole branch break? | `git diff main...HEAD \| codemozo breaks --patch -` | <img src="https://img.shields.io/badge/after_you_edit-b45309" alt="after you edit"> |
 | How far can I trust this map? | `codemozo status` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
+| Does my code hold passwords that an answer can show? | `codemozo passwords` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 | Show me all of it as a picture. | `codemozo view` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 
 <details>
@@ -233,6 +234,30 @@ repository for what to change. `codemozo like` lists the pieces of a feature tha
 can give your model one piece at a time. CodeMozo finds the places. Your model writes the code.
 [What happened when a 7B model got a real feature to build](https://codemozo.ai/guides/adding-a-feature-with-a-7b-model)
 
+**Send fewer passwords to the model.** Claude Code and Codex send what they read to a model that you do not
+host. The guard sits in between. When the assistant opens a file, searches, or runs a command, what looks like a
+password or a key reaches the model as `[hidden]`. Your files stay as they are.
+
+```bash
+codemozo install --guard      # --no-guard takes it out again
+```
+
+It is off until you ask for it. In Codex, type `/hooks` afterwards and trust the hooks of codemozo. The guard
+lowers the risk and does not remove it: it can miss a password, and it does not hide what you type yourself.
+
+<details>
+<summary><strong>What the guard does not cover</strong></summary>
+
+| | What still reaches the model |
+|---|---|
+| **Claude Code** | The output of a command that fails, and the new lines of a file that changes after it was read. Before version 2.1.299, the guard hides nothing. |
+| **Codex** | What a slow command prints while it still runs. |
+| **Both** | A password that does not look like one, and what you type or paste. When the guard itself fails, the text goes through as it is. |
+
+The rest of your code goes to the model as before.
+
+</details>
+
 <details>
 <summary><strong>Everything the assistant gets</strong></summary>
 
@@ -252,6 +277,7 @@ can give your model one piece at a time. CodeMozo finds the places. Your model w
 |---|---|---|
 | **Server** | `~/.claude.json` | its own part of `~/.codex/config.toml` |
 | **Hooks** | `~/.claude/settings.json`, before Edit, MultiEdit and Write | `config.toml`, or `hooks.json` when there is one, before `apply_patch` |
+| **Guard**, with `--guard` | `settings.json`: two more hooks, and a setting for files named with `@` | two more hooks, beside the others |
 | **Skill** | `~/.claude/skills/codemozo/` | `~/.agents/skills/codemozo/`, and a line in `~/.codex/AGENTS.md` |
 | **Agents** | `codemozo-scout`, `codemozo-verifier`, `codemozo-auditor` in `~/.claude/agents/` | `codemozo_scout`, `codemozo_verifier`, `codemozo_auditor` in `~/.codex/agents/` |
 
@@ -408,6 +434,18 @@ hold something it gets wrong. If you find a wrong or missing link, please
 The map holds names, places, the paths of web calls and the first line of
 each comment, never the code itself and never the value of a setting. These can still be private, so
 share the map and the page only with people who may see them.
+
+**You decide whether answers show passwords.** An answer with lines of code can show a password that is
+written in them. `codemozo index` says how many values look like passwords or keys, and
+`codemozo passwords` says where they are, without the values. To hide them in every answer, also from
+your assistant:
+
+```bash
+codemozo index --no-password      # --show-password shows them again
+```
+
+It finds what looks like a password, so it can miss one. It changes only what CodeMozo gives out. For what
+an assistant reads by itself, there is [the guard](#with-an-ai-assistant).
 
 **One file does hold text of your code.** Next to the map, `codemozo index` keeps a second file,
 `codemozo.db.facts`, so that a file that did not change is not read again. It holds what was read
