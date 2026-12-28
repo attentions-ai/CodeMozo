@@ -3,7 +3,9 @@
 
 use codemozo::like::{self, Ask, Like, Piece, Work};
 use codemozo::{index, store};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 struct Made(PathBuf);
 
@@ -16,6 +18,11 @@ impl Drop for Made {
 impl Made {
     fn map(&self) -> PathBuf {
         self.0.join(store::FILE)
+    }
+
+    /// Runs the program, as a person would in the folder of the map
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("like").args(args).current_dir(&self.0).output().unwrap()
     }
 
     fn like(&self, word: &str) -> Like {
@@ -172,4 +179,107 @@ fn a_use_in_a_part_that_cannot_be_read_names_its_file() {
     let list = made.like("tags");
     let read: Vec<_> = of(&list, Work::Adjust, "app/report.py").into_iter().flat_map(names).collect();
     assert!(read.contains(&"report") || list.not_cut.contains(&"app/report.py".to_string()), "{read:?} {:?}", list.not_cut);
+}
+
+#[test]
+fn a_piece_names_the_parent_that_the_code_defines() {
+    let library = "from other import Model\nfrom app.models import Tag\n\n\nclass TagRow(Model):\n    tag: Tag\n";
+    let made = made("parent", &[("yard-api/app/rows.py", library)]);
+    let list = made.like("tags");
+    let parents = &of(&list, Work::Copy, "app/models.py")[0].parents;
+    assert_eq!(parents.iter().map(|p| (p.name.as_str(), p.file.as_str(), p.line)).collect::<Vec<_>>(), [("Dated", "app/base.py", 1)]);
+    let row = of(&list, Work::Copy, "app/rows.py")[0];
+    assert_eq!((names(row), row.parents.len()), (vec!["TagRow"], 0));
+}
+
+#[test]
+fn a_piece_says_how_its_functions_are_called() {
+    let test = "import { VoyageService } from './voyage.service';\n\nexport function check(service: VoyageService) {\n  return service.addRemark('a', { text: 'b' });\n}\n";
+    let made = made("calls", &[("voyage-app/src/voyage.spec.ts", test)]);
+    let list = made.like("remarks");
+    let calls = &of(&list, Work::Copy, "src/voyage.service.ts")[0].calls;
+    let said: Vec<_> = calls.iter().map(|c| (c.name.as_str(), c.by.as_str(), c.file.as_str(), c.line, c.text.as_str())).collect();
+    let file = "src/voyage.controller.ts";
+    assert_eq!(
+        said,
+        [
+            ("addRemark", "VoyageController.createRemark", file, 21, "return this.service.addRemark(slug, body);"),
+            ("findRemarks", "VoyageController.listRemarks", file, 16, "return this.service.findRemarks(slug);"),
+        ]
+    );
+}
+
+#[test]
+fn an_adjust_piece_has_no_facts() {
+    let made = made("facts", &[]);
+    for word in ["tags", "remarks"] {
+        let list = made.like(word);
+        assert!(list.pieces.iter().filter(|p| p.work == Work::Adjust).all(|p| p.parents.is_empty() && p.calls.is_empty()));
+    }
+}
+
+#[test]
+fn the_command_prints_the_list() {
+    let made = made("text", &[]);
+    let out = made.run(&["remarks"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let (copy, adjust) = text.split_once("\nADJUST").unwrap();
+    assert!(copy.contains("\nCOPY"), "{text}");
+    assert!(copy.contains("src/remark.entity.ts  the whole file"), "{text}");
+    assert!(copy.contains("src/voyage.service.ts:28-36, 38-41  addRemark, findRemarks in VoyageService"), "{text}");
+    assert!(copy.contains("called as: return this.service.addRemark(slug, body);  src/voyage.controller.ts:21"), "{text}");
+    assert!(adjust.contains("src/voyage.entity.ts:4-14  Voyage"), "{text}");
+    let tags = String::from_utf8(made.run(&["tags"]).stdout).unwrap();
+    assert!(tags.contains("built on Dated  app/base.py:1"), "{tags}");
+    assert!(tags.contains("Left out: 2 files of tests and migrations"), "{tags}");
+    assert!(!tags.contains("def list_tags"), "{tags}");
+    let code = String::from_utf8(made.run(&["tags", "--code", "--in", "app/routes"]).stdout).unwrap();
+    assert!(code.is_empty(), "no class `Tag` is in that folder: {code}");
+    let code = String::from_utf8(made.run(&["tags", "--code"]).stdout).unwrap();
+    assert!(code.contains("def list_tags"), "{code}");
+}
+
+#[test]
+fn the_command_prints_json() {
+    let made = made("json", &[]);
+    let answer: Value = serde_json::from_slice(&made.run(&["remarks", "--json"]).stdout).unwrap();
+    assert_eq!(answer["version"], 1);
+    assert_eq!(answer["pieces"][0]["work"], "copy");
+    assert!(answer["map"].is_object(), "{answer}");
+}
+
+#[test]
+fn a_word_that_names_nothing_says_so() {
+    let made = made("nothing", &[]);
+    let out = made.run(&["zebras"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("no class is named like zebras") && !said.contains("nearest"), "{said}");
+    let out = made.run(&["list_tags"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("The nearest: Tag"), "{said}");
+}
+
+#[test]
+fn other_repositories_are_named() {
+    let made = made(
+        "elsewhere",
+        &[
+            ("label-kit/setup.py", "from setuptools import find_packages, setup\n\nsetup(name=\"label-kit\", version=\"1.0.0\", packages=find_packages())\n"),
+            ("label-kit/label_kit/__init__.py", ""),
+            ("label-kit/label_kit/labels.py", "class Label:\n    name = 1\n"),
+            ("crew-app/requirements.txt", "label-kit\n"),
+            ("crew-app/crew/main.py", "from label_kit.labels import Label\n\n\nclass Badge(Label):\n    crew = 2\n"),
+        ],
+    );
+    let list = made.like("labels");
+    assert_eq!(list.elsewhere.iter().map(|(r, n)| (r.as_str(), *n)).collect::<Vec<_>>(), [("crew-app", 2)]);
+    assert!(list.pieces.iter().all(|p| p.file == "label_kit/labels.py"));
+    let text = String::from_utf8(made.run(&["labels"]).stdout).unwrap();
+    assert!(text.contains("Also used in crew-app (2 places)"), "{text}");
+    // A parent in another repository is named with its repository.
+    let badge = made.like("badges");
+    assert_eq!(badge.pieces[0].parents[0].file, "label-kit/label_kit/labels.py");
 }

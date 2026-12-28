@@ -29,6 +29,9 @@ pub const VERSION: u32 = 1;
 /// The longest class, in lines, that is one piece. A longer one is cut into its members.
 const LONGEST: u32 = 60;
 
+/// How many calls of one function are shown
+const CALLS: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Work {
@@ -59,6 +62,8 @@ pub struct Piece {
     pub parents: Vec<Parent>,
     /// How the functions of the piece are called today
     pub calls: Vec<Call>,
+    /// Calls that are not in `calls`, because a few show how it is done
+    pub more_calls: usize,
     /// Only with [`Ask::code`]
     pub code: Option<String>,
 }
@@ -66,6 +71,7 @@ pub struct Piece {
 #[derive(Debug, Serialize)]
 pub struct Parent {
     pub name: String,
+    /// With its repository in front when that is another one
     pub file: String,
     pub line: u32,
 }
@@ -300,6 +306,9 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
     pieces.sort_by_key(|p| p.work == Work::Adjust);
     for (i, p) in pieces.iter_mut().enumerate() {
         p.number = i + 1;
+        if p.work == Work::Copy {
+            facts(&graph, &found, p);
+        }
         if ask.code {
             p.code = Some(code(&found.files[&p.file].0, &p.lines));
         }
@@ -307,8 +316,108 @@ pub fn like(db: &Connection, ask: &Ask) -> Result<Like> {
     Ok(Like { version: VERSION, word: ask.word.to_string(), repository: found.repository, pieces, left_out: found.left_out, elsewhere: found.elsewhere, not_cut })
 }
 
+/// The two facts of a piece to copy: the parents that the code defines, and how its functions
+/// are called
+fn facts(graph: &Graph, found: &Feature, piece: &mut Piece) {
+    let inside = |file: &str, line: u32| file == piece.file && piece.lines.iter().any(|l| (l.first..=l.last).contains(&line));
+    let mut parts: Vec<_> = found.own.iter().map(|s| (*s, graph.target(*s))).filter(|(_, t)| inside(&t.file, t.line)).collect();
+    parts.sort_by_key(|(_, t)| t.line);
+    let (mut parents, mut calls, mut more) = (Vec::<Parent>::new(), Vec::new(), 0);
+    for (part, target) in &parts {
+        for t in graph.parents(*part).into_iter().map(|p| graph.target(p)) {
+            let here = t.repository == found.repository;
+            let file = if here { t.file.clone() } else { format!("{}/{}", t.repository, t.file) };
+            if !(here && inside(&t.file, t.line)) && !parents.iter().any(|p| p.name == t.name && p.file == file) {
+                parents.push(Parent { name: t.name, file, line: t.line });
+            }
+        }
+        let uses = found.uses.get(part).into_iter().flatten().filter(|u| u.uses == *part && u.how == "call");
+        let is_function = matches!(target.kind.as_str(), "function" | "method");
+        for (i, u) in uses.filter(|_| is_function).enumerate() {
+            let by = graph.target(u.by);
+            let line = found.files.get(&by.file).and_then(|(text, _)| text.lines().nth(u.line as usize - 1));
+            let Some(text) = line.filter(|_| i < CALLS) else {
+                more += 1;
+                continue;
+            };
+            calls.push(Call { name: last(&target.name).to_string(), by: by.name, file: by.file, line: u.line, text: text.trim().to_string() });
+        }
+    }
+    (piece.parents, piece.calls, piece.more_calls) = (parents, calls, more);
+}
+
+impl Like {
+    pub fn text(&self) -> String {
+        let count = |work: Work| self.pieces.iter().filter(|p| p.work == work).count();
+        let files: BTreeSet<&str> = self.pieces.iter().map(|p| p.file.as_str()).collect();
+        let mut out = format!(
+            "{} in {}: {} in {} ({} to copy, {} to adjust)\n",
+            self.word,
+            self.repository,
+            many(self.pieces.len(), "piece"),
+            many(files.len(), "file"),
+            count(Work::Copy),
+            count(Work::Adjust)
+        );
+        for (work, title) in [
+            (Work::Copy, "COPY: write a new one like it".to_string()),
+            (Work::Adjust, format!("ADJUST: uses {}, and may need the new one beside it", self.word)),
+        ] {
+            if count(work) == 0 {
+                continue;
+            }
+            out.push_str(&format!("\n{title}\n"));
+            self.pieces.iter().filter(|p| p.work == work).for_each(|p| p.write(&mut out));
+        }
+        out.push('\n');
+        if self.left_out > 0 {
+            out.push_str(&format!("Left out: {} of tests and migrations\n", many(self.left_out, "file")));
+        }
+        for (repository, places) in &self.elsewhere {
+            out.push_str(&format!("Also used in {repository} ({})\n", many(*places, "place")));
+        }
+        for file in &self.not_cut {
+            out.push_str(&format!("Not cut into pieces, look at it yourself: {file}\n"));
+        }
+        out
+    }
+}
+
+fn many(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+impl Piece {
+    fn write(&self, out: &mut String) {
+        let range = |l: &Lines| if l.first == l.last { l.first.to_string() } else { format!("{}-{}", l.first, l.last) };
+        let names: Vec<&str> = self.lines.iter().filter_map(|l| l.name.as_deref()).collect();
+        let at = match self.whole {
+            true => format!("{}  the whole file", self.file),
+            false => format!("{}:{}  {}", self.file, self.lines.iter().map(range).collect::<Vec<_>>().join(", "), names.join(", ")),
+        };
+        let class = self.inside.as_ref().map(|class| format!(" in {class}")).unwrap_or_default();
+        out.push_str(format!("{:>3}  {at}{class}", self.number).trim_end());
+        out.push('\n');
+        for p in &self.parents {
+            out.push_str(&format!("       built on {}  {}:{}\n", p.name, p.file, p.line));
+        }
+        for c in &self.calls {
+            out.push_str(&format!("       called as: {}  {}:{}\n", c.text, c.file, c.line));
+        }
+        if self.more_calls > 0 {
+            out.push_str(&format!("       and {} more\n", many(self.more_calls, "call")));
+        }
+        if let Some(code) = &self.code {
+            for line in code.lines() {
+                out.push_str(format!("     | {line}").trim_end());
+                out.push('\n');
+            }
+        }
+    }
+}
+
 fn piece(work: Work, file: &str, inside: Option<String>, lines: Vec<Lines>) -> Piece {
-    Piece { number: 0, work, file: file.to_string(), whole: false, inside, lines, parents: Vec::new(), calls: Vec::new(), code: None }
+    Piece { number: 0, work, file: file.to_string(), whole: false, inside, lines, parents: Vec::new(), calls: Vec::new(), more_calls: 0, code: None }
 }
 
 /// The files of the feature, each after the files with the parts that it uses. In a circle, the

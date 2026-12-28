@@ -71,6 +71,31 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// The pieces that make up something in the code, in the order to write one like it:
+    /// `codemozo like comments`. CodeMozo lists them and writes no code
+    ///
+    /// First what to copy, then what only uses it and may need the new one beside it. It starts
+    /// at the class with this name, and follows what the map ties to it. It cuts Python and
+    /// TypeScript files. Tests and migrations are left out.
+    Like {
+        /// What the new code should be like, as `comments`
+        word: String,
+        /// The repository, when the name is in more than one
+        #[arg(long)]
+        repository: Option<String>,
+        /// Only files in this folder of the repository, as `backend/app`
+        #[arg(long = "in")]
+        inside: Option<String>,
+        /// Show the lines of code of each piece
+        #[arg(long)]
+        code: bool,
+        /// The map to read. Without it: the nearest codemozo.db in this folder or one above it
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print the answer as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// After an edit: the uses of what the change breaks that the change did not edit, in every
     /// repository. `git diff HEAD | codemozo check` for one repository. For several, print the
     /// patch of each one after the other. The map must be of the code before the change
@@ -329,6 +354,12 @@ fn open(map: &std::path::Path, patch: bool) -> Result<(rusqlite::Connection, ref
     Ok((store::open(map)?, note))
 }
 
+/// The map that was named, or the nearest one in this folder or one above it
+fn nearest(map: Option<PathBuf>) -> Result<PathBuf> {
+    let here = std::env::current_dir()?;
+    map.or_else(|| store::nearest(&here)).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codemozo index`", here.display()))
+}
+
 fn kind_of(change: Option<String>) -> Result<Option<Change>> {
     change.map(|c| Change::parse(&c).with_context(|| format!("{c} is no kind of change. The kinds are {}", Change::names()))).transpose()
 }
@@ -469,12 +500,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Search { words, map, json, all } => {
-            let here = std::env::current_dir()?;
-            let map = match map {
-                Some(map) => map,
-                None => store::nearest(&here).with_context(|| format!("there is no map in {} or a folder above it. Make one with `codemozo index`", here.display()))?,
-            };
-            let (db, note) = open(&map, false)?;
+            let (db, note) = open(&nearest(map)?, false)?;
             let answer = codemozo::search::search(&db, &words.join(" "), if all { 0 } else { codemozo::search::MOST })?;
             if json {
                 let mut answer = serde_json::to_value(&answer)?;
@@ -499,6 +525,21 @@ fn main() -> Result<()> {
                 serde_json::to_writer(std::io::stdout().lock(), &answer)?;
             } else {
                 print!("{}", answer.text(all).replace("`all` shows them", "--all shows them"));
+            }
+        }
+        Command::Like { word, repository, inside, code, map, json } => {
+            let (db, note) = open(&nearest(map)?, false)?;
+            let ask = codemozo::like::Ask { word: &word, repository: repository.as_deref(), inside: inside.as_deref(), code };
+            let answer = codemozo::like::like(&db, &ask)?;
+            if json {
+                let mut answer = serde_json::to_value(&answer)?;
+                answer["map"] = note.json(AGAIN);
+                serde_json::to_writer(std::io::stdout().lock(), &answer)?;
+            } else {
+                if let Some(warning) = note.text(AGAIN) {
+                    println!("{warning}\n");
+                }
+                print!("{}", answer.text());
             }
         }
         Command::Context { name, patch, change, task, limit, code, repository, map, json } => {

@@ -713,6 +713,11 @@ impl Graph {
         }
     }
 
+    /// The classes that a class is built on, as far as the map holds them
+    pub fn parents(&self, class: usize) -> Vec<usize> {
+        self.out[class].iter().map(|l| &self.links[*l]).filter(|l| l.kind == "inherits").map(|l| l.to).collect()
+    }
+
     /// Every place outside a symbol that uses it or something in it, without proof: where the
     /// name is enough, and `breaks` would read more than is needed
     pub fn used_at(&self, target: usize) -> Vec<UsedAt> {
