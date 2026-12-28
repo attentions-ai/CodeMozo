@@ -28,6 +28,9 @@ pub fn age(path: &Path) -> String {
     }
 }
 
+/// The row of `made` that keeps whether answers hide passwords
+const HIDE: &str = "hide_passwords";
+
 const TABLES: &str = "
 CREATE TABLE repository (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE file (
@@ -247,6 +250,7 @@ fn write(map: &Map, new: &Path) -> Result<()> {
             add.execute(params!["only", asked.only])?;
             add.execute(params!["answers", asked.answers.to_string_lossy()])?;
             add.execute(params!["answers_hash", asked.answers_hash])?;
+            add.execute(params![HIDE, if asked.hide_passwords { "1" } else { "0" }])?;
         }
         let mut add = tx.prepare("INSERT INTO root VALUES (?, ?)")?;
         for (repo, root) in map.roots.iter().enumerate() {
@@ -396,7 +400,19 @@ pub fn asked(db: &Connection) -> Result<Option<crate::map::Asked>> {
         only: value("only")?.unwrap_or_default(),
         answers: value("answers")?.map(PathBuf::from).unwrap_or_default(),
         answers_hash: value("answers_hash")?.unwrap_or_default(),
+        hide_passwords: value(HIDE)?.as_deref() == Some("1"),
     }))
+}
+
+/// Whether the user asked that answers hide what looks like a password. A map that does not say hides nothing.
+pub fn hides_passwords(db: &Connection) -> bool {
+    db.query_row("SELECT value FROM made WHERE name = ?", [HIDE], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "1")
+}
+
+/// As [`hides_passwords`], for a map that is about to be made again. A map of another version
+/// cannot answer questions, but what the user chose in it still counts.
+pub fn hid_passwords(map: &Path) -> bool {
+    Connection::open_with_flags(map, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).is_ok_and(|db| hides_passwords(&db))
 }
 
 /// When the map was made, in seconds since 1970

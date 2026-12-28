@@ -36,6 +36,12 @@ enum Command {
         /// says is kept next to the map, and only files that changed are read again
         #[arg(long)]
         read_all: bool,
+        /// Hide what looks like a password or a key in every answer. The map remembers it
+        #[arg(long, conflicts_with = "show_password")]
+        no_password: bool,
+        /// Show again what `--no-password` hid
+        #[arg(long)]
+        show_password: bool,
     },
     /// Try CodeMozo without code of your own: write small invented repositories into a folder
     /// and map them
@@ -402,14 +408,15 @@ fn one(graph: &Graph, name: &str, json: bool) -> Result<usize> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Index { folders, only, map, answers, read_all } => {
+        Command::Index { folders, only, map, answers, read_all, no_password, show_password } => {
             // With no folder, the map is made again from the folders it was made from.
             let (folders, only) = match (folders.is_empty(), index::asked_before(&map)) {
                 (false, _) => (folders, only.unwrap_or_default()),
                 (true, Some(before)) => (before.folders, only.unwrap_or(before.only)),
                 (true, None) => anyhow::bail!("give a repository, or a folder of repositories"),
             };
-            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all)?;
+            let hide = (no_password || show_password).then_some(no_password);
+            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all, hide)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
@@ -438,7 +445,7 @@ fn main() -> Result<()> {
         Command::Demo { folder } => {
             demo::write(&folder)?;
             let map = folder.join("codemozo.db");
-            index::run(std::slice::from_ref(&folder), "", &map, &folder.join("codemozo.answers.toml"), true)?;
+            index::run(std::slice::from_ref(&folder), "", &map, &folder.join("codemozo.answers.toml"), true, None)?;
             println!("Wrote {} small invented repositories to {}, and mapped them.", demo::repositories(), folder.display());
             println!();
             println!("Now ask it something:");

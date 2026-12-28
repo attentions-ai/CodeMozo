@@ -59,8 +59,8 @@ fn rows(map: &Path) -> Vec<String> {
 fn update_and_compare(at: &Copy, step: &str) -> usize {
     let (code, answers) = (at.0.join("code"), at.0.join("none.toml"));
     let (kept, full) = (at.0.join("kept.db"), at.0.join("full.db"));
-    let update = index::run(std::slice::from_ref(&code), "", &kept, &answers, true).unwrap();
-    index::run(&[code], "", &full, &answers, false).unwrap();
+    let update = index::run(std::slice::from_ref(&code), "", &kept, &answers, true, None).unwrap();
+    index::run(&[code], "", &full, &answers, false, None).unwrap();
     let (updated, read_again) = (rows(&kept), rows(&full));
     assert!(updated.len() > 5000, "{step}: the code was not read");
     let differ = updated.iter().zip(&read_again).find(|(a, b)| a != b);

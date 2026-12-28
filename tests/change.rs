@@ -47,7 +47,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[self.0.join("code")], "", &self.map(), &self.0.join("codemozo.answers.toml"), true, None).unwrap();
     }
 
     fn file(&self, repository: &str, path: &str) -> PathBuf {

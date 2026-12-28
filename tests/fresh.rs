@@ -54,7 +54,7 @@ impl Copy {
     }
 
     fn index(&self) {
-        index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[self.code()], "", &self.map(), &self.0.join("codemozo.answers.toml"), true, None).unwrap();
     }
 
     fn check(&self) -> fresh::Fresh {

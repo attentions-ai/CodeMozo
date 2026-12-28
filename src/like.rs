@@ -593,7 +593,7 @@ mod tests {
             std::fs::write(code.join(path), text).unwrap();
         }
         let map = folder.join(store::FILE);
-        index::run(&[code], "", &map, &folder.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[code], "", &map, &folder.join("codemozo.answers.toml"), true, None).unwrap();
         let db = store::open(&map).unwrap();
         (Made(folder), db)
     }

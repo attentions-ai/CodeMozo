@@ -18,7 +18,7 @@ fn map() -> &'static PathBuf {
         std::fs::create_dir_all(&folder).unwrap();
         let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
         let map = folder.join(store::FILE);
-        index::run(&[harbor], "", &map, &folder.join("codemozo.answers.toml"), true).unwrap();
+        index::run(&[harbor], "", &map, &folder.join("codemozo.answers.toml"), true, None).unwrap();
         map
     })
 }
