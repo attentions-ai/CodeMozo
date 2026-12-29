@@ -387,6 +387,42 @@ fn the_language_of_a_service() {
     assert_eq!(tiles, [("all", &Tile::Plain), ("desk", &Tile::Language("Python".into())), ("web", &Tile::Language("TypeScript".into()))]);
 }
 
+/// A large project builds every service from its top folder and keeps the paths of the Dockerfiles in `.env`.
+#[test]
+fn a_dockerfile_named_by_a_variable() {
+    let compose = "services:\n  desk:\n    build:\n      context: ./\n      dockerfile: ${DESK_DOCKERFILE}\n    depends_on: [ropes]\n  ropes:\n    build:\n      context: ./\n      dockerfile: ${ROPES_DOCKERFILE}\n  lost:\n    build:\n      context: ./\n      dockerfile: ${NOBODY}\n";
+    let files = [
+        ("compose.yaml", compose),
+        (".env", "DESK_DOCKERFILE=./src/desk/Dockerfile\nROPES_DOCKERFILE=./src/ropes/Dockerfile\n"),
+        ("src/desk/Dockerfile", "FROM python:3.12\n"),
+        ("src/desk/a.py", "x = 1\n"),
+        ("src/ropes/Dockerfile", "FROM apache/kafka:3.9\n"),
+        ("web/a.ts", "export const a = 1;\n"),
+    ];
+    let s = systems(&system(&files, "dockerfile-variable").db).unwrap().remove(0);
+    let tiles: Vec<(&str, &Tile)> = s.parts.iter().map(|p| (p.name.as_str(), &p.tile)).collect();
+    assert_eq!(tiles, [("desk", &Tile::Language("Python".into())), ("lost", &Tile::Plain), ("ropes", &Tile::Queue)]);
+}
+
+/// When all services are built from the top folder, code of another service is no proof for this one.
+#[test]
+fn only_its_own_code_proves_what_a_service_uses() {
+    let build = |name: &str| format!("    build:\n      context: .\n      dockerfile: {name}/Dockerfile\n    environment:\n      BELL_ADDR: bell:7070\n");
+    let top = "  all:\n    build: .\n    environment:\n      BELL_ADDR: bell:7070\n";
+    let by_variable = build("lamp").replace("lamp/Dockerfile", "${LAMP}");
+    let compose = format!("services:\n  desk:\n{}  lamp:\n{by_variable}{top}{BELL}", build("desk"));
+    let reads = "import os\nbell = os.environ[\"BELL_ADDR\"]\n";
+    let files = [
+        ("compose.yaml", compose.as_str()), (".env", "LAMP=lamp/Dockerfile\n"),
+        ("desk/Dockerfile", "FROM python:3\n"), ("desk/app.py", reads), ("lamp/Dockerfile", "FROM python:3\n"), ("lamp/app.py", reads),
+    ];
+    assert_eq!(uses(&system(&files, "own-code")), [
+        "all > bell BELL_ADDR compose.yaml:17",
+        "desk > bell BELL_ADDR compose.yaml:7 read desk/app.py:2",
+        "lamp > bell BELL_ADDR compose.yaml:13 read lamp/app.py:2",
+    ]);
+}
+
 // ---------- odd files ----------
 
 fn ports(map: &Map) -> Vec<Option<String>> {

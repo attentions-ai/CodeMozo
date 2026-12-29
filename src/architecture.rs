@@ -767,7 +767,8 @@ fn frame(plan: &Plan, picture: &mut Picture) {
     let top = solid().map(|b| b.y).chain(points().map(|p| p.1)).min().unwrap_or(0);
     let bottom = solid().map(|b| b.y + b.h).chain(points().map(|p| p.1)).max().unwrap_or(0);
     let up = top - EDGE / 2;
-    picture.width = right + EDGE;
+    // The lines of a part that is clicked go around the right side of its box.
+    picture.width = right + EDGE + 10;
     picture.height = bottom - up + EDGE / 2;
     let (across, down) = (CARD.w + CARD.x, CARD.h + 10);
     if !plan.strip.is_empty() {

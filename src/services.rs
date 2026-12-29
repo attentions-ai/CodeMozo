@@ -15,7 +15,7 @@ use crate::format::compose::open_port;
 use crate::format::gateway::is_gateway;
 use crate::format::{Command, Format, Service, Setting};
 use crate::names::{Names, SymId};
-use crate::settings::{Followed, image_name};
+use crate::settings::{Followed, image_name, is_under};
 use crate::world::{ConfigFile, FileId, RepoId, World};
 use std::collections::{BTreeMap, HashMap as StdMap};
 
@@ -215,20 +215,26 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
         let services = &config.config.services;
         let made: Vec<Vec<(usize, &Service)>> = services.iter().map(|service| made_from(configs, &at_path, at, service)).collect();
         let once: HashSet<&str> = made.iter().flat_map(|made| kept(made, "depends_on")).flat_map(|(_, s)| &s.waits_for).filter(|w| w.until_done).map(|w| w.service.as_str()).collect();
-        for (service, made) in services.iter().zip(&made) {
+        // The folder whose code each service runs
+        let homes: Vec<Option<(RepoId, String)>> = made.iter().map(|made| {
+            let named = dockerfile_by_variable(n.world, &at_path, made, &given).and_then(|(repo, path)| Some((repo, path.rsplit_once('/')?.0.to_string())));
+            named.or_else(|| made.iter().find_map(|(_, s)| s.build.as_ref())?.found.clone())
+        }).collect();
+        for ((service, made), home) in services.iter().zip(&made).zip(&homes) {
             let Some(from) = symbol(&service.name) else { continue };
             is_part.extend(made.iter().filter(|(file, _)| *file != at).filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())).copied()));
             // What a service does not say itself comes from the one that it is made from.
             let image = made.iter().find_map(|(_, s)| s.image.as_ref()).map(|(image, _)| image_name(&filled(image, &given))).unwrap_or_default();
             let built = made.iter().map(|(_, s)| *s).find(|s| s.build.is_some());
-            let made_by = built.and_then(|s| s.dockerfile.as_ref()?.found.as_ref());
+            let by_variable = dockerfile_by_variable(n.world, &at_path, made, &given);
+            let made_by = by_variable.as_ref().or(built.and_then(|s| s.dockerfile.as_ref()?.found.as_ref()));
             let target = built.and_then(|s| s.target.as_deref());
             // A name that is there twice is one symbol, and the last one counts, as in Compose.
             facts.insert(from, ServiceFact {
                 symbol: from,
                 image,
                 base: made_by.and_then(|place| base_of(n.world.bases.get(place)?, target)).map(image_name).unwrap_or_default(),
-                home: built.and_then(|s| s.build.as_ref()?.found.clone()),
+                home: home.clone(),
                 recipe: made_by.map(|(repo, path)| (*repo, path.clone(), target.unwrap_or_default().to_string())),
                 runs_once: once.contains(service.name.as_str()),
                 port: kept(made, "ports").iter().flat_map(|(_, s)| &s.ports).find_map(|p| open_port(&filled(p, &given)).map(number_of)),
@@ -262,7 +268,15 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                     let Some(to) = symbol(host) else { continue };
                     // The code of the service that it is made from is its code too.
                     let by = made.iter().filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())));
-                    let read_at = by.filter_map(|owner| settings.read_by.get(&(*owner, settings.setting_of[file][i]))).next().copied();
+                    let read_at = by.filter_map(|owner| settings.read_by.get(&(*owner, settings.setting_of[file][i]))).flatten().copied();
+                    // When all services are built from one folder, only the code in its own part of it counts.
+                    let is_own = |(file, _): &(FileId, Line)| {
+                        let code = &n.world.files[*file];
+                        let holds = |folder: &(RepoId, String)| is_under(code.repo, &code.path, folder);
+                        let deeper = |other: &&(RepoId, String)| home.as_ref().is_some_and(|home| *other != home && is_under(other.0, &other.1, home));
+                        home.as_ref().is_none_or(holds) && !homes.iter().flatten().filter(deeper).any(holds)
+                    };
+                    let read_at = read_at.filter(is_own).min_by_key(|(file, line)| (n.world.files[*file].is_test, *file, *line));
                     let place = (files + file, setting.line);
                     let name = Some(setting.name.clone());
                     uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at });
@@ -332,6 +346,17 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
     let told: Vec<(SymId, SymId)> = uses.keys().filter(|(.., s)| s.is_some()).map(|(a, b, _)| (*a, *b)).collect();
     let uses = uses.into_values().filter(|u| u.setting.is_some() || told.binary_search(&(u.from, u.to)).is_err()).collect();
     (facts.into_values().collect(), uses)
+}
+
+/// The Dockerfile of a service when a variable names it, as `dockerfile: ${DESK_DOCKERFILE}`. Its
+/// folder says which code the service runs.
+fn dockerfile_by_variable(world: &World, at_path: &Places, made: &[(usize, &Service)], given: &StdMap<String, String>) -> Option<(RepoId, String)> {
+    let (file, service) = made.iter().find(|(_, s)| s.build.is_some())?;
+    let place = service.dockerfile.as_ref().filter(|d| d.found.is_none() && d.path.contains('$'))?;
+    let config = &world.configs[*file];
+    let folder = config.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let place = (config.repo, crate::world::clean(&format!("{folder}/{}", filled(&place.path, given))));
+    (at_path.contains_key(&(place.0, place.1.as_str())) || world.bases.contains_key(&place)).then_some(place)
 }
 
 /// Whether a service can be a gateway. One that says no image here may say it in another file.

@@ -14,6 +14,8 @@ const TURN: u32 = 80;
 const CROSSING: u32 = 60;
 const ODD_SIDE: u32 = 120;
 const OFF_MIDDLE: u32 = 3;
+/// What it costs that a part has a second place where lines leave it
+const ANEW: u32 = 100;
 
 const RIGHT: usize = 0;
 const LEFT: usize = 1;
@@ -182,10 +184,11 @@ impl<'a> Board<'a> {
             heap.push(Reverse((price + left, turn, price, cell, way, by)));
             turn += 1;
         };
-        match self.trees.get(&from) {
-            Some(tree) => tree.keys().for_each(|(cell, way)| push(&mut heap, 0, rest(*cell), *cell, *way, None)),
-            None => first.iter().for_each(|(cell, into, price)| push(&mut heap, *price, rest(*cell), *cell, into ^ 1, None)),
-        }
+        let tree = self.trees.get(&from);
+        tree.into_iter().flat_map(BTreeMap::keys).for_each(|(cell, way)| push(&mut heap, 0, rest(*cell), *cell, *way, None));
+        // A later line can also leave the box at a place of its own, when that is much shorter.
+        let anew = if tree.is_some() { ANEW } else { 0 };
+        first.iter().for_each(|(cell, into, price)| push(&mut heap, anew + price, rest(*cell), *cell, into ^ 1, None));
         let mut end = None;
         while let Some(Reverse((_, _, price, cell, way, by))) = heap.pop() {
             if way >= END {
