@@ -742,13 +742,6 @@ impl<'a> Linker<'a> {
         notes.iter_mut().for_each(|note| note.symbol = real(note.symbol));
         notes.sort();
         notes.dedup();
-        // Rust: a function that a mark makes a test, as `#[test]`, and what is written inside it
-        let is_test_function = |s: SymId| {
-            let symbol = &n.symbols[s];
-            let file = &n.world.files[symbol.file];
-            file.lang == Lang::Rust && matches!(symbol.kind, Kind::Function | Kind::Method) && file.module.test_functions.contains(&symbol.line)
-        };
-        let in_test_function = |s: SymId| std::iter::successors(Some(s), |s| n.symbols[*s].parent).any(is_test_function);
         Map {
             services,
             service_uses,
@@ -773,7 +766,7 @@ impl<'a> Linker<'a> {
                     end: s.end,
                     parent: s.parent.map(real),
                     part_of: part_of.get(&id).copied(),
-                    test: !n.world.files[out_file(s.file)].is_test && (n.world.files[s.file].is_test || in_test_function(id)),
+                    test: !n.world.files[out_file(s.file)].is_test && (n.world.files[s.file].is_test || n.in_test_function(id)),
                 })
                 .chain(settings.symbols)
                 .chain(runs.symbols)

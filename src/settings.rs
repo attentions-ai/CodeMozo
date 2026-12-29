@@ -392,7 +392,8 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             proof.extend(read.through.iter().map(inside));
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
-            if let Some(service) = g.service {
+            // A test sets up what it needs by itself, so it says nothing about the service.
+            if let Some(service) = g.service.filter(|_| !code.is_test && !n.in_test_function(read.from)) {
                 out.read_by.entry((service, g.symbol)).or_default().insert((read.file, read.line));
             }
             out.set.insert((code.repo, read.known_as.to_lowercase()));

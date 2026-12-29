@@ -17,6 +17,7 @@ use crate::format::{Command, Format, Place, Service, Setting};
 use crate::names::{Names, SymId};
 use crate::settings::{Followed, image_name, is_under};
 use crate::world::{ConfigFile, FileId, RepoId, World};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap as StdMap};
 
 /// What a service is
@@ -197,6 +198,11 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
         let main = main_files(&config.path).into_iter().flatten().find_map(|path| at_path.get(&(config.repo, path.as_str())).copied());
         override_of.extend(main.map(|main| (main, over)));
     }
+    // Every folder that holds code which is no test
+    let folders = LazyCell::new(|| -> HashSet<(RepoId, &str)> {
+        let code = n.world.files.iter().filter(|f| !f.is_test);
+        code.flat_map(|f| f.path.match_indices('/').map(|(end, _)| (f.repo, &f.path[..end]))).collect()
+    });
     let mut facts: BTreeMap<SymId, ServiceFact> = BTreeMap::new();
     let mut uses: BTreeMap<(SymId, SymId, Option<String>), ServiceUse> = BTreeMap::new();
     let mut is_part: HashSet<SymId> = HashSet::default();
@@ -220,8 +226,22 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
             let named = dockerfile_by_variable(n.world, &at_path, made, &given).and_then(|(repo, path)| Some((repo, path.rsplit_once('/')?.0.to_string())));
             named.or_else(|| made.iter().find_map(|(_, s)| s.build.as_ref())?.found.clone())
         }).collect();
-        for ((service, made), home) in services.iter().zip(&made).zip(&homes) {
+        // What each build is given. When many programs are built from one folder, it says which one.
+        let args: Vec<Vec<String>> = made.iter().map(|made| {
+            let built = made.iter().find(|(_, s)| s.build.is_some());
+            built.map_or_else(Vec::new, |(_, s)| s.args.iter().map(|value| filled(value, &given)).collect())
+        }).collect();
+        for (((service, made), home), arg) in services.iter().zip(&made).zip(&homes).zip(&args) {
             let Some(from) = symbol(&service.name) else { continue };
+            // The folders of its program, as `tools/desk` for `APP: desk`. When no argument names
+            // one, and another service gives the same build something else, its code is not known.
+            let inside = |value: &String| {
+                let (repo, home) = home.as_ref()?;
+                let folder = (*repo, crate::world::clean(&format!("{home}/{value}")));
+                (is_under(*repo, &folder.1, &(*repo, home.clone())) && folders.contains(&(*repo, folder.1.as_str()))).then_some(folder)
+            };
+            let program: Vec<(RepoId, String)> = arg.iter().filter_map(inside).collect();
+            let unknown = program.is_empty() && homes.iter().zip(&args).any(|(other, given)| other == home && given != arg);
             is_part.extend(made.iter().filter(|(file, _)| *file != at).filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())).copied()));
             // What a service does not say itself comes from the one that it is made from.
             let image = made.iter().find_map(|(_, s)| s.image.as_ref()).map(|(image, _)| image_name(&filled(image, &given))).unwrap_or_default();
@@ -274,9 +294,10 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                         let code = &n.world.files[*file];
                         let holds = |folder: &(RepoId, String)| is_under(code.repo, &code.path, folder);
                         let deeper = |other: &&(RepoId, String)| home.as_ref().is_some_and(|home| *other != home && is_under(other.0, &other.1, home));
-                        home.as_ref().is_none_or(holds) && !homes.iter().flatten().filter(deeper).any(holds)
+                        let in_program = !unknown && (program.is_empty() || program.iter().any(holds));
+                        in_program && home.as_ref().is_none_or(holds) && !homes.iter().flatten().filter(deeper).any(holds)
                     };
-                    let read_at = read_at.filter(is_own).min_by_key(|(file, line)| (n.world.files[*file].is_test, *file, *line));
+                    let read_at = read_at.filter(is_own).min();
                     let place = (files + file, setting.line);
                     let name = Some(setting.name.clone());
                     uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at });

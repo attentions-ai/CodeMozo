@@ -30,6 +30,7 @@ fn read(source: &str) -> Config {
                 context: context(service).map(|(folder, _, line)| Place::new(&folder, line)),
                 dockerfile: context(service).map(|(folder, file, line)| Place::new(&format!("{folder}/{file}"), line)),
                 target: service.get("build").and_then(|b| b.get("target")).and_then(Node::text).map(|(t, _)| t.to_lowercase()),
+                args: service.get("build").and_then(|b| b.get("args")).map(|a| settings(a).into_iter().filter_map(|(_, _, value)| value).collect()).unwrap_or_default(),
                 dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
                 mounts: mounts(service),
                 waits_for: waits_for(service),

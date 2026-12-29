@@ -263,6 +263,15 @@ pub fn address<T>(item: &T) -> usize {
 }
 
 impl<'a> Names<'a> {
+    /// Rust: whether this is a function that a mark makes a test, as `#[test]`, or written inside one
+    pub fn in_test_function(&self, symbol: SymId) -> bool {
+        std::iter::successors(Some(symbol), |s| self.symbols[*s].parent).any(|s| {
+            let symbol = &self.symbols[s];
+            let file = &self.world.files[symbol.file];
+            file.lang == Lang::Rust && matches!(symbol.kind, Kind::Function | Kind::Method) && file.module.test_functions.contains(&symbol.line)
+        })
+    }
+
     pub fn new(world: &'a World) -> Self {
         let mut names = Names {
             world,
