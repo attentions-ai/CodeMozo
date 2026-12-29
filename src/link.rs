@@ -631,6 +631,7 @@ impl<'a> Linker<'a> {
         reads.extend(self.settings_classes());
         reads.extend(self.spring_classes());
         let settings = crate::settings::follow(n, &reads, n.world.files.len(), n.symbols.len());
+        let (services, mut service_uses) = crate::services::follow(n, &settings, n.world.files.len());
         crate::timing::step("settings");
         let files = n.world.files.len() + settings.files.len();
         let web = crate::web::follow(n, &self.traffic, answers, &settings.addresses, &settings.set, &settings.operations, files);
@@ -670,6 +671,9 @@ impl<'a> Linker<'a> {
             part_of.insert(n.modules[id], n.modules[to]);
         }
         let out_file = |f: FileId| file_of.get(f).copied().unwrap_or(f);
+        for (file, _) in service_uses.iter_mut().filter_map(|u| u.read_at.as_mut()) {
+            *file = out_file(*file);
+        }
         let real = |s: SymId| part_of.get(&s).copied().unwrap_or(s);
         let mut links: Vec<Link> = self.links.into_values().chain(web.links).collect();
         let (fields, maybe_fields) = crate::responses::follow(n, &links, &web.unresolved, &gives, &self.kept);
@@ -746,6 +750,8 @@ impl<'a> Linker<'a> {
         };
         let in_test_function = |s: SymId| std::iter::successors(Some(s), |s| n.symbols[*s].parent).any(is_test_function);
         Map {
+            services,
+            service_uses,
             repos: n.world.repos.iter().map(|r| r.name.clone()).collect(),
             files: n
                 .world

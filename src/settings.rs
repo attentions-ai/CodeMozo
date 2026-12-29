@@ -117,6 +117,11 @@ pub struct Followed {
     pub asks: Vec<AskAt>,
     /// The symbol of each service, by the number of its config file and its name
     pub services: HashMap<(usize, String), SymId>,
+    /// The symbol of each setting, by the number of its config file and its place there
+    pub setting_of: Vec<Vec<SymId>>,
+    /// The first place where code of a service reads a setting that the service is given, by the
+    /// symbols of the two
+    pub read_by: HashMap<(SymId, SymId), (FileId, Line)>,
 }
 
 /// An operation of a contract, and where it is in the map
@@ -153,6 +158,8 @@ pub struct AskAt {
 /// A setting given to some code, and how that is known
 struct Given {
     symbol: SymId,
+    /// The service that gives it to its code. None for a setting of no service.
+    service: Option<SymId>,
     /// The name as the config file writes it
     name: String,
     /// The folder of the code it counts for
@@ -216,7 +223,7 @@ fn one_home(all: &[(Folder, Vec<Step>)]) -> Option<(Folder, Vec<Step>)> {
 /// The name of an image without its tag or digest, and without Docker Hub's own registry, as
 /// `harbor/signal-api` for `docker.io/harbor/signal-api:1.4`. Empty for a name that a variable
 /// makes, which is not known.
-fn image_name(image: &str) -> String {
+pub fn image_name(image: &str) -> String {
     if image.contains(['$', '{']) {
         return String::new();
     }
@@ -307,9 +314,9 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
     let file_at: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
     // For each repository, the settings it may be given, by name
     let mut given: HashMap<(RepoId, String), Vec<Given>> = HashMap::default();
-    let mut give = |repo: RepoId, under: Folder, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>| {
+    let mut give = |repo: RepoId, under: Folder, s: &Setting, symbol: SymId, why: Vec<Step>, compose: Option<usize>, service: Option<SymId>| {
         let (name, value, under) = (s.name.clone(), s.value.clone(), with_libraries(n, under));
-        given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, name, under, why, value, compose });
+        given.entry((repo, loose(&s.name))).or_default().push(Given { symbol, service, name, under, why, value, compose });
     };
     let images = images(configs, files);
     // The settings of each group, as a ConfigMap, by the repository and the name of the group
@@ -328,12 +335,13 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
         let free = |s: &&Setting| s.service.is_none() && s.group.is_none();
         for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]).filter(|(s, _)| free(s)) {
             let folder = (config.repo, (config.format.spec().home)(&config.path).to_string());
-            give(config.repo, folder, s, symbol, vec![set(s)], None);
+            give(config.repo, folder, s, symbol, vec![set(s)], None, None);
         }
         // A setting of a service counts for the code that the service is built from, and so do
         // the settings of the files that the service reads.
         // A service that only runs an image runs the code that another file builds that image from.
         for service in &config.config.services {
+            let owner = out.services.get(&(at, service.name.clone())).copied();
             let (home, built, compose) = match (&service.build, &service.image) {
                 (Some(build), _) => {
                     let Some(home) = build.found.clone() else { continue };
@@ -348,7 +356,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             };
             for (s, &symbol) in config.config.settings.iter().zip(&setting_of[at]) {
                 if s.service.as_deref() == Some(service.name.as_str()) {
-                    give(home.0, home.clone(), s, symbol, [vec![set(s)], built.clone()].concat(), compose);
+                    give(home.0, home.clone(), s, symbol, [vec![set(s)], built.clone()].concat(), compose, owner);
                 }
             }
             for (group, line) in &service.takes {
@@ -356,7 +364,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 for &(other, i) in groups.get(&(config.repo, group.as_str())).map(Vec::as_slice).unwrap_or_default() {
                     let s = &configs[other].config.settings[i];
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, home.clone(), s, setting_of[other][i], [vec![set, takes.clone()], built.clone()].concat(), None);
+                    give(home.0, home.clone(), s, setting_of[other][i], [vec![set, takes.clone()], built.clone()].concat(), None, owner);
                 }
             }
             for env_file in &service.env_files {
@@ -364,7 +372,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
                 let named = Step { file, line: env_file.line, what: "the service reads this file of settings" };
                 for (s, &symbol) in configs[other].config.settings.iter().zip(&setting_of[other]).filter(|(s, _)| s.service.is_none()) {
                     let set = Step { file: files + other, line: s.line, what: "the setting is given here" };
-                    give(home.0, home.clone(), s, symbol, [vec![set, named.clone()], built.clone()].concat(), compose);
+                    give(home.0, home.clone(), s, symbol, [vec![set, named.clone()], built.clone()].concat(), compose, owner);
                 }
             }
         }
@@ -384,6 +392,10 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             proof.extend(read.through.iter().map(inside));
             proof.extend(g.why.iter().cloned());
             out.links.push(Link { from: read.from, to: g.symbol, kind: LinkKind::Setting, line: read.line, likely: false, proof });
+            if let Some(service) = g.service {
+                let place = (read.file, read.line);
+                out.read_by.entry((service, g.symbol)).and_modify(|first| *first = place.min(*first)).or_insert(place);
+            }
             out.set.insert((code.repo, read.known_as.to_lowercase()));
             if let Some(value) = g.value.as_ref().filter(|v| v.contains("://")) {
                 let service = g.compose.and_then(|c| named_service(n, c, files + c, value));
@@ -392,6 +404,7 @@ pub fn follow(n: &Names, reads: &BTreeSet<Read>, files: usize, symbols: usize) -
             }
         }
     }
+    out.setting_of = setting_of;
     out
 }
 

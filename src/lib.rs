@@ -35,6 +35,7 @@ pub mod runs;
 pub mod score;
 pub mod search;
 pub mod secrets;
+pub mod services;
 pub mod settings;
 pub mod signature;
 pub mod status;

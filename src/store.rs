@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 /// Goes up whenever the tables change. An older file must be made again.
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 
 /// The name of the map when nobody gives another
 pub const FILE: &str = "codemozo.db";
@@ -91,6 +91,25 @@ CREATE TABLE alias (symbol INTEGER NOT NULL REFERENCES symbol, name TEXT NOT NUL
 CREATE TABLE test_symbol (symbol INTEGER PRIMARY KEY REFERENCES symbol);
 -- Text that `search` reads: the first line of a comment, and the route that a function serves
 CREATE TABLE note (symbol INTEGER NOT NULL REFERENCES symbol, kind TEXT NOT NULL, text TEXT NOT NULL);
+-- What each service of a Docker Compose file is, and which one uses which. The value of a setting is never kept.
+CREATE TABLE service (
+    symbol INTEGER PRIMARY KEY REFERENCES symbol,
+    image TEXT NOT NULL,
+    base TEXT NOT NULL,
+    home_repository INTEGER REFERENCES repository,
+    home_path TEXT,
+    runs_once INTEGER NOT NULL,
+    port TEXT
+);
+CREATE TABLE service_use (
+    from_symbol INTEGER NOT NULL REFERENCES symbol,
+    to_symbol INTEGER NOT NULL REFERENCES symbol,
+    file INTEGER NOT NULL REFERENCES file,
+    line INTEGER NOT NULL,
+    setting TEXT,
+    read_file INTEGER REFERENCES file,
+    read_line INTEGER
+);
 CREATE TABLE made (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE root (repository INTEGER PRIMARY KEY REFERENCES repository, path TEXT NOT NULL);
 CREATE TABLE source (
@@ -238,6 +257,16 @@ fn write(map: &Map, new: &Path) -> Result<()> {
         let mut add = tx.prepare("INSERT INTO note VALUES (?, ?, ?)")?;
         for note in &map.notes {
             add.execute(params![number(note.symbol), note.kind, note.text])?;
+        }
+        let mut add = tx.prepare("INSERT INTO service VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+        for s in &map.services {
+            let (repo, path) = s.home.as_ref().map(|(repo, path)| (*repo as i64, path)).unzip();
+            add.execute(params![number(s.symbol), s.image, s.base, repo, path, s.runs_once, s.port])?;
+        }
+        let mut add = tx.prepare("INSERT INTO service_use VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+        for u in &map.service_uses {
+            let (read_file, read_line) = u.read_at.map(|(file, line)| (file_number(file), line)).unzip();
+            add.execute(params![number(u.from), number(u.to), file_number(u.place.0), u.place.1, u.setting, read_file, read_line])?;
         }
         // When the map was made, from what, and how each file was then
         let mut add = tx.prepare("INSERT INTO made VALUES (?, ?)")?;
@@ -519,6 +548,8 @@ mod tests {
             symbols[0].parent = Some(count);
         }
         Map {
+            services: Vec::new(),
+            service_uses: Vec::new(),
             repos: vec!["harbor".to_string()],
             files: vec![MapFile { repo: 0, path: "berths.go".to_string(), is_test: false, has_errors: false, part: false, kind: "Go" }],
             symbols,
