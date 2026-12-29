@@ -1,7 +1,7 @@
 //! The systems that Docker Compose files describe: which service uses which, with its proof, and
 //! how they are drawn.
 
-use codemozo::architecture::{End, System, Tile, entrances, plan, systems};
+use codemozo::architecture::{End, Picture, Place, Plan, System, Tile, crossings, draw, entrances, plan, systems};
 use codemozo::ask::Answers;
 use codemozo::breaks::Graph;
 use codemozo::{link, store, view, world};
@@ -210,7 +210,8 @@ fn short(parts: &str, uses: &str) -> System {
             compose += &format!("      {to}:\n        condition: {}\n", if once { "service_completed_successfully" } else { "service_started" });
         }
     }
-    let test = format!("short-{:x}", parts.bytes().chain(uses.bytes()).fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let test = format!("short-{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let map = system(&[("compose.yaml", &compose)], &test);
     systems(&map.db).unwrap().remove(0)
 }
@@ -739,6 +740,208 @@ fn what_a_service_takes_back() {
 
 /// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them, and
 /// writes each as JSON into the folder `CODEMOZO_JSON`
+// ---------- the drawing ----------
+
+/// 40 parts with 90 uses, in no order that helps the drawing
+fn crowd() -> System {
+    let name = |n: usize| if n % 9 == 4 { format!("p{n}=redis") } else if n % 13 == 0 { format!("p{n}!") } else { format!("p{n}") };
+    let parts: Vec<String> = (0..40).map(name).collect();
+    let mut uses = std::collections::BTreeSet::new();
+    let mut number = 1u32;
+    while uses.len() < 90 {
+        number = number.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let (a, b) = (number / 65_536 % 40, number / 4_194_304 % 40);
+        if a % 9 != 4 && a != b {
+            uses.insert(format!("p{a}>p{b}"));
+        }
+    }
+    short(&parts.join(" "), &uses.into_iter().collect::<Vec<_>>().join(" "))
+}
+
+/// Systems of every size and shape, each with the plan from each of its entrances
+fn drawings() -> &'static [(System, Plan, Picture)] {
+    static ALL: std::sync::OnceLock<Vec<(System, Plan, Picture)>> = std::sync::OnceLock::new();
+    ALL.get_or_init(make_drawings)
+}
+
+fn make_drawings() -> Vec<(System, Plan, Picture)> {
+    let all = [
+        short("a b", "a>b"),
+        short("a b c", ""),
+        short("tide-db=postgres ropes=redis", ""),
+        short("a! b c d e f g h i j k log", "a>log b>log c>log d>log e>log a>b"),
+        short("desk! a b c d e f g", "desk>a desk>b desk>c desk>d desk>e desk>f desk>g"),
+        short("door! desk pay rope lamp bell far=redis lone", "door>desk desk>pay desk>rope pay>lamp pay>bell bell>far"),
+        short("door! desk pay rope bell lamp=postgres admin! setup.", "door>desk desk>pay door>rope desk>rope pay>rope pay>lamp rope>lamp rope>bell admin>desk setup>lamp pay>door"),
+        crowd(),
+    ];
+    let one = |s: System| {
+        let starts = entrances(&s);
+        starts.into_iter().map(move |start| (s.clone(), plan(&s, start), draw(&plan(&s, start)))).collect::<Vec<_>>()
+    };
+    all.into_iter().flat_map(one).collect()
+}
+
+fn overlap(a: &Place, b: &Place) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// The boxes that no line may go through: the main path, the groups, and the strip
+fn solid(plan: &Plan, picture: &Picture) -> Vec<(End, Place)> {
+    picture.boxes.iter().filter(|(end, _)| matches!(end, End::Group(_)) || matches!(end, End::Part(p) if plan.main.contains(p))).copied().collect()
+}
+
+#[test]
+fn every_part_that_is_shown_has_one_box() {
+    for (s, plan, picture) in drawings() {
+        let mut boxes: Vec<End> = picture.boxes.iter().map(|(end, _)| *end).collect();
+        boxes.sort();
+        let shown = plan.main.iter().chain(&plan.strip).chain(plan.groups.iter().flat_map(|g| &g.parts));
+        let mut want: Vec<End> = shown.map(|p| End::Part(*p)).chain((0..plan.groups.len()).map(End::Group)).collect();
+        want.sort();
+        assert_eq!(boxes, want, "{} parts", s.parts.len());
+        for (_, b) in &picture.boxes {
+            assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= picture.width && b.y + b.h <= picture.height, "{b:?} is outside");
+        }
+        for (x, y) in picture.lines.iter().flat_map(|l| &l.points) {
+            assert!((0..=picture.width).contains(x) && (0..=picture.height).contains(y), "a line goes outside");
+        }
+    }
+}
+
+#[test]
+fn no_box_lies_on_another() {
+    for (_, plan, picture) in drawings() {
+        let mut solid: Vec<Place> = solid(plan, picture).into_iter().map(|(_, b)| b).collect();
+        solid.extend(picture.strip);
+        solid.push(picture.person);
+        for (i, a) in solid.iter().enumerate() {
+            assert!(solid[..i].iter().all(|b| !overlap(a, b)), "{a:?}");
+        }
+        let at = |end: End| picture.boxes.iter().find(|(e, _)| *e == end).unwrap().1;
+        for (g, group) in plan.groups.iter().enumerate() {
+            let frame = at(End::Group(g));
+            let cards: Vec<Place> = group.parts.iter().map(|p| at(End::Part(*p))).collect();
+            for (i, card) in cards.iter().enumerate() {
+                assert!(card.x >= frame.x && card.y >= frame.y && card.x + card.w <= frame.x + frame.w && card.y + card.h <= frame.y + frame.h);
+                assert!(cards[..i].iter().all(|b| !overlap(card, b)));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_line_goes_through_a_box() {
+    for (_, plan, picture) in drawings() {
+        let mut solid: Vec<Place> = solid(plan, picture).into_iter().map(|(_, b)| b).collect();
+        solid.extend(picture.strip);
+        solid.push(picture.person);
+        for line in &picture.lines {
+            assert!(line.points.len() > 1);
+            for (a, b) in line.points.iter().zip(&line.points[1..]) {
+                assert!(a.0 == b.0 || a.1 == b.1, "a line is not straight: {a:?} {b:?}");
+                let way = Place { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() };
+                assert!(solid.iter().all(|s| !overlap(&way, s)), "{way:?} goes through a box");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_begins_and_ends_at_its_boxes() {
+    for (_, plan, picture) in drawings() {
+        // A card in a group is reached at the edge of the group.
+        let solid = solid(plan, picture);
+        let frame = |end: End| match end {
+            End::Part(p) if !plan.main.contains(&p) => End::Group(plan.groups.iter().position(|g| g.parts.contains(&p)).unwrap()),
+            end => end,
+        };
+        let edge = |end: End, (x, y): (i32, i32)| {
+            let b = solid.iter().find(|(e, _)| *e == frame(end)).unwrap().1;
+            let (across, down) = (x == b.x || x == b.x + b.w, y == b.y || y == b.y + b.h);
+            across && (b.y..=b.y + b.h).contains(&y) || down && (b.x..=b.x + b.w).contains(&x)
+        };
+        for line in &picture.lines {
+            let (from, to) = match line.line {
+                Some(l) => (plan.lines[l].from, plan.lines[l].to),
+                None => continue,
+            };
+            assert!(edge(from, line.points[0]) && edge(to, line.points[line.points.len() - 1]), "{from:?} {to:?} {:?}", line.points);
+        }
+    }
+}
+
+#[test]
+fn every_line_is_drawn_or_counted() {
+    for (_, plan, picture) in drawings() {
+        let drawn: std::collections::BTreeSet<usize> = picture.lines.iter().filter_map(|l| l.line).collect();
+        assert_eq!(drawn.len() + picture.left_out, plan.lines.len());
+        // The steps of the main path are always there.
+        assert_eq!(picture.lines.iter().filter(|l| l.line.is_none()).count(), plan.main.len() - 1);
+    }
+}
+
+#[test]
+fn at_most_one_crossing_for_three_lines() {
+    for (s, _, picture) in drawings() {
+        assert!(crossings(picture) * 3 <= picture.lines.len(), "{} of {} lines in a system of {} parts", crossings(picture), picture.lines.len(), s.parts.len());
+    }
+}
+
+/// Lines of two parts that lie on each other look like one line, which says something untrue.
+#[test]
+fn lines_of_two_parts_never_run_together() {
+    for (_, plan, picture) in drawings() {
+        let from = |line: &codemozo::architecture::Drawn, at: usize| line.line.map_or(format!("step {at}"), |l| format!("{:?}", plan.lines[l].from));
+        let ways: Vec<(String, Place)> = picture.lines.iter().enumerate().flat_map(|(at, l)| {
+            let name = from(l, at);
+            l.points.iter().zip(&l.points[1..]).map(move |(a, b)| {
+                (name.clone(), Place { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() })
+            }).collect::<Vec<_>>()
+        }).collect();
+        for (i, (one, a)) in ways.iter().enumerate() {
+            for (other, b) in ways[..i].iter().filter(|(other, _)| other != one && !other.starts_with("step") && !one.starts_with("step")) {
+                let flat = a.h == 0 && b.h == 0 && a.y == b.y && a.x < b.x + b.w && b.x < a.x + a.w;
+                let tall = a.w == 0 && b.w == 0 && a.x == b.x && a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(!flat && !tall, "{one} and {other} run together: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_plan_gives_the_same_picture() {
+    let s = crowd();
+    let plan = plan(&s, entrances(&s)[0]);
+    assert_eq!(format!("{:?}", draw(&plan)), format!("{:?}", draw(&plan)));
+}
+
+/// A card in a group has its place for a line at the left and at the right, and more than one line can end there.
+#[test]
+fn a_card_can_have_many_lines() {
+    let s = short("a! b=redis c=redis d! e! f! g", "a>g a>c d>c e>c g>c f>b");
+    let plan = plan(&s, entrances(&s)[0]);
+    let card = End::Part(s.parts.iter().position(|p| p.name == "c").unwrap());
+    assert!(plan.lines.iter().filter(|l| l.to == card).count() > 2, "{:?}", plan.lines);
+    assert_eq!(draw(&plan).left_out, 0);
+}
+
+/// With few uses there is room for all of them.
+#[test]
+fn a_small_system_shows_all_its_uses() {
+    let s = short("vote! result! worker redis=redis db=postgres", "vote>redis worker>redis worker>db result>db vote>db");
+    let plan = plan(&s, entrances(&s)[0]);
+    for u in &s.uses {
+        let holds = |e: &End, p: usize| match e {
+            End::Part(q) => *q == p,
+            End::Group(g) => plan.groups[*g].parts.contains(&p),
+        };
+        let step = plan.main.windows(2).any(|w| w == [u.from, u.to]);
+        assert!(step || plan.lines.iter().any(|l| holds(&l.from, u.from) && holds(&l.to, u.to)), "{} > {}", s.parts[u.from].name, s.parts[u.to].name);
+    }
+    assert_eq!(draw(&plan).left_out, 0);
+}
+
 #[test]
 #[ignore = "reads projects that are not part of this repository"]
 fn plans() {
@@ -748,6 +951,10 @@ fn plans() {
         for s in systems(made.as_ref().map(|m| &m.db).or(kept.as_ref()).unwrap()).unwrap().iter().take(3) {
             let (main, groups) = planned(s);
             let plan = plan(s, entrances(s)[0]);
+            let begin = std::time::Instant::now();
+            let picture = draw(&plan);
+            println!("DRAWN {} {}: {}x{}, {} lines, {} left out, {} crossings, {} ms", s.repository, s.path, picture.width, picture.height, picture.lines.len(),
+                picture.left_out, crossings(&picture), begin.elapsed().as_millis());
             println!("{} {}: {} services, {} parts, {} uses\n  main {main:?}\n  strip {:?}, lines {}", s.repository, s.path, s.services, s.parts.len(), s.uses.len(),
                 plan.strip.iter().map(|p| &s.parts[*p].name).collect::<Vec<_>>(), plan.lines.len());
             for (title, parts) in groups {
@@ -764,6 +971,11 @@ fn plans() {
                     "parts": s.parts.iter().map(part).collect::<Vec<_>>(),
                     "uses": s.uses.iter().map(|u| (u.from, u.to, u.in_code)).collect::<Vec<_>>(),
                     "main": plan.main, "strip": plan.strip,
+                    "picture": {
+                        "size": [picture.width, picture.height], "left_out": picture.left_out,
+                        "boxes": picture.boxes.iter().map(|(e, b)| (end(e), [b.x, b.y, b.w, b.h])).collect::<Vec<_>>(),
+                        "lines": picture.lines.iter().map(|l| (l.line, &l.points)).collect::<Vec<_>>(),
+                    },
                     "groups": plan.groups.iter().map(|g| serde_json::json!({ "title": g.title, "look": format!("{:?}", g.look), "parts": g.parts, "more": g.more })).collect::<Vec<_>>(),
                     "lines": plan.lines.iter().map(|l| serde_json::json!({ "from": end(&l.from), "to": end(&l.to), "whole": l.whole, "in_code": l.in_code })).collect::<Vec<_>>(),
                 });
