@@ -168,9 +168,9 @@ fn a_password_in_an_address_is_not_kept() {
     assert!(!view::page(&map.db).unwrap().contains("harbor-5501"), "the page holds the password");
 }
 
-/// The uses between services are kept apart from the links, so no answer changes.
+/// The uses between services are kept apart from the links, so no answer about the code holds them.
 #[test]
-fn breaks_answers_as_before() {
+fn breaks_does_not_know_the_uses() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/worlds/harbor");
     let map = map_of(&folder, "before");
     let count: i64 = map.db.query_row("SELECT COUNT(*) FROM service_use", [], |r| r.get(0)).unwrap();
@@ -180,7 +180,6 @@ fn breaks_answers_as_before() {
     let graph = Graph::load(&map.db).unwrap();
     let service: usize = map.db.query_row("SELECT to_symbol FROM service_use LIMIT 1", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
     let answer = serde_json::to_string(&graph.breaks(&map.db, service).unwrap()).unwrap();
-    map.file.0.exists().then_some(()).unwrap();
     let copy = Gone(map.file.0.with_extension("copy.db"));
     std::fs::copy(&map.file.0, &copy.0).unwrap();
     Connection::open(&copy.0).unwrap().execute_batch("DELETE FROM service_use; DELETE FROM service;").unwrap();
@@ -385,6 +384,130 @@ fn the_language_of_a_service() {
     let s = systems(&system(&files, "language").db).unwrap().remove(0);
     let tiles: Vec<(&str, &Tile)> = s.parts.iter().map(|p| (p.name.as_str(), &p.tile)).collect();
     assert_eq!(tiles, [("all", &Tile::Plain), ("desk", &Tile::Language("Python".into())), ("web", &Tile::Language("TypeScript".into()))]);
+}
+
+// ---------- odd files ----------
+
+fn ports(map: &Map) -> Vec<Option<String>> {
+    map.db.prepare("SELECT port FROM service ORDER BY symbol").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// A name that is there twice is one symbol of the map, and must not stop the index.
+#[test]
+fn a_service_named_twice() {
+    let twice = "services:\n  bell:\n    image: harbor/bell\n  bell:\n    image: redis\n  desk:\n    image: harbor/desk\n";
+    let documents = "services:\n  bell:\n    image: harbor/bell\n---\nservices:\n  bell:\n    image: redis\n  desk:\n    image: harbor/desk\n";
+    let template = "services:\n  {{ harbor.door }}:\n    image: harbor/bell\n  {{ harbor.desk }}:\n    image: harbor/desk\n";
+    for (at, text) in [twice, documents, template].into_iter().enumerate() {
+        let map = system(&[("compose.yaml", text)], &format!("twice-{at}"));
+        let count = |sql: &str| map.db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(count("SELECT COUNT(*) FROM service") <= 2, "{text}");
+        systems(&map.db).unwrap();
+    }
+}
+
+/// Neither brackets that are never closed nor variables that make a huge text may cost much.
+#[test]
+fn a_huge_value_ends_quickly() {
+    let start = std::time::Instant::now();
+    let open = "${".repeat(100_000);
+    system(&[("compose.yaml", &desk(&format!("      BELL_ADDR: \"{open}\"\n")))], "open");
+    let many = "$A".repeat(20_000);
+    let env = format!("A={}\n", "x".repeat(20_000));
+    system(&[("compose.yaml", &desk(&format!("      BELL_ADDR: \"{many}\"\n"))), (".env", &env)], "many");
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// What is open to others is only known after the variables are filled in.
+#[test]
+fn a_port_with_its_address_in_a_variable() {
+    for (at, (port, env, open)) in [
+        ("\"${BIND:-127.0.0.1}:8300:80\"", "", None),
+        ("\"${BIND}:8300:80\"", "BIND=127.0.0.1\n", None),
+        ("{target: 80, published: 8300, host_ip: \"${BIND}\"}", "BIND=127.0.0.1\n", None),
+        ("\"${BIND}:80\"", "BIND=127.0.0.1:8300\n", None),
+        ("\"${BIND}:8300:80\"", "BIND=0.0.0.0\n", Some("8300")),
+        ("\"8300-8310:80-90\"", "", Some("8300-8310")),
+        // It is open, but the number is not known. A value that is no port is not kept.
+        ("\"${BIND}:80\"", "", Some("")),
+        ("\"${BIND}:80\"", "BIND=harbor-5501\n", Some("")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("services:\n  door:\n    image: harbor/door\n    ports: [{port}]\n");
+        let map = system(&[("compose.yaml", &text), (".env", env)], &format!("bind-{at}"));
+        assert_eq!(ports(&map), [open.map(String::from)], "{port} {env}");
+    }
+}
+
+#[test]
+fn the_stage_that_a_service_is_built_to() {
+    let compose = "services:\n  api:\n    build: {context: ., target: api}\n    ports: [\"80:80\"]\n  store:\n    build: {context: ., target: store}\n  last:\n    build: .\n  first:\n    build: {context: ., target: \"0\"}\n";
+    let file = "FROM node:22 AS api\nFROM postgres:16 AS store\nFROM redis:7\n";
+    let map = system(&[("compose.yaml", compose), ("Dockerfile", file)], "stage");
+    let s = systems(&map.db).unwrap().remove(0);
+    let say: Vec<(&str, &str)> = s.parts.iter().map(|p| (p.name.as_str(), p.say.as_str())).collect();
+    assert_eq!(say, [("api", "built here"), ("first", "built here"), ("last", "Redis"), ("store", "PostgreSQL")]);
+}
+
+/// One Dockerfile can hold several programs, each in a stage of its own.
+#[test]
+fn other_stages_are_not_one_card() {
+    let build = |target: &str| format!("  {target}:\n    build: {{context: ., target: {target}}}\n");
+    let compose = format!("services:\n{}{}{}", build("web"), build("api"), build("cron"));
+    let file = "FROM node AS web\nFROM node AS api\nFROM node AS cron\n";
+    let s = systems(&system(&[("compose.yaml", &compose), ("Dockerfile", file)], "stages").db).unwrap().remove(0);
+    assert_eq!(s.parts.len(), 3);
+    let same = compose.replace("target: api", "target: web").replace("target: cron", "target: web");
+    let s = systems(&system(&[("compose.yaml", &same), ("Dockerfile", file)], "same-stage").db).unwrap().remove(0);
+    assert_eq!(s.parts.len(), 1);
+}
+
+/// Each part has one place, also when nearly everybody uses everybody.
+#[test]
+fn nobody_is_drawn_twice() {
+    for names in ["abcdef", "abcdefgh"] {
+        let all: Vec<String> = names.chars().flat_map(|a| names.chars().filter(move |b| *b != a).map(move |b| format!("{a}>{b}"))).collect();
+        let open: Vec<String> = names.chars().map(|a| format!("{a}!")).collect();
+        let s = short(&open.join(" "), &all.join(" "));
+        for start in entrances(&s) {
+            let plan = plan(&s, start);
+            let mut found: Vec<usize> = plan.main.iter().chain(&plan.strip).copied().chain(plan.groups.iter().flat_map(|g| g.parts.iter().chain(&g.more).copied())).collect();
+            found.sort_unstable();
+            assert_eq!(found, (0..names.len()).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// `bell` has a caller, though it is one that runs only once.
+#[test]
+fn a_part_that_only_a_job_uses_has_a_caller() {
+    let s = short("desk! setup. bell rope", "desk>setup setup>bell");
+    let (_, groups) = planned(&s);
+    assert_eq!(group(&groups, "Used only at the start"), ["bell"]);
+    assert_eq!(group(&groups, "No caller found"), ["rope"]);
+}
+
+/// In Compose a later settings file comes before an earlier one.
+#[test]
+fn the_last_settings_file_wins() {
+    let compose = format!("services:\n  desk:\n    build: ./desk\n    env_file: [a.env, b.env]\n  lamp:\n    image: harbor/lamp\n{BELL}");
+    let map = system(&[("compose.yaml", &compose), ("a.env", "L_ADDR=lamp:1\n"), ("b.env", "L_ADDR=bell:1\n")], "last");
+    assert_eq!(uses(&map), ["desk > bell L_ADDR b.env:1"]);
+}
+
+/// Each of these names a service and is no use of it.
+#[test]
+fn settings_that_are_no_use() {
+    for (at, setting) in ["BELL_IMAGE: bell:7", "ADMIN: ops@bell", "GHOST_THEME: bell", "ALLOWED_HOSTS: bell", "CORS_ORIGINS: http://bell:3000", "DB_URL: Server=far;User=bell"].into_iter().enumerate() {
+        let map = system(&[("compose.yaml", &desk(&format!("      {setting}\n")))], &format!("no-use-{at}"));
+        assert!(uses(&map).is_empty(), "{setting}: {:?}", uses(&map));
+    }
+    for (at, setting) in ["DB_URL: \"postgres://sam:${PW:?missing}@bell:5432/x\"", "PGHOST: bell", "DB_URL: Server=bell;User=sam", "BELL_HOST_1: bell", "IMAGE_BELL_HOST: bell"].into_iter().enumerate() {
+        let map = system(&[("compose.yaml", &desk(&format!("      {setting}\n")))], &format!("use-{at}"));
+        assert_eq!(uses(&map).len(), 1, "{setting}");
+    }
 }
 
 /// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them

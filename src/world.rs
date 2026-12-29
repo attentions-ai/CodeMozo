@@ -36,8 +36,9 @@ pub struct World {
     pub lists: Vec<List>,
     /// Files of the formats that say how code runs, as `.env` and Docker Compose
     pub configs: Vec<ConfigFile>,
-    /// The image that each Dockerfile starts from, by its repository and its path there
-    pub bases: HashMap<(RepoId, String), String>,
+    /// The stages of each Dockerfile and the images that they start from, by its repository and
+    /// its path there
+    pub bases: HashMap<(RepoId, String), Vec<(Option<String>, Option<String>)>>,
     /// Where each repository is on the disk
     pub roots: Vec<PathBuf>,
     /// Every file that the map can depend on, as it was when it was read
@@ -445,8 +446,9 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
             let read = |format: Format| Some((format, (format.spec().read)(text))).filter(|(_, c)| *c != Config::default());
             let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
             // What an image starts from belongs to the services built from it. It makes no file of the map.
-            if let Some(base) = config.base.take() {
-                world.bases.insert((repo, inside.clone()), base);
+            let bases = std::mem::take(&mut config.bases);
+            if !bases.is_empty() {
+                world.bases.insert((repo, inside.clone()), bases);
                 if config == Config::default() {
                     continue;
                 }

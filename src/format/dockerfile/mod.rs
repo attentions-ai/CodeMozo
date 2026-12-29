@@ -138,7 +138,7 @@ fn read(source: &str) -> Config {
     }
     // The stage that runs is the last one, with each stage that it starts from.
     let mut settings = Vec::new();
-    let base = stages.last().and_then(|s| s.base.clone());
+    let bases = stages.iter().map(|s| (s.alias.clone(), s.base.clone())).collect();
     let mut at = stages.len().checked_sub(1);
     let mut seen = Vec::new();
     while let Some(i) = at.filter(|i| !seen.contains(i)) {
@@ -170,7 +170,7 @@ fn read(source: &str) -> Config {
     // A stage that starts from another one has the same `ENTRYPOINT` and `CMD` until it sets its own.
     commands.sort_by(|a, b| (a.line, &a.name, a.entry.is_some()).cmp(&(b.line, &b.name, b.entry.is_some())));
     commands.dedup_by(|a, b| (a.line, &a.name) == (b.line, &b.name));
-    Config { settings, commands, image, base, stages: named, ..Config::default() }
+    Config { settings, commands, image, bases, stages: named, ..Config::default() }
 }
 
 /// A path of the image, whole: `app` in the folder `/srv` is `/srv/app`
@@ -255,7 +255,7 @@ mod tests {
             ("ARG STORE\nFROM $STORE\n", None),
             ("# nothing\n", None),
         ] {
-            assert_eq!(read(text).base.as_deref(), base, "{text}");
+            assert_eq!(read(text).bases.last().and_then(|(_, b)| b.as_deref()), base, "{text}");
         }
     }
 

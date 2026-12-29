@@ -135,9 +135,10 @@ pub struct Config {
     pub image: Option<Image>,
     /// The image of each stage that has a name, as `FROM python AS tidy`, which a build can ask for
     pub stages: Vec<(String, Image)>,
-    /// The image of another file or registry that the built image starts from, without its tag, as
-    /// `postgres` for `FROM postgres:16`
-    pub base: Option<String>,
+    /// Each stage of a Dockerfile, in order: its name, and the image of a registry that it starts
+    /// from, without the tag, as `postgres` for `FROM postgres:16`. None when a variable without a
+    /// value names the image.
+    pub bases: Vec<(Option<String>, Option<String>)>,
     /// The folder that a build writes, and the folder of the source that it is made from
     pub made: Option<Made>,
     /// The paths of a contract that another file writes. The world reads that file, because only it
@@ -356,8 +357,8 @@ pub struct Service {
     pub mounts: Vec<(Place, String)>,
     /// The services that it waits for before it starts, as Compose's `depends_on`
     pub waits_for: Vec<Wait>,
-    /// The first port that other computers can reach it by, as the file writes it, and its line
-    pub open_port: Option<(String, Line)>,
+    /// The ports that it opens, in the short form of Compose, as `127.0.0.1:8300:80`
+    pub ports: Vec<String>,
 }
 
 /// A service that another one waits for

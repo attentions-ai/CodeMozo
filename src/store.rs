@@ -261,7 +261,7 @@ fn write(map: &Map, new: &Path) -> Result<()> {
         }
         let mut add = tx.prepare("INSERT INTO service VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?;
         for s in &map.services {
-            let recipe = s.recipe.as_ref().map(|(repo, path)| format!("{}/{path}", map.repos[*repo]));
+            let recipe = s.recipe.as_ref().map(|(repo, path, stage)| format!("{}/{path} {stage}", map.repos[*repo]));
             let (repo, path) = s.home.as_ref().map(|(repo, path)| (*repo as i64, path)).unzip();
             add.execute(params![number(s.symbol), s.image, s.base, repo, path, recipe, s.runs_once, s.port])?;
         }

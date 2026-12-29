@@ -342,9 +342,15 @@ impl Ways {
             into[u.to].push(u.from);
         }
         let is_data = |p: usize| matches!(parts[p].tile, Tile::Store | Tile::Queue);
-        let (busy, strip): (Vec<usize>, Vec<usize>) = (0..count).filter(|p| into[*p].len() >= FEWEST_USERS && into[*p].len() * 3 > count).partition(|p| is_data(*p));
+        let (busy, mut strip): (Vec<usize>, Vec<usize>) = (0..count).filter(|p| into[*p].len() >= FEWEST_USERS && into[*p].len() * 3 > count).partition(|p| is_data(*p));
         let data: Vec<usize> = (0..count).filter(|p| is_data(*p)).collect();
-        let free = (0..count).filter(|p| !strip.contains(p) && !is_data(*p) && !parts[*p].runs_once).collect();
+        let can_lead = |strip: &[usize]| -> Vec<usize> { (0..count).filter(|p| !strip.contains(p) && !is_data(*p) && !parts[*p].runs_once).collect() };
+        let mut free = can_lead(&strip);
+        // Where everything uses everything, no part stands out, and one of them must lead the path.
+        if free.is_empty() {
+            strip.clear();
+            free = can_lead(&strip);
+        }
         Ways { out, into, strip, busy, data, free }
     }
 
@@ -379,7 +385,7 @@ pub fn entrances(system: &System) -> Vec<usize> {
     let ways = Ways::of(system);
     let mut open: Vec<usize> = ways.free.iter().copied().filter(|p| system.parts[*p].port.is_some()).collect();
     let weigh = |p: usize| (ways.reach(p), ways.seen(p).len(), ways.into[p].len());
-    open.sort_by_key(|p| (std::cmp::Reverse(weigh(*p)), *p));
+    open.sort_by_cached_key(|p| (std::cmp::Reverse(weigh(*p)), *p));
     open.truncate(MOST_ENTRANCES);
     if open.is_empty() {
         let uncalled = ways.free.iter().copied().filter(|p| ways.into[*p].is_empty());
@@ -427,7 +433,8 @@ pub fn plan(system: &System, start: usize) -> Plan {
         };
         add(title, Look::Used, &mut left, &|p| users(p) == same);
     }
-    add("No caller found".into(), Look::Alone, &mut left, &|p| ways.into[p].is_empty());
+    add("No caller found".into(), Look::Alone, &mut left, &|p| parts[p].used_by == 0);
+    add("Used only at the start".into(), Look::Used, &mut left, &|p| ways.into[p].is_empty());
     for same in left.iter().map(|p| ways.into[*p].clone()).collect::<BTreeSet<_>>() {
         let title = if let [one] = same.as_slice() { format!("Used by {}", name(*one)) } else { "Further in".to_string() };
         add(title, Look::Used, &mut left, &|p| ways.into[p] == same);

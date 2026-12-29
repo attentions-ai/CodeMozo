@@ -10,7 +10,8 @@
 //! The value of a setting may hold a password. It is only looked at here, and never kept.
 
 use crate::facts::Line;
-use crate::fast::HashMap;
+use crate::fast::{HashMap, HashSet};
+use crate::format::compose::open_port;
 use crate::format::{Format, Setting};
 use crate::names::{Names, SymId};
 use crate::settings::{Followed, image_name};
@@ -27,8 +28,9 @@ pub struct ServiceFact {
     pub base: String,
     /// The folder of the code that it is built from
     pub home: Option<(RepoId, String)>,
-    /// The Dockerfile that it is built with, by its repository and its path there
-    pub recipe: Option<(RepoId, String)>,
+    /// The Dockerfile that it is built with, by its repository and its path there, and the stage of
+    /// it, which is empty for the last one
+    pub recipe: Option<(RepoId, String, String)>,
     /// Another service waits until it has done its work and ended
     pub runs_once: bool,
     /// The port that other computers can reach it by. Empty when it has one, but the number is not known.
@@ -51,24 +53,28 @@ pub struct ServiceUse {
 /// How often a variable may stand for another one
 const MOST_ROUNDS: usize = 6;
 
-/// The longest text that variables may make. A few of them can name each other into any size.
-const LONGEST: usize = 10_000;
+/// The longest text that variables are filled into, and that they may make. A few of them can name
+/// each other into any size. No address is that long.
+const LONGEST: usize = 4_000;
 
 /// The text with the variables of Compose filled in: `$X`, `${X}` and `${X:-other}`. One without a
 /// value stays as it is written.
 pub fn filled(text: &str, given: &StdMap<String, String>) -> String {
     let mut out = text.to_string();
     for _ in 0..MOST_ROUNDS {
-        let next = once(&out, given);
-        if next == out || next.len() > LONGEST {
-            break;
+        match once(&out, given) {
+            Some(next) if next != out => out = next,
+            _ => break,
         }
-        out = next;
     }
     out
 }
 
-fn once(text: &str, given: &StdMap<String, String>) -> String {
+/// None when the text is too long, or gets too long
+fn once(text: &str, given: &StdMap<String, String>) -> Option<String> {
+    if text.len() > LONGEST {
+        return None;
+    }
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('$') {
@@ -97,43 +103,73 @@ fn once(text: &str, given: &StdMap<String, String>) -> String {
             Some(value) => out.push_str(value),
             None => out.push_str(&rest[at..at + 1 + taken]),
         }
+        if out.len() > LONGEST {
+            return None;
+        }
         rest = &after[taken..];
     }
-    out + rest
+    Some(out + rest)
 }
 
-/// The hosts that a value names, each with whether the value itself shows that it is an address:
-/// `bell` in `http://bell/ring`, `sam:pw@bell`, `bell:7070` and `Server=bell;Port=1`. A word alone,
-/// as `bell`, may be anything.
-pub fn named_hosts(value: &str) -> Vec<(&str, bool)> {
+/// The hosts that the value of a setting names: `bell` in `http://bell/ring`, `sam:pw@bell`,
+/// `bell:7070` and `Server=bell;Port=1`. A word alone, as `bell`, may be anything, so it only counts
+/// when the name of the setting says that it holds an address.
+pub fn named_hosts<'a>(setting: &str, value: &'a str) -> Vec<&'a str> {
+    let setting = setting.to_ascii_uppercase();
+    let words: Vec<&str> = setting.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    // These name who may call the service, and not whom it calls.
+    let callers = words.iter().any(|w| matches!(*w, "ALLOWED" | "ALLOW" | "CORS" | "ORIGIN" | "ORIGINS"));
+    // `BELL_IMAGE: redis:7` is an image and its tag, and `IMAGE_BELL_HOST` is a host.
+    if callers || matches!(words.last(), Some(&("IMAGE" | "TAG" | "VERSION"))) {
+        return Vec::new();
+    }
+    // `PGHOST` holds a host, and `GHOST_THEME` does not.
+    let ends = |w: &str| ["HOST", "HOSTNAME", "ADDR", "ADDRESS", "URL", "URI", "SERVER", "ENDPOINT"].iter().any(|e| w.trim_end_matches('S').ends_with(e.trim_end_matches('S')));
+    let holds = words.iter().any(|w| *w != "GHOST" && ends(w));
     let mut out = Vec::new();
     for word in value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'')) {
         let (mut rest, mut sure) = match (word.split_once("://"), word.split_once('=')) {
             (Some((_, rest)), _) => (rest, true),
-            (None, Some((key, rest))) => (rest, matches!(key.to_ascii_lowercase().as_str(), "server" | "host" | "source" | "addr" | "address")),
-            (None, None) => (word, false),
+            (None, Some((key, rest))) if matches!(key.to_ascii_lowercase().as_str(), "server" | "host" | "source" | "addr" | "address") => (rest, true),
+            // `User=sam` and `level=bell` say that they are something else.
+            (None, Some(_)) => continue,
+            (None, None) => (word, holds),
         };
         rest = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-        if let Some((_, after)) = rest.rsplit_once('@') {
-            (rest, sure) = (after, true);
+        if let Some((user, after)) = rest.rsplit_once('@') {
+            // `ops@mail` is a mail address, and `sam:pw@bell` is none.
+            sure |= user.contains(':');
+            rest = after;
         }
         // Go writes `tcp(tide-db:3306)`.
         if let Some((_, inner)) = rest.split_once('(') {
             rest = inner.trim_end_matches(')');
         }
         let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
-        let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
-        if !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-            out.push((host, sure || is_port));
+        sure |= !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        if sure && !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            out.push(host);
         }
     }
     out
 }
 
-/// Whether the name of a setting says that it holds an address, as `BELL_ADDR`
-fn holds_address(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    ["HOST", "ADDR", "URL", "URI", "SERVER", "ENDPOINT"].iter().any(|word| name.contains(word))
+/// The text without the variables that have no value: `sam:$@bell` for `sam:${PW:?missing}@bell`.
+/// What is inside the brackets is no part of an address.
+fn without_variables(text: &str) -> String {
+    let mut out = String::new();
+    let mut deep = 0usize;
+    let mut before = ' ';
+    for c in text.chars() {
+        match c {
+            '{' if before == '$' || deep > 0 => deep += 1,
+            '}' if deep > 0 => deep -= 1,
+            _ if deep == 0 => out.push(c),
+            _ => {}
+        }
+        before = c;
+    }
+    out
 }
 
 /// Every service of every Compose file, and which one uses which. `files` says where the config
@@ -141,7 +177,7 @@ fn holds_address(name: &str) -> bool {
 pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>, Vec<ServiceUse>) {
     let configs = &n.world.configs;
     let at_path: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
-    let mut facts = Vec::new();
+    let mut facts: BTreeMap<SymId, ServiceFact> = BTreeMap::new();
     let mut uses: BTreeMap<(SymId, SymId, Option<String>), ServiceUse> = BTreeMap::new();
     for (at, config) in configs.iter().enumerate().filter(|(_, c)| c.format == Format::Compose) {
         let symbol = |name: &str| settings.services.get(&(at, name.to_string())).copied();
@@ -156,29 +192,30 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
             let Some(from) = symbol(&service.name) else { continue };
             let image = service.image.as_ref().map(|(image, _)| image_name(&filled(image, &given))).unwrap_or_default();
             let made_by = service.dockerfile.as_ref().and_then(|d| d.found.as_ref());
-            facts.push(ServiceFact {
+            // A name that is there twice is one symbol, and the last one counts, as in Compose.
+            facts.insert(from, ServiceFact {
                 symbol: from,
                 image,
-                base: made_by.and_then(|place| n.world.bases.get(place)).map(|b| image_name(b)).unwrap_or_default(),
+                base: made_by.and_then(|place| base_of(n.world.bases.get(place)?, service.target.as_deref())).map(image_name).unwrap_or_default(),
                 home: service.build.as_ref().and_then(|b| b.found.clone()),
-                recipe: made_by.cloned(),
+                recipe: made_by.map(|(repo, path)| (*repo, path.clone(), service.target.clone().unwrap_or_default())),
                 runs_once: services.iter().flat_map(|s| &s.waits_for).any(|w| w.until_done && w.service == service.name),
-                port: service.open_port.as_ref().map(|(port, _)| Some(filled(port, &given)).filter(|p| !p.contains('$')).unwrap_or_default()),
+                port: service.ports.iter().find_map(|p| open_port(&filled(p, &given)).map(number_of)),
             });
             // Its own settings, and those of the files that it reads
             let own = config.config.settings.iter().enumerate().filter(|(_, s)| s.service.as_deref() == Some(service.name.as_str())).map(|(i, s)| (at, i, s));
-            let read = service.env_files.iter().filter_map(|f| f.found.as_ref()).filter_map(|(r, p)| at_path.get(&(*r, p.as_str())).copied());
-            let read = read.flat_map(|other| configs[other].config.settings.iter().enumerate().filter(|(_, s)| s.service.is_none()).map(move |(i, s)| (other, i, s)));
-            let mut seen: Vec<&str> = Vec::new();
+            let read = service.env_files.iter().rev().filter_map(|f| f.found.as_ref()).filter_map(|(r, p)| at_path.get(&(*r, p.as_str())).copied());
+            let read = read.flat_map(|other| configs[other].config.settings.iter().enumerate().rev().filter(|(_, s)| s.service.is_none()).map(move |(i, s)| (other, i, s)));
+            let mut seen: HashSet<&str> = HashSet::default();
             for (file, i, setting) in own.chain(read) {
-                // What the service sets itself comes before what a file sets.
-                if seen.contains(&setting.name.as_str()) {
+                // What the service sets itself comes before what a file sets, and a later file
+                // before an earlier one.
+                if !seen.insert(&setting.name) {
                     continue;
                 }
-                seen.push(&setting.name);
                 let value = value_of(setting, &given);
-                for (host, sure) in named_hosts(&value) {
-                    if host == service.name || !(sure || holds_address(&setting.name)) {
+                for host in named_hosts(&setting.name, &value) {
+                    if host == service.name {
                         continue;
                     }
                     let Some(to) = symbol(host) else { continue };
@@ -197,13 +234,30 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
     // A setting says more than a wait for the same service.
     let told: Vec<(SymId, SymId)> = uses.keys().filter(|(.., s)| s.is_some()).map(|(a, b, _)| (*a, *b)).collect();
     let uses = uses.into_values().filter(|u| u.setting.is_some() || told.binary_search(&(u.from, u.to)).is_err()).collect();
-    (facts, uses)
+    (facts.into_values().collect(), uses)
 }
 
 /// The value of a setting. One without a value takes the one that `.env` gives its name.
 fn value_of(setting: &Setting, given: &StdMap<String, String>) -> String {
     let value = setting.value.as_ref().or_else(|| given.get(&setting.name));
-    value.map(|v| filled(v, given)).unwrap_or_default()
+    value.map(|v| without_variables(&filled(v, given))).unwrap_or_default()
+}
+
+/// The image that a stage of a Dockerfile starts from. The stage is given by its name or number,
+/// and is the last one when none is given.
+fn base_of<'a>(stages: &'a [(Option<String>, Option<String>)], target: Option<&str>) -> Option<&'a str> {
+    let stage = match target {
+        Some(target) => stages.iter().rfind(|(name, _)| name.as_deref() == Some(target)).or_else(|| stages.get(target.parse::<usize>().ok()?)),
+        None => stages.last(),
+    };
+    stage?.1.as_deref()
+}
+
+/// The port as the map keeps it: a number, or some of them as `8300-8310`. Anything else, as a
+/// variable without a value, is not known, and is not kept.
+fn number_of(port: &str) -> String {
+    let is_number = port.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    if is_number { port.to_string() } else { String::new() }
 }
 
 #[cfg(test)]
@@ -212,7 +266,6 @@ mod tests {
 
     #[test]
     fn hosts_in_a_value() {
-        let sure = |value: &str| named_hosts(value).into_iter().filter(|(_, sure)| *sure).map(|(h, _)| h.to_string()).collect::<Vec<_>>();
         for (value, hosts) in [
             ("bell-1:9092,bell-2:9092", vec!["bell-1", "bell-2"]),
             ("http://sam:x@bell/", vec!["bell"]),
@@ -226,9 +279,10 @@ mod tests {
             ("http://${HOST}:1", vec![]),
             ("", vec![]),
         ] {
-            assert_eq!(sure(value), hosts, "{value}");
+            assert_eq!(named_hosts("ROPE", value), hosts, "{value}");
         }
-        assert_eq!(named_hosts("bell"), [("bell", false)]);
+        assert_eq!(named_hosts("BELL_HOST", "bell"), ["bell"]);
+        assert_eq!(without_variables("sam:${PW:?a{b}c}@bell:${P"), "sam:$@bell:$");
     }
 
     #[test]

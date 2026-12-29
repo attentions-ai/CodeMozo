@@ -33,7 +33,7 @@ fn read(source: &str) -> Config {
                 dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
                 mounts: mounts(service),
                 waits_for: waits_for(service),
-                open_port: open_port(service),
+                ports: ports(service),
             });
             // `entrypoint` gives the first words of what the service runs, and `command` the rest.
             let entry = service.entries().iter().find(|(k, ..)| k == "entrypoint").and_then(|(_, line, e)| Some((words(e)?, *line)));
@@ -131,28 +131,32 @@ fn waits_for(service: &Node) -> Vec<Wait> {
     }
 }
 
-/// The first port that the machine opens to other computers: `8300` for `"8300:8000"`. A port of
-/// the container alone gets a new number each time, and one of `127.0.0.1` is for the machine itself.
-fn open_port(service: &Node) -> Option<(String, Line)> {
-    let own = |host: &str| host.starts_with("127.") || matches!(host, "localhost" | "[::1]" | "::1");
+/// The ports that a service opens. One written as a map is put in the short form.
+fn ports(service: &Node) -> Vec<String> {
     let one = |item: &Node| match item {
-        Node::Text(text, line) => {
-            let parts = parts(text.split('/').next().unwrap_or(text));
-            let (host, port) = match parts.as_slice() {
-                [port, _] => ("", *port),
-                [host @ .., port, _] => (*host.first()?, *port),
-                _ => return None,
-            };
-            (!port.is_empty() && !own(host)).then(|| (port.to_string(), *line))
-        }
+        Node::Text(text, _) => Some(text.clone()),
         Node::Map(_) => {
-            let (port, line) = item.get("published").and_then(Node::text)?;
-            let host = item.get("host_ip").and_then(Node::text).map_or("", |(h, _)| h);
-            (!own(host)).then(|| (port.to_string(), line))
+            let text = |key: &str| item.get(key).and_then(Node::text).map(|(t, _)| t);
+            let host = text("host_ip").map_or(String::new(), |h| if h.contains("::") { format!("[{h}]:") } else { format!("{h}:") });
+            Some(format!("{host}{}:{}", text("published")?, text("target").unwrap_or_default()))
         }
         _ => None,
     };
-    service.get("ports")?.items().iter().find_map(one)
+    service.get("ports").map(|p| p.items().iter().filter_map(one).collect()).unwrap_or_default()
+}
+
+/// The port that other computers can reach: `8300` for `8300:8000`. A port of the container alone
+/// gets a new number each time, and one of `127.0.0.1` is for the machine itself. The variables of
+/// the text must be filled in, because one of them can hold the address.
+pub fn open_port(text: &str) -> Option<&str> {
+    let parts = parts(text.split('/').next().unwrap_or(text));
+    let (host, port) = match parts.as_slice() {
+        [port, _] => ("", *port),
+        [host @ .., port, _] => (*host.first()?, *port),
+        _ => return None,
+    };
+    let own = host.starts_with("127.") || matches!(host, "localhost" | "[::1]");
+    (!port.is_empty() && !own).then_some(port)
 }
 
 /// The parts of a text between its colons. The colon of `${PORT:-8300}` is inside a variable, and
@@ -283,7 +287,7 @@ services:
             ("[]", None),
         ] {
             let service = read(&format!("services:\n  door:\n    ports: {ports}\n")).services.remove(0);
-            assert_eq!(service.open_port.as_ref().map(|(p, _)| p.as_str()), open, "{ports}");
+            assert_eq!(service.ports.iter().find_map(|p| open_port(p)), open, "{ports}");
         }
     }
 
