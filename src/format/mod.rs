@@ -19,6 +19,7 @@ pub mod appsettings;
 pub mod compose;
 pub mod dockerfile;
 pub mod env;
+pub mod gateway;
 pub mod graphql;
 pub mod kubernetes;
 pub mod kustomize;
@@ -100,10 +101,11 @@ formats! {
     Proto => proto::SPEC,
     GraphQl => graphql::SPEC,
     Kustomize => kustomize::SPEC,
-    // These three look at every YAML file that no other format reads.
+    // These look at every YAML file that no other format reads.
     OpenApi => openapi::SPEC,
     Kubernetes => kubernetes::SPEC,
     Workflow => workflow::SPEC,
+    Gateway => gateway::SPEC,
 }
 
 impl Format {
@@ -139,6 +141,10 @@ pub struct Config {
     /// from, without the tag, as `postgres` for `FROM postgres:16`. None when a variable without a
     /// value names the image.
     pub bases: Vec<(Option<String>, Option<String>)>,
+    /// Where a gateway sends people, as nginx's `proxy_pass http://bell:7070`, and the names that
+    /// the file gives to sets of servers, which are no services
+    pub routes: Vec<Route>,
+    pub route_names: Vec<String>,
     /// The folder that a build writes, and the folder of the source that it is made from
     pub made: Option<Made>,
     /// The paths of a contract that another file writes. The world reads that file, because only it
@@ -360,8 +366,25 @@ pub struct Service {
     /// The service that it is made from, as Compose's `extends`, and the file that has it. No file
     /// is this one.
     pub extends: Option<(Option<Place>, String)>,
+    /// What it takes back of the service that it is made from, as `ports` for Compose's `ports: !reset []`
+    pub cleared: Vec<&'static str>,
+    /// The label by which Traefik sends people to it, as `traefik.http.routers.bell.rule`
+    pub label: Option<(String, Line)>,
     /// The ports that it opens, in the short form of Compose, as `127.0.0.1:8300:80`
     pub ports: Vec<String>,
+}
+
+/// A line of a gateway's file that says where people go
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    /// The word that says it, as `proxy_pass`
+    pub by: String,
+    /// What is written after it, as `http://${BELL_HOST}:7070`. It may hold a password, so it is
+    /// never kept in the map.
+    pub to: String,
+    pub line: Line,
+    /// Whether the word alone says that an address follows, so that `bell` is one too
+    pub sure: bool,
 }
 
 /// A service that another one waits for
@@ -408,7 +431,7 @@ mod tests {
         }
         // Any YAML file may be a contract, a Kubernetes manifest or a workflow, which its text tells.
         let formats: Vec<Format> = Format::claiming("app/services.yaml").collect();
-        assert_eq!(formats, [Format::OpenApi, Format::Kubernetes, Format::Workflow]);
+        assert_eq!(formats, [Format::OpenApi, Format::Kubernetes, Format::Workflow, Format::Gateway]);
         for path in ["src/ship.py", "lib/rope.rb", "app/main.go"] {
             assert!(crate::lang::Lang::of(path).is_some(), "{path}");
         }

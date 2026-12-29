@@ -12,10 +12,11 @@
 use crate::facts::Line;
 use crate::fast::{HashMap, HashSet};
 use crate::format::compose::open_port;
+use crate::format::gateway::is_gateway;
 use crate::format::{Command, Format, Service, Setting};
 use crate::names::{Names, SymId};
 use crate::settings::{Followed, image_name};
-use crate::world::{ConfigFile, FileId, RepoId};
+use crate::world::{ConfigFile, FileId, RepoId, World};
 use std::collections::{BTreeMap, HashMap as StdMap};
 
 /// What a service is
@@ -213,7 +214,7 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
         });
         let services = &config.config.services;
         let made: Vec<Vec<(usize, &Service)>> = services.iter().map(|service| made_from(configs, &at_path, at, service)).collect();
-        let once: HashSet<&str> = made.iter().flatten().flat_map(|(_, s)| &s.waits_for).filter(|w| w.until_done).map(|w| w.service.as_str()).collect();
+        let once: HashSet<&str> = made.iter().flat_map(|made| kept(made, "depends_on")).flat_map(|(_, s)| &s.waits_for).filter(|w| w.until_done).map(|w| w.service.as_str()).collect();
         for (service, made) in services.iter().zip(&made) {
             let Some(from) = symbol(&service.name) else { continue };
             is_part.extend(made.iter().filter(|(file, _)| *file != at).filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())).copied()));
@@ -230,20 +231,21 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                 home: built.and_then(|s| s.build.as_ref()?.found.clone()),
                 recipe: made_by.map(|(repo, path)| (*repo, path.clone(), target.unwrap_or_default().to_string())),
                 runs_once: once.contains(service.name.as_str()),
-                port: made.iter().flat_map(|(_, s)| &s.ports).find_map(|p| open_port(&filled(p, &given)).map(number_of)),
+                port: kept(made, "ports").iter().flat_map(|(_, s)| &s.ports).find_map(|p| open_port(&filled(p, &given)).map(number_of)),
                 is_part: false,
             });
             // Its own settings, and those of the files that it reads
             let own = made.iter().flat_map(|(file, s)| {
                 configs[*file].config.settings.iter().enumerate().filter(|(_, set)| set.service.as_deref() == Some(s.name.as_str())).map(move |(i, set)| (*file, i, set))
             });
-            let read = made.iter().flat_map(|(file, s)| s.env_files.iter().rev().map(move |env| (*file, env))).filter_map(|(file, env)| match &env.found {
+            let read = kept(made, "env_file").iter().flat_map(|(file, s)| s.env_files.iter().rev().map(move |env| (*file, env))).filter_map(|(file, env)| match &env.found {
                 Some((repo, path)) => at_path.get(&(*repo, path.as_str())).copied(),
                 None => env_file(&at_path, configs[file].repo, configs[file].path.rsplit_once('/').map_or("", |(folder, _)| folder), &filled(&env.path, &given)),
             });
             let read = read.flat_map(|other| configs[other].config.settings.iter().enumerate().rev().filter(|(_, s)| s.service.is_none()).map(move |(i, s)| (other, i, s)));
             // What the override file sets anew no longer counts here.
             let anew = over.into_iter().flat_map(|over| &configs[over].config.settings).filter(|s| s.service.as_deref() == Some(service.name.as_str()));
+            let mut has = given.clone();
             let mut seen: HashSet<&str> = anew.map(|s| s.name.as_str()).collect();
             for (file, i, setting) in own.chain(read) {
                 // What the service sets itself comes before what a file sets, and a later file
@@ -252,6 +254,7 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                     continue;
                 }
                 let value = value_of(setting, &given);
+                has.insert(setting.name.clone(), value.clone());
                 for host in named_hosts(&setting.name, &value) {
                     if host == service.name {
                         continue;
@@ -280,7 +283,41 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                     }
                 }
             }
-            for (file, wait) in made.iter().flat_map(|(file, s)| s.waits_for.iter().map(move |w| (*file, w))) {
+            // The files of a gateway, whose image an override file leaves to the main one
+            let beside = main.into_iter().flat_map(|main| configs[main].config.services.iter().filter(|s| s.name == service.name));
+            if made.iter().map(|(_, s)| *s).chain(beside).any(|s| has_gateway(n.world, s)) {
+                let mut gets: Vec<usize> = kept(made, "volumes").iter().flat_map(|(_, s)| gateway_files(n.world, s)).collect();
+                gets.sort_unstable();
+                gets.dedup();
+                let names: HashSet<&str> = gets.iter().flat_map(|f| &configs[*f].config.route_names).map(String::as_str).collect();
+                for (file, route) in gets.iter().flat_map(|f| configs[*f].config.routes.iter().map(move |r| (*f, r))) {
+                    let to = without_variables(&filled(&route.to, &has));
+                    for host in named_hosts(if route.sure { "HOST" } else { "" }, &to) {
+                        // nginx looks at its own names first, unless it is the server itself.
+                        if route.by != "server" && names.contains(host) {
+                            continue;
+                        }
+                        let Some(to) = symbol(host).filter(|to| *to != from) else { continue };
+                        let (place, name) = ((files + file, route.line), Some(route.by.clone()));
+                        uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at: None });
+                    }
+                }
+            }
+            // Traefik reads the labels of the others. With two of them, nobody knows which one does.
+            if let Some((file, (label, line))) = kept(made, "labels").iter().find_map(|(file, s)| Some((*file, s.label.as_ref()?))) {
+                let mut doors: Vec<&str> = [Some(at), main, over].into_iter().flatten().flat_map(|f| &configs[f].config.services)
+                    .filter(|s| s.image.as_ref().is_some_and(|(image, _)| image_name(&filled(image, &given)).rsplit('/').next() == Some("traefik")))
+                    .map(|s| s.name.as_str()).collect();
+                doors.sort_unstable();
+                doors.dedup();
+                if let [door] = doors[..]
+                    && let Some(door) = symbol(door).filter(|door| *door != from)
+                {
+                    let (place, name) = ((files + file, *line), Some(label.clone()));
+                    uses.entry((door, from, name.clone())).or_insert(ServiceUse { from: door, to: from, place, setting: name, read_at: None });
+                }
+            }
+            for (file, wait) in kept(made, "depends_on").iter().flat_map(|(file, s)| s.waits_for.iter().map(move |w| (*file, w))) {
                 let Some(to) = symbol(&wait.service).filter(|to| *to != from) else { continue };
                 uses.entry((from, to, None)).or_insert(ServiceUse { from, to, place: (files + file, wait.line), setting: None, read_at: None });
             }
@@ -295,6 +332,34 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
     let told: Vec<(SymId, SymId)> = uses.keys().filter(|(.., s)| s.is_some()).map(|(a, b, _)| (*a, *b)).collect();
     let uses = uses.into_values().filter(|u| u.setting.is_some() || told.binary_search(&(u.from, u.to)).is_err()).collect();
     (facts.into_values().collect(), uses)
+}
+
+/// Whether a service can be a gateway. One that says no image here may say it in another file.
+pub fn may_be_gateway(world: &World, service: &Service) -> bool {
+    service.image.is_none() && service.build.is_none() || has_gateway(world, service)
+}
+
+/// Whether a service runs the image of a gateway, or one that is built from it
+fn has_gateway(world: &World, service: &Service) -> bool {
+    let base = service.dockerfile.as_ref().and_then(|d| base_of(world.bases.get(d.found.as_ref()?)?, service.target.as_deref()));
+    service.image.as_ref().map(|(image, _)| image.as_str()).into_iter().chain(base).any(is_gateway)
+}
+
+/// The files with routes that a service gets: those that it sees at a place of its own, and those
+/// that its Dockerfile copies into the image
+pub fn gateway_files(world: &World, service: &Service) -> Vec<usize> {
+    let mut places: Vec<(RepoId, String)> = service.mounts.iter().filter_map(|(place, _)| place.found.clone()).collect();
+    let recipe = service.dockerfile.as_ref().and_then(|d| d.found.as_ref()).and_then(|(repo, path)| world.configs.iter().find(|c| c.repo == *repo && c.path == *path));
+    if let (Some(recipe), Some((repo, context))) = (recipe, service.context.as_ref().and_then(|c| c.found.as_ref())) {
+        let image = match &service.target {
+            Some(target) => recipe.config.stages.iter().rfind(|(name, _)| name == target).map(|(_, image)| image),
+            None => recipe.config.image.as_ref(),
+        };
+        let copied = image.into_iter().flat_map(|i| &i.copies).flat_map(|c| &c.from);
+        places.extend(copied.map(|from| (*repo, crate::world::clean(&format!("{context}/{from}")))));
+    }
+    let gets = |c: &ConfigFile| places.iter().any(|(repo, path)| c.repo == *repo && (path.is_empty() || c.path.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))));
+    world.configs.iter().enumerate().filter(|(_, c)| c.format == Format::Gateway && gets(c)).map(|(i, _)| i).collect()
 }
 
 /// The config files by their place
@@ -327,6 +392,12 @@ fn made_from<'a>(configs: &'a [ConfigFile], at_path: &Places, at: usize, service
         out.push((file, next));
     }
     out
+}
+
+/// The services that one is made from, as far as it still takes this key of them
+fn kept<'a, 'b>(made: &'b [(usize, &'a Service)], key: &str) -> &'b [(usize, &'a Service)] {
+    let last = made.iter().position(|(_, s)| s.cleared.contains(&key));
+    &made[..last.map_or(made.len(), |last| last + 1)]
 }
 
 /// The value of a setting. One without a value takes the one that `.env` gives its name.

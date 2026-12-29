@@ -664,6 +664,79 @@ fn the_real_system_comes_first() {
     assert_eq!(paths(&files, "less-deep"), ["run/compose.yaml", "a/b/c/compose.yaml", "run/compose.dev.yaml"]);
 }
 
+/// The file of a gateway says where it sends people: nginx, in a file that the service sees.
+#[test]
+fn the_routes_of_a_mounted_file() {
+    let compose = "services:\n  door:\n    image: nginx:1.27\n    volumes: [\"./door/nginx.conf:/etc/nginx/nginx.conf:ro\", \"./door/more:/etc/nginx/templates\"]\n    environment:\n      ROPE_PLACE: rope\n  desk:\n    image: harbor/desk\n  bell:\n    image: harbor/bell\n  rope:\n    image: harbor/rope\n  lamp:\n    image: harbor/lamp\n  deck:\n    image: harbor/deck\n";
+    let conf = "http {\n  upstream deck {\n    server desk:9000 weight=2;\n  }\n  server {\n    listen 80;\n    server_name lamp;\n    # proxy_pass http://lamp;\n    add_header Access-Control-Allow-Origin http://lamp:3000;\n    location / { proxy_pass http://deck; }\n    location /ring { proxy_pass http://bell:7070/ring; }\n    location /far { proxy_pass http://lamp.example.com; }\n  }\n}\n";
+    let more = "location /rope {\n  set $to http://${ROPE_PLACE}:80;\n  proxy_pass $to;\n}\n";
+    let map = system(&[("compose.yaml", compose), ("door/nginx.conf", conf), ("door/more/rope.conf.template", more)], "nginx");
+    // `deck` is the name of a set of servers here, and not the service of that name.
+    assert_eq!(uses(&map), ["door > bell proxy_pass door/nginx.conf:11", "door > desk server door/nginx.conf:3", "door > rope set door/more/rope.conf.template:2"]);
+}
+
+/// Caddy, in a file that the Dockerfile copies into the image
+#[test]
+fn the_routes_of_a_copied_file() {
+    let compose = "services:\n  door:\n    build: ./door\n  desk:\n    image: harbor/desk\n  bell:\n    image: harbor/bell\n  api:\n    image: harbor/api\n";
+    let caddy = "{\n  email {$MAIL}\n}\n:80 {\n  @api path /api/*\n  reverse_proxy @api {$DESK_PLACE:desk}:8000\n  reverse_proxy /ring/* {\n    to bell:7070\n  }\n}\n";
+    let map = system(&[("compose.yaml", compose), ("door/Dockerfile", "FROM caddy:2\nCOPY Caddyfile.prod /etc/caddy/Caddyfile\n"), ("door/Caddyfile.prod", caddy)], "caddy");
+    assert_eq!(uses(&map), ["door > bell to door/Caddyfile.prod:8", "door > desk reverse_proxy door/Caddyfile.prod:6"]);
+}
+
+/// Envoy, Kong, HAProxy, Apache and Traefik's own files
+#[test]
+fn the_routes_of_other_gateways() {
+    let run = |image: &str, name: &str, text: &str| {
+        let compose = format!("services:\n  door:\n    image: {image}\n    volumes: [\"./conf:/etc/door\"]\n  desk:\n    image: harbor/desk\n  bell:\n    image: harbor/bell\n");
+        uses(&system(&[("compose.yaml", &compose), (&format!("conf/{name}"), text)], &format!("other-{name}")))
+    };
+    let envoy = "resources:\n  - name: bell\n    load_assignment:\n      endpoints:\n        - lb_endpoints:\n            - endpoint:\n                address:\n                  socket_address:\n                    address: desk\n                    port_value: 80\n";
+    assert_eq!(run("envoyproxy/envoy:v1", "cds.yaml", envoy), ["door > desk address conf/cds.yaml:9"]);
+    let kong = "_format_version: '2.1'\nservices:\n  - name: bell\n    url: http://desk:9999/verify\n";
+    assert_eq!(run("kong:3", "kong.yml", kong), ["door > desk url conf/kong.yml:4"]);
+    let haproxy = "backend bell\n  server one desk:80 check\n";
+    assert_eq!(run("haproxy:3", "haproxy.cfg", haproxy), ["door > desk server conf/haproxy.cfg:2"]);
+    let apache = "ServerName bell\nProxyPass /desk http://desk:80/\nProxyPassReverse /desk http://bell:80/\n";
+    assert_eq!(run("httpd:2.4", "door.conf", apache), ["door > desk ProxyPass conf/door.conf:2"]);
+    let traefik = "http:\n  services:\n    bell:\n      loadBalancer:\n        servers:\n          - url: \"http://desk:80\"\n";
+    assert_eq!(run("traefik:v3", "dynamic.yml", traefik), ["door > desk url conf/dynamic.yml:6"]);
+}
+
+/// A file with routes that no gateway gets says nothing, and is no file of the map.
+#[test]
+fn routes_without_a_gateway() {
+    let compose = "services:\n  door:\n    image: harbor/door\n    volumes: [\"./nginx.conf:/data/nginx.conf\"]\n  desk:\n    image: harbor/desk\n";
+    let conf = "server { location / { proxy_pass http://desk:80; } }\n";
+    let map = system(&[("compose.yaml", compose), ("nginx.conf", conf), ("old/nginx.conf", conf)], "no-gateway");
+    assert!(uses(&map).is_empty());
+    let count: i64 = map.db.query_row("SELECT COUNT(*) FROM file WHERE path LIKE '%nginx.conf'", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 0);
+}
+
+/// Traefik finds its routes in the labels of the services that it sends people to.
+#[test]
+fn the_routes_in_labels() {
+    let services = "  desk:\n    image: harbor/desk\n    labels:\n      - traefik.enable=true\n      - traefik.http.routers.desk.rule=PathPrefix(`/`)\n  bell:\n    image: harbor/bell\n    labels:\n      traefik.tcp.routers.bell.rule: HostSNI(`*`)\n  rope:\n    image: harbor/rope\n    labels:\n      - traefik.enable=false\n      - traefik.http.routers.rope.rule=PathPrefix(`/rope`)\n  lamp:\n    image: harbor/lamp\n    labels: [\"traefik.docker.network=door\"]\n";
+    let one = format!("services:\n{services}  door:\n    image: traefik:3.8\n    ports: [\"80:80\"]\n");
+    let map = system(&[("compose.yaml", &one)], "labels");
+    assert_eq!(uses(&map), ["door > bell traefik.tcp.routers.bell.rule compose.yaml:10", "door > desk traefik.http.routers.desk.rule compose.yaml:6"]);
+    // Without Traefik here, or with two of them, nobody knows which one it is.
+    assert!(uses(&system(&[("compose.yaml", &format!("services:\n{services}"))], "labels-none")).is_empty());
+    assert!(uses(&system(&[("compose.yaml", &format!("{one}  gate:\n    image: traefik:3.8\n"))], "labels-two")).is_empty());
+}
+
+/// `!reset` takes away what a service has from the one that it is made from.
+#[test]
+fn what_a_service_takes_back() {
+    let compose = "services:\n  door:\n    image: traefik:3.8\n  desk:\n    image: harbor/desk\n    ports: [\"81:80\"]\n    depends_on: [bell]\n    labels:\n      - traefik.http.routers.desk.entrypoints=web\n      - traefik.http.routers.desk.rule=Path(`/`)\n  bell:\n    image: harbor/bell\n  shade:\n    extends: desk\n    labels: !reset []\n    ports: !reset []\n    depends_on: !reset null\n";
+    let map = system(&[("compose.yaml", compose)], "takes-back");
+    assert_eq!(uses(&map), ["desk > bell (waits) compose.yaml:7", "door > desk traefik.http.routers.desk.rule compose.yaml:10"]);
+    let s = systems(&map.db).unwrap().remove(0);
+    let port = |name: &str| s.parts.iter().find(|p| p.name == name).unwrap().port.clone();
+    assert_eq!((port("desk").as_deref(), port("shade")), (Some("81"), None));
+}
+
 /// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them, and
 /// writes each as JSON into the folder `CODEMOZO_JSON`
 #[test]

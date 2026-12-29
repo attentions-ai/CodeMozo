@@ -34,6 +34,8 @@ fn read(source: &str) -> Config {
                 mounts: mounts(service),
                 waits_for: waits_for(service),
                 extends: extends(service),
+                cleared: cleared(service),
+                label: label(service),
                 ports: ports(service),
             });
             // `entrypoint` gives the first words of what the service runs, and `command` the rest.
@@ -145,6 +147,34 @@ fn extends(service: &Node) -> Option<(Option<Place>, String)> {
     }
     let (name, _) = extends.get("service")?.text()?;
     Some((extends.get("file").and_then(Node::text).map(|(file, line)| Place::new(file, line)), name.to_string()))
+}
+
+/// The keys that are written with nothing in them, as `ports: !reset []`
+fn cleared(service: &Node) -> Vec<&'static str> {
+    let is_empty = |node: &Node| match node {
+        Node::Text(text, _) => matches!(text.as_str(), "" | "~" | "null"),
+        Node::Map(entries) => entries.is_empty(),
+        Node::List(items) => items.is_empty(),
+        Node::Other => false,
+    };
+    ["labels", "ports", "depends_on", "volumes", "env_file"].into_iter().filter(|key| service.get(key).is_some_and(is_empty)).collect()
+}
+
+/// The label that gives the service a route of Traefik, best the one with its rule, in a list or a map of `labels`. With
+/// `traefik.enable=false` it has none.
+fn label(service: &Node) -> Option<(String, Line)> {
+    let labels = service.get("labels")?;
+    let all: Vec<(String, String, Line)> = match labels {
+        Node::Map(entries) => entries.iter().map(|(name, line, v)| (name.clone(), v.text().map_or(String::new(), |(v, _)| v.to_string()), *line)).collect(),
+        _ => labels.items().iter().filter_map(Node::text).filter_map(|(text, line)| text.split_once('=').map(|(n, v)| (n.trim().to_string(), v.to_string(), line))).collect(),
+    };
+    if all.iter().any(|(name, value, _)| name == "traefik.enable" && value.trim().eq_ignore_ascii_case("false")) {
+        return None;
+    }
+    let is_route = |name: &str| ["traefik.http.routers.", "traefik.tcp.routers.", "traefik.udp.routers."].iter().any(|start| name.starts_with(start));
+    let routes: Vec<_> = all.into_iter().filter(|(name, ..)| is_route(name)).collect();
+    let rule = routes.iter().position(|(name, ..)| name.ends_with(".rule")).unwrap_or(0);
+    routes.into_iter().nth(rule).map(|(name, _, line)| (name, line))
 }
 
 /// The ports that a service opens. One written as a map is put in the short form.

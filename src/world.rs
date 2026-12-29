@@ -503,6 +503,10 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
         });
         world.files.extend(files);
     }
+    // The file of a gateway counts when a gateway gets it, and says nothing of the code otherwise.
+    let got: BTreeSet<usize> = world.configs.iter().flat_map(|c| &c.config.services).filter(|s| crate::services::may_be_gateway(&world, s)).flat_map(|s| crate::services::gateway_files(&world, s)).collect();
+    let mut at = 0..;
+    world.configs.retain(|c| at.next().is_some_and(|at| c.format != Format::Gateway || got.contains(&at)));
     // Go: an import is known by the name that its package gives itself.
     let go_names: std::collections::HashMap<String, String> =
         world.files.iter().filter_map(|f| f.module.package.clone()).filter(|(path, _)| !path.ends_with("_test")).collect();
