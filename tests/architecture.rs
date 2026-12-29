@@ -387,13 +387,14 @@ fn the_language_of_a_service() {
     assert_eq!(tiles, [("all", &Tile::Plain), ("desk", &Tile::Language("Python".into())), ("web", &Tile::Language("TypeScript".into()))]);
 }
 
-/// Prints the plans of the folders in `CODEMOZO_TRY`, one folder on each line of it
+/// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them
 #[test]
 #[ignore = "reads projects that are not part of this repository"]
 fn plans() {
     for (at, folder) in std::env::var("CODEMOZO_TRY").unwrap().split_whitespace().enumerate() {
-        let map = map_of(Path::new(folder), &format!("try-{at}"));
-        for s in systems(&map.db).unwrap().iter().take(3) {
+        let made = (!folder.ends_with(".db")).then(|| map_of(Path::new(folder), &format!("try-{at}")));
+        let kept = made.is_none().then(|| store::open(Path::new(folder)).unwrap());
+        for s in systems(made.as_ref().map(|m| &m.db).or(kept.as_ref()).unwrap()).unwrap().iter().take(3) {
             let (main, groups) = planned(s);
             let plan = plan(s, entrances(s)[0]);
             println!("{} {}: {} services, {} parts, {} uses\n  main {main:?}\n  strip {:?}, lines {}", s.repository, s.path, s.services, s.parts.len(), s.uses.len(),
