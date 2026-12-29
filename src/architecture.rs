@@ -4,8 +4,12 @@
 //! Everything here follows from rules, so the same map always gives the same picture. The main
 //! path is a good guess and no fact, so the reader can start it from another entrance.
 
+mod place;
+mod route;
+
 use crate::services::main_files;
 use anyhow::Result;
+use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,6 +123,45 @@ pub struct Line {
     pub in_code: bool,
 }
 
+impl Group {
+    /// A group has a frame with its title. A part that is alone needs none, but data always says what it is.
+    pub fn framed(&self) -> bool {
+        self.parts.len() + self.more.len() > 1 || self.look == Look::Data
+    }
+}
+
+/// A plan with a place for everything
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: i32,
+    pub height: i32,
+    /// Every group, and every part that is shown
+    pub boxes: Vec<(End, Place)>,
+    /// The frame around what nearly everything uses
+    pub strip: Option<Place>,
+    /// Where the person stands who opens the entrance
+    pub person: Place,
+    pub lines: Vec<Drawn>,
+    /// How many lines of the plan are not drawn, because the picture would be hard to read
+    pub left_out: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// The way of a line, from corner to corner
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawn {
+    /// Its place in `Plan::lines`. None for a step of the main path.
+    pub line: Option<usize>,
+    pub points: Vec<(i32, i32)>,
+}
+
 /// Images that hold data, by the last part of their name, and what people call them
 const STORES: &[(&str, &str)] = &[
     ("postgres", "PostgreSQL"),
@@ -173,6 +216,12 @@ const FEWEST_ALIKE: usize = 3;
 
 /// The fewest users of a part that nearly everything uses
 const FEWEST_USERS: usize = 5;
+
+/// A system with this many uses or fewer has room for all of them.
+const FEW_USES: usize = 10;
+
+/// The most crossings: one for this many lines
+const LINES_FOR_A_CROSSING: usize = 3;
 
 fn last_of(image: &str) -> &str {
     image.rsplit('/').next().unwrap_or(image)
@@ -595,6 +644,19 @@ fn lines(system: &System, ways: &Ways, main: &[usize], groups: &[Group]) -> Vec<
         has.insert(p);
         out.push(Line { from: end(from), to: end(to), whole: false, in_code: in_code.contains(&(from, to)) });
     }
+    if system.uses.len() <= FEW_USES {
+        let shown = |line: &Line, from: usize, to: usize| {
+            let holds = |e: End, p: usize| e == End::Part(p) || matches!((e, home[p]), (End::Group(g), Some(h)) if g == h);
+            holds(line.from, from) && holds(line.to, to)
+        };
+        let hidden = |p: usize| ways.strip.contains(&p) || ways.busy.contains(&p) || system.parts[p].runs_once;
+        for u in &system.uses {
+            let step = main.windows(2).any(|w| w == [u.from, u.to]);
+            if !step && !hidden(u.from) && !hidden(u.to) && !out.iter().any(|l| shown(l, u.from, u.to)) {
+                out.push(Line { from: end(u.from), to: end(u.to), whole: false, in_code: u.in_code });
+            }
+        }
+    }
     // A line inside a group to the group itself shows nothing.
     let inside = |a: End, b: End| match (a, b) {
         (End::Group(g), End::Part(p)) | (End::Part(p), End::Group(g)) => home[p] == Some(g),
@@ -603,4 +665,172 @@ fn lines(system: &System, ways: &Ways, main: &[usize], groups: &[Group]) -> Vec<
     let mut seen = BTreeSet::new();
     out.retain(|l| !inside(l.from, l.to) && seen.insert((l.from, l.to)));
     out
+}
+
+/// Whether a line of a plan shows that one part uses another
+fn shows(plan: &Plan, line: &Line, from: usize, to: usize) -> bool {
+    let holds = |end: End, part: usize, all: bool| match end {
+        End::Part(p) => p == part,
+        // A line to a group is for all of its parts, or only for those that have no box of their own.
+        End::Group(g) => plan.groups[g].more.contains(&part) || all && plan.groups[g].parts.contains(&part),
+    };
+    let from_part = matches!(line.from, End::Part(_));
+    holds(line.from, from, line.whole) && holds(line.to, to, line.whole && from_part)
+}
+
+/// How many uses have no line in a picture. Those of the strip and of the busy parts are not in it,
+/// because the picture says there how many use them.
+pub fn not_drawn(system: &System, plan: &Plan, picture: &Picture) -> usize {
+    let lines: Vec<&Line> = picture.lines.iter().filter_map(|l| Some(&plan.lines[l.line?])).collect();
+    let is_drawn = |from: usize, to: usize| plan.main.windows(2).any(|w| w == [from, to]) || lines.iter().any(|l| shows(plan, l, from, to));
+    let told = |to: usize| plan.strip.contains(&to) || plan.busy.contains(&to);
+    system.uses.iter().filter(|u| !told(u.to) && !is_drawn(u.from, u.to)).count()
+}
+
+/// How much work one picture may take: cells of the grid that are looked at. An ordinary system
+/// stays far below it.
+pub const MOST_WORK: usize = 20_000_000;
+
+/// Gives everything in a plan its place. The same plan always gives the same picture.
+pub fn draw(plan: &Plan) -> Picture {
+    draw_with(plan, MOST_WORK)
+}
+
+/// The same with less work, for a page with many pictures. It counts work and not time, so that
+/// the picture is the same on every computer.
+pub fn draw_with(plan: &Plan, work: usize) -> Picture {
+    let homes = place::Homes::of(plan);
+    let mut all = place::seats(plan);
+    // What one way to place the boxes takes, about
+    let mut one = 1;
+    if let Some(first) = all.first() {
+        one = route::cells(&place::boxes(plan, first)) * plan.lines.len().max(1);
+        all.truncate((work / one).max(1));
+    }
+    // Each of them has enough for all of its lines, as long as the system is not very large.
+    let share = (one * route::LOOK).max(work / all.len().max(1)).min(work);
+    let one = |seats: &Vec<place::Seat>| {
+        let mut picture = try_to_draw(plan, &homes, &place::boxes(plan, seats), share);
+        leave_out(&mut picture);
+        let long: u32 = picture.lines.iter().flat_map(|l| l.points.windows(2)).map(|w| w[0].0.abs_diff(w[1].0) + w[0].1.abs_diff(w[1].1)).sum();
+        (picture.left_out * 6000 + crossings(&picture) * 300 + long as usize, picture)
+    };
+    // The first of the best ones wins, also when they are drawn at the same time.
+    let tries: Vec<(usize, Picture)> = all.par_iter().map(one).collect();
+    let best = tries.into_iter().min_by_key(|(bad, _)| *bad).map(|(_, picture)| picture);
+    let mut best = best.unwrap_or_else(|| try_to_draw(plan, &homes, &place::boxes(plan, &[]), share));
+    frame(plan, &mut best);
+    best
+}
+
+/// The picture for one way to place the boxes, with every line that finds a way
+fn try_to_draw(plan: &Plan, homes: &place::Homes, boxes: &place::Boxes, work: usize) -> Picture {
+    let person = Place { x: 30, y: boxes.middle - 40, w: 60, h: 90 };
+    let mut board = route::Board::new(plan, boxes, homes, person, work);
+    let steps = boxes.main.windows(2).map(|w| Drawn { line: None, points: vec![(w[0].x + w[0].w, boxes.middle), (w[1].x, boxes.middle)] });
+    let mut lines: Vec<Drawn> = steps.collect();
+    // First the lines of the main path, and of each part the short ones first, so that the long ones can follow them
+    let mut order: Vec<usize> = (0..plan.lines.len()).collect();
+    order.sort_by_key(|l| {
+        let line = &plan.lines[*l];
+        let far = match (homes.place(boxes, line.from), homes.place(boxes, line.to)) {
+            (Some(a), Some(b)) => a.x.abs_diff(b.x) + a.y.abs_diff(b.y),
+            _ => 0,
+        };
+        (!matches!(line.from, End::Part(p) if plan.main.contains(&p)), line.from, far, *l)
+    });
+    let mut left_out = 0;
+    for line in order {
+        match board.join(line) {
+            Some(points) => lines.push(Drawn { line: Some(line), points }),
+            None => left_out += 1,
+        }
+    }
+    let main = plan.main.iter().zip(&boxes.main).map(|(p, b)| (End::Part(*p), *b));
+    let groups = boxes.groups.iter().enumerate().map(|(g, b)| (End::Group(g), *b));
+    let cards = plan.groups.iter().zip(&boxes.cards).flat_map(|(group, cards)| group.parts.iter().zip(cards).map(|(p, b)| (End::Part(*p), *b)));
+    Picture { width: 0, height: 0, boxes: main.chain(groups).chain(cards).collect(), strip: None, person, lines, left_out }
+}
+
+/// Each place where two lines cross, with every two that do. Lines that share their way there count once.
+fn crossing_places(picture: &Picture) -> BTreeMap<(i32, i32), BTreeSet<(usize, usize)>> {
+    let ways = || picture.lines.iter().enumerate().flat_map(|(at, l)| l.points.windows(2).map(move |w| (at, w[0], w[1])));
+    let down: Vec<_> = ways().filter(|(_, c, d)| c.0 == d.0 && c.1 != d.1).collect();
+    let mut out: BTreeMap<(i32, i32), BTreeSet<(usize, usize)>> = BTreeMap::new();
+    for (one, a, b) in ways().filter(|(_, a, b)| a.1 == b.1 && a.0 != b.0) {
+        for (other, c, d) in &down {
+            // At a corner or an end two lines of one part go apart. Lines of two parts never meet there.
+            let inside = |v: i32, p: i32, q: i32| p.min(q) < v && v < p.max(q);
+            if one != *other && inside(c.0, a.0, b.0) && inside(a.1, c.1, d.1) {
+                out.entry((c.0, a.1)).or_default().insert((one, *other));
+            }
+        }
+    }
+    out
+}
+
+/// How many times lines cross
+pub fn crossings(picture: &Picture) -> usize {
+    crossing_places(picture).len()
+}
+
+/// Takes lines away while too many cross. First the one without which the fewest crossings are left,
+/// and never a step of the main path.
+fn leave_out(picture: &mut Picture) {
+    let mut places = crossing_places(picture);
+    let mut gone = BTreeSet::new();
+    while places.len() * LINES_FOR_A_CROSSING > picture.lines.len() - gone.len() {
+        let mut of = vec![(0usize, 0usize); picture.lines.len()];
+        for pairs in places.values() {
+            let lines: BTreeSet<usize> = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+            for line in &lines {
+                of[*line].1 += 1;
+                // With only two lines here, the crossing goes when one of them goes.
+                of[*line].0 += usize::from(lines.len() == 2);
+            }
+        }
+        let worst = (0..of.len()).filter(|l| picture.lines[*l].line.is_some() && of[*l].1 > 0).max_by_key(|l| (of[*l], *l));
+        let Some(worst) = worst else { break };
+        gone.insert(worst);
+        places.retain(|_, pairs| {
+            pairs.retain(|(a, b)| *a != worst && *b != worst);
+            !pairs.is_empty()
+        });
+    }
+    let mut at = 0..;
+    picture.lines.retain(|_| at.next().is_some_and(|at| !gone.contains(&at)));
+    picture.left_out += gone.len();
+}
+
+/// Puts what nearly everything uses below the rest, and makes the picture as large as what is in it
+fn frame(plan: &Plan, picture: &mut Picture) {
+    const EDGE: i32 = 30;
+    const CARD: Place = Place { x: 14, y: 30, w: 216, h: 40 };
+    let points = || picture.lines.iter().flat_map(|l| l.points.iter().copied());
+    let solid = || picture.boxes.iter().map(|(_, b)| *b).chain([picture.person]);
+    let right = solid().map(|b| b.x + b.w).chain(points().map(|p| p.0)).max().unwrap_or(0);
+    let top = solid().map(|b| b.y).chain(points().map(|p| p.1)).min().unwrap_or(0);
+    let bottom = solid().map(|b| b.y + b.h).chain(points().map(|p| p.1)).max().unwrap_or(0);
+    let up = top - EDGE / 2;
+    // The lines of a part that is clicked go around the right side of its box.
+    picture.width = right + EDGE + 10;
+    picture.height = bottom - up + EDGE / 2;
+    let (across, down) = (CARD.w + CARD.x, CARD.h + 10);
+    if !plan.strip.is_empty() {
+        picture.width = picture.width.max(2 * EDGE + CARD.x + across);
+        let in_a_row = (picture.width - 2 * EDGE - CARD.x) / across;
+        let count = i32::try_from(plan.strip.len()).unwrap_or(0);
+        let rows = (count + in_a_row - 1) / in_a_row;
+        let strip = Place { x: EDGE, y: bottom + 20, w: picture.width - 2 * EDGE, h: CARD.y + rows * down };
+        for (i, part) in (0..count).zip(&plan.strip) {
+            let place = Place { x: strip.x + CARD.x + i % in_a_row * across, y: strip.y + CARD.y + i / in_a_row * down, w: CARD.w, h: CARD.h };
+            picture.boxes.push((End::Part(*part), place));
+        }
+        picture.height = strip.y + strip.h - up + EDGE / 2;
+        picture.strip = Some(strip);
+    }
+    picture.boxes.iter_mut().for_each(|(_, b)| b.y -= up);
+    picture.person.y -= up;
+    picture.strip.iter_mut().for_each(|b| b.y -= up);
+    picture.lines.iter_mut().flat_map(|l| &mut l.points).for_each(|p| p.1 -= up);
 }

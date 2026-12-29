@@ -1,7 +1,7 @@
 //! The systems that Docker Compose files describe: which service uses which, with its proof, and
 //! how they are drawn.
 
-use codemozo::architecture::{End, System, Tile, entrances, plan, systems};
+use codemozo::architecture::{End, Picture, Place, Plan, System, Tile, crossings, draw, draw_with, entrances, not_drawn, plan, systems};
 use codemozo::ask::Answers;
 use codemozo::breaks::Graph;
 use codemozo::{link, store, view, world};
@@ -210,7 +210,8 @@ fn short(parts: &str, uses: &str) -> System {
             compose += &format!("      {to}:\n        condition: {}\n", if once { "service_completed_successfully" } else { "service_started" });
         }
     }
-    let test = format!("short-{:x}", parts.bytes().chain(uses.bytes()).fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let test = format!("short-{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let map = system(&[("compose.yaml", &compose)], &test);
     systems(&map.db).unwrap().remove(0)
 }
@@ -384,6 +385,90 @@ fn the_language_of_a_service() {
     let s = systems(&system(&files, "language").db).unwrap().remove(0);
     let tiles: Vec<(&str, &Tile)> = s.parts.iter().map(|p| (p.name.as_str(), &p.tile)).collect();
     assert_eq!(tiles, [("all", &Tile::Plain), ("desk", &Tile::Language("Python".into())), ("web", &Tile::Language("TypeScript".into()))]);
+}
+
+/// A large project builds every service from its top folder and keeps the paths of the Dockerfiles in `.env`.
+#[test]
+fn a_dockerfile_named_by_a_variable() {
+    let compose = "services:\n  desk:\n    build:\n      context: ./\n      dockerfile: ${DESK_DOCKERFILE}\n    depends_on: [ropes]\n  ropes:\n    build:\n      context: ./\n      dockerfile: ${ROPES_DOCKERFILE}\n  lost:\n    build:\n      context: ./\n      dockerfile: ${NOBODY}\n";
+    let files = [
+        ("compose.yaml", compose),
+        (".env", "DESK_DOCKERFILE=./src/desk/Dockerfile\nROPES_DOCKERFILE=./src/ropes/Dockerfile\n"),
+        ("src/desk/Dockerfile", "FROM python:3.12\n"),
+        ("src/desk/a.py", "x = 1\n"),
+        ("src/ropes/Dockerfile", "FROM apache/kafka:3.9\n"),
+        ("web/a.ts", "export const a = 1;\n"),
+    ];
+    let s = systems(&system(&files, "dockerfile-variable").db).unwrap().remove(0);
+    let tiles: Vec<(&str, &Tile)> = s.parts.iter().map(|p| (p.name.as_str(), &p.tile)).collect();
+    assert_eq!(tiles, [("desk", &Tile::Language("Python".into())), ("lost", &Tile::Plain), ("ropes", &Tile::Queue)]);
+}
+
+/// When all services are built from the top folder, code of another service is no proof for this one.
+#[test]
+fn only_its_own_code_proves_what_a_service_uses() {
+    let build = |name: &str| format!("    build:\n      context: .\n      dockerfile: {name}/Dockerfile\n    environment:\n      BELL_ADDR: bell:7070\n");
+    let top = "  all:\n    build: .\n    environment:\n      BELL_ADDR: bell:7070\n";
+    let by_variable = build("lamp").replace("lamp/Dockerfile", "${LAMP}");
+    let compose = format!("services:\n  desk:\n{}  lamp:\n{by_variable}{top}{BELL}", build("desk"));
+    let reads = "import os\nbell = os.environ[\"BELL_ADDR\"]\n";
+    let files = [
+        ("compose.yaml", compose.as_str()), (".env", "LAMP=lamp/Dockerfile\n"),
+        ("desk/Dockerfile", "FROM python:3\n"), ("desk/app.py", reads), ("lamp/Dockerfile", "FROM python:3\n"), ("lamp/app.py", reads),
+    ];
+    assert_eq!(uses(&system(&files, "own-code")), [
+        "all > bell BELL_ADDR compose.yaml:17",
+        "desk > bell BELL_ADDR compose.yaml:7 read desk/app.py:2",
+        "lamp > bell BELL_ADDR compose.yaml:13 read lamp/app.py:2",
+    ]);
+}
+
+/// Four services and a gateway, with these lines for the gateway
+fn door(lines: &str) -> String {
+    let others: String = ["desk", "bell", "rope", "lamp"].iter().map(|n| format!("  {n}:\n    image: harbor/{n}\n")).collect();
+    format!("services:\n  door:\n{lines}{others}")
+}
+
+/// A project that mounts all its files, as many in PHP do, shows the gateway more files than it reads.
+#[test]
+fn a_gateway_reads_only_the_place_of_its_settings() {
+    let mounted = door("    image: nginx\n    volumes: [\"./:/var/www/html\", \"./door.conf:/etc/nginx/conf.d/default.conf\"]\n");
+    let conf = "location / { proxy_pass http://desk:80; }\n";
+    let old = "location / { proxy_pass http://lamp:80; }\n";
+    let map = system(&[("compose.yaml", &mounted), ("door.conf", conf), ("old/conf/unused.conf", old)], "whole-mount");
+    assert_eq!(uses(&map), ["door > desk proxy_pass door.conf:1"]);
+
+    let copied = door("    build: .\n");
+    let recipe = "FROM nginx\nWORKDIR /app\nCOPY . .\nCOPY root /\n";
+    let map = system(&[("compose.yaml", &copied), ("Dockerfile", recipe), ("root/etc/nginx/door.conf", conf), ("old/unused.conf", old)], "whole-copy");
+    assert_eq!(uses(&map), ["door > desk proxy_pass root/etc/nginx/door.conf:1"]);
+}
+
+/// Of two mounts at one place, and of two commands, only the one of the override file is there.
+#[test]
+fn what_an_override_file_replaces() {
+    let main = door("    image: nginx\n    command: run --peer=bell:7070\n    volumes: [\"./door.conf:/etc/nginx/nginx.conf\"]\n");
+    let over = "services:\n  door:\n    command: run --peer=rope:7070\n    volumes: [\"./dev.conf:/etc/nginx/nginx.conf\"]\n";
+    let files = [("compose.yaml", main.as_str()), ("compose.override.yaml", over), ("door.conf", "proxy_pass http://desk:80;\n"), ("dev.conf", "proxy_pass http://lamp:80;\n")];
+    assert_eq!(uses(&system(&files, "replaced")), ["door > lamp proxy_pass dev.conf:1", "door > rope command compose.override.yaml:3"]);
+}
+
+/// `set` of nginx keeps any text. It sends somebody only when a `proxy_pass` goes to the variable.
+#[test]
+fn a_variable_of_nginx() {
+    let compose = door("    image: nginx\n    volumes: [\"./door.conf:/etc/nginx/nginx.conf\"]\n");
+    let conf = "set $allowed_origin http://bell:3000;\nset $up rope;\nproxy_pass http://$up:3000;\nproxy_pass http://desk$request_uri;\nproxy_pass http://lam$uri_p;\n";
+    let map = system(&[("compose.yaml", &compose), ("door.conf", conf)], "nginx-set");
+    assert_eq!(uses(&map), ["door > desk proxy_pass door.conf:4", "door > rope set door.conf:2"]);
+}
+
+/// HAProxy gives a server a name first, which is no host.
+#[test]
+fn the_name_of_a_server_is_no_host() {
+    let compose = door("    image: haproxy\n    volumes: [\"./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg\"]\n");
+    let conf = "backend a\n  server lamp 10.0.0.1 check\n  server rope unix@/run/x\n  server one desk check\n";
+    let map = system(&[("compose.yaml", &compose), ("haproxy.cfg", conf)], "server-name");
+    assert_eq!(uses(&map), ["door > desk server haproxy.cfg:4"]);
 }
 
 // ---------- odd files ----------
@@ -739,6 +824,244 @@ fn what_a_service_takes_back() {
 
 /// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them, and
 /// writes each as JSON into the folder `CODEMOZO_JSON`
+// ---------- the drawing ----------
+
+/// 40 parts with 90 uses, in no order that helps the drawing
+fn crowd() -> System {
+    let name = |n: usize| if n % 9 == 4 { format!("p{n}=redis") } else if n % 13 == 0 { format!("p{n}!") } else { format!("p{n}") };
+    let parts: Vec<String> = (0..40).map(name).collect();
+    let mut uses = std::collections::BTreeSet::new();
+    let mut number = 1u32;
+    while uses.len() < 90 {
+        number = number.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let (a, b) = (number / 65_536 % 40, number / 4_194_304 % 40);
+        if a % 9 != 4 && a != b {
+            uses.insert(format!("p{a}>p{b}"));
+        }
+    }
+    short(&parts.join(" "), &uses.into_iter().collect::<Vec<_>>().join(" "))
+}
+
+/// Systems of every size and shape, each with the plan from each of its entrances
+fn drawings() -> &'static [(System, Plan, Picture)] {
+    static ALL: std::sync::OnceLock<Vec<(System, Plan, Picture)>> = std::sync::OnceLock::new();
+    ALL.get_or_init(make_drawings)
+}
+
+fn make_drawings() -> Vec<(System, Plan, Picture)> {
+    let all = [
+        short("a b", "a>b"),
+        short("a b c", ""),
+        short("tide-db=postgres ropes=redis", ""),
+        short("a! b c d e f g h i j k log", "a>log b>log c>log d>log e>log a>b"),
+        short("desk! a b c d e f g", "desk>a desk>b desk>c desk>d desk>e desk>f desk>g"),
+        short("door! desk pay rope lamp bell far=redis lone", "door>desk desk>pay desk>rope pay>lamp pay>bell bell>far"),
+        short("door! desk pay rope bell lamp=postgres admin! setup.", "door>desk desk>pay door>rope desk>rope pay>rope pay>lamp rope>lamp rope>bell admin>desk setup>lamp pay>door"),
+        crowd(),
+    ];
+    let one = |s: System| {
+        let starts = entrances(&s);
+        starts.into_iter().map(move |start| (s.clone(), plan(&s, start), draw(&plan(&s, start)))).collect::<Vec<_>>()
+    };
+    all.into_iter().flat_map(one).collect()
+}
+
+fn overlap(a: &Place, b: &Place) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// The boxes that no line may go through: the main path, the groups, and the strip
+fn solid(plan: &Plan, picture: &Picture) -> Vec<(End, Place)> {
+    picture.boxes.iter().filter(|(end, _)| matches!(end, End::Group(_)) || matches!(end, End::Part(p) if plan.main.contains(p))).copied().collect()
+}
+
+#[test]
+fn every_part_that_is_shown_has_one_box() {
+    for (s, plan, picture) in drawings() {
+        let mut boxes: Vec<End> = picture.boxes.iter().map(|(end, _)| *end).collect();
+        boxes.sort();
+        let shown = plan.main.iter().chain(&plan.strip).chain(plan.groups.iter().flat_map(|g| &g.parts));
+        let mut want: Vec<End> = shown.map(|p| End::Part(*p)).chain((0..plan.groups.len()).map(End::Group)).collect();
+        want.sort();
+        assert_eq!(boxes, want, "{} parts", s.parts.len());
+        for (_, b) in &picture.boxes {
+            assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= picture.width && b.y + b.h <= picture.height, "{b:?} is outside");
+        }
+        for (x, y) in picture.lines.iter().flat_map(|l| &l.points) {
+            assert!((0..=picture.width).contains(x) && (0..=picture.height).contains(y), "a line goes outside");
+        }
+    }
+}
+
+#[test]
+fn no_box_lies_on_another() {
+    for (_, plan, picture) in drawings() {
+        let mut solid: Vec<Place> = solid(plan, picture).into_iter().map(|(_, b)| b).collect();
+        solid.extend(picture.strip);
+        solid.push(picture.person);
+        for (i, a) in solid.iter().enumerate() {
+            assert!(solid[..i].iter().all(|b| !overlap(a, b)), "{a:?}");
+        }
+        let at = |end: End| picture.boxes.iter().find(|(e, _)| *e == end).unwrap().1;
+        for (g, group) in plan.groups.iter().enumerate() {
+            let frame = at(End::Group(g));
+            let cards: Vec<Place> = group.parts.iter().map(|p| at(End::Part(*p))).collect();
+            for (i, card) in cards.iter().enumerate() {
+                assert!(card.x >= frame.x && card.y >= frame.y && card.x + card.w <= frame.x + frame.w && card.y + card.h <= frame.y + frame.h);
+                assert!(cards[..i].iter().all(|b| !overlap(card, b)));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_line_goes_through_a_box() {
+    for (_, plan, picture) in drawings() {
+        let mut solid: Vec<Place> = solid(plan, picture).into_iter().map(|(_, b)| b).collect();
+        solid.extend(picture.strip);
+        solid.push(picture.person);
+        for line in &picture.lines {
+            assert!(line.points.len() > 1);
+            for (a, b) in line.points.iter().zip(&line.points[1..]) {
+                assert!(a.0 == b.0 || a.1 == b.1, "a line is not straight: {a:?} {b:?}");
+                let way = Place { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() };
+                assert!(solid.iter().all(|s| !overlap(&way, s)), "{way:?} goes through a box");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_begins_and_ends_at_its_boxes() {
+    for (_, plan, picture) in drawings() {
+        // A card in a group is reached at the edge of the group.
+        let solid = solid(plan, picture);
+        let frame = |end: End| match end {
+            End::Part(p) if !plan.main.contains(&p) => End::Group(plan.groups.iter().position(|g| g.parts.contains(&p)).unwrap()),
+            end => end,
+        };
+        let edge = |end: End, (x, y): (i32, i32)| {
+            let b = solid.iter().find(|(e, _)| *e == frame(end)).unwrap().1;
+            let (across, down) = (x == b.x || x == b.x + b.w, y == b.y || y == b.y + b.h);
+            across && (b.y..=b.y + b.h).contains(&y) || down && (b.x..=b.x + b.w).contains(&x)
+        };
+        for line in &picture.lines {
+            let (from, to) = match line.line {
+                Some(l) => (plan.lines[l].from, plan.lines[l].to),
+                None => continue,
+            };
+            assert!(edge(from, line.points[0]) && edge(to, line.points[line.points.len() - 1]), "{from:?} {to:?} {:?}", line.points);
+        }
+    }
+}
+
+#[test]
+fn every_line_is_drawn_or_counted() {
+    for (_, plan, picture) in drawings() {
+        let drawn: std::collections::BTreeSet<usize> = picture.lines.iter().filter_map(|l| l.line).collect();
+        assert_eq!(drawn.len() + picture.left_out, plan.lines.len());
+        // The steps of the main path are always there.
+        assert_eq!(picture.lines.iter().filter(|l| l.line.is_none()).count(), plan.main.len() - 1);
+    }
+}
+
+/// The page says how many uses have no line, also those that the plan never gave one.
+#[test]
+fn a_use_without_a_line_is_counted() {
+    // With more than ten uses, a part away from the main path gets one line.
+    let s = short("a! b c d e f g h i", "a>b a>c b>d b>e d>e d>f d>g e>g e>h f>h g>h h>i f>i");
+    let plan = plan(&s, 0);
+    let picture = draw(&plan);
+    let ends = |e: End| match e {
+        End::Part(p) => vec![p],
+        End::Group(g) => plan.groups[g].parts.clone(),
+    };
+    let mut drawn: std::collections::BTreeSet<(usize, usize)> = plan.main.windows(2).map(|w| (w[0], w[1])).collect();
+    for line in picture.lines.iter().filter_map(|l| l.line) {
+        let line = &plan.lines[line];
+        drawn.extend(ends(line.from).into_iter().flat_map(|a| ends(line.to).into_iter().map(move |b| (a, b))));
+    }
+    let missing = s.uses.iter().filter(|u| !drawn.contains(&(u.from, u.to)) && !plan.busy.contains(&u.to) && !plan.strip.contains(&u.to)).count();
+    assert!(missing > picture.left_out, "{missing}");
+    assert_eq!(not_drawn(&s, &plan, &picture), missing);
+}
+
+/// A very large system is drawn too, with less care, and always in the same way.
+#[test]
+fn a_very_large_system_is_drawn_soon() {
+    let names: Vec<String> = (0..200).map(|n| format!("p{n}")).collect();
+    let uses: Vec<String> = (0..199).flat_map(|n| [format!("p{n}>p{}", n + 1), format!("p{n}>p{}", (n * 7 + 3) % 200)]).collect();
+    let s = short(&names.join(" "), &uses.join(" "));
+    let begin = std::time::Instant::now();
+    let plan = plan(&s, 0);
+    let (one, two) = (draw(&plan), draw(&plan));
+    assert!(begin.elapsed().as_secs() < 60, "{:?}", begin.elapsed());
+    assert_eq!(format!("{one:?}"), format!("{two:?}"));
+    let few = draw_with(&plan, 1);
+    assert_eq!(few.lines.iter().filter(|l| l.line.is_some()).count() + few.left_out, plan.lines.len());
+}
+
+#[test]
+fn at_most_one_crossing_for_three_lines() {
+    for (s, _, picture) in drawings() {
+        assert!(crossings(picture) * 3 <= picture.lines.len(), "{} of {} lines in a system of {} parts", crossings(picture), picture.lines.len(), s.parts.len());
+    }
+}
+
+/// Lines of two parts that lie on each other look like one line, which says something untrue.
+#[test]
+fn lines_of_two_parts_never_run_together() {
+    for (_, plan, picture) in drawings() {
+        let from = |line: &codemozo::architecture::Drawn, at: usize| line.line.map_or(format!("step {at}"), |l| format!("{:?}", plan.lines[l].from));
+        let ways: Vec<(String, Place)> = picture.lines.iter().enumerate().flat_map(|(at, l)| {
+            let name = from(l, at);
+            l.points.iter().zip(&l.points[1..]).map(move |(a, b)| {
+                (name.clone(), Place { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() })
+            }).collect::<Vec<_>>()
+        }).collect();
+        for (i, (one, a)) in ways.iter().enumerate() {
+            for (other, b) in ways[..i].iter().filter(|(other, _)| other != one && !other.starts_with("step") && !one.starts_with("step")) {
+                let flat = a.h == 0 && b.h == 0 && a.y == b.y && a.x < b.x + b.w && b.x < a.x + a.w;
+                let tall = a.w == 0 && b.w == 0 && a.x == b.x && a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(!flat && !tall, "{one} and {other} run together: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_plan_gives_the_same_picture() {
+    let s = crowd();
+    let plan = plan(&s, entrances(&s)[0]);
+    assert_eq!(format!("{:?}", draw(&plan)), format!("{:?}", draw(&plan)));
+}
+
+/// A card in a group has its place for a line at the left and at the right, and more than one line can end there.
+#[test]
+fn a_card_can_have_many_lines() {
+    let s = short("a! b=redis c=redis d! e! f! g", "a>g a>c d>c e>c g>c f>b");
+    let plan = plan(&s, entrances(&s)[0]);
+    let card = End::Part(s.parts.iter().position(|p| p.name == "c").unwrap());
+    assert!(plan.lines.iter().filter(|l| l.to == card).count() > 2, "{:?}", plan.lines);
+    assert_eq!(draw(&plan).left_out, 0);
+}
+
+/// With few uses there is room for all of them.
+#[test]
+fn a_small_system_shows_all_its_uses() {
+    let s = short("vote! result! worker redis=redis db=postgres", "vote>redis worker>redis worker>db result>db vote>db");
+    let plan = plan(&s, entrances(&s)[0]);
+    for u in &s.uses {
+        let holds = |e: &End, p: usize| match e {
+            End::Part(q) => *q == p,
+            End::Group(g) => plan.groups[*g].parts.contains(&p),
+        };
+        let step = plan.main.windows(2).any(|w| w == [u.from, u.to]);
+        assert!(step || plan.lines.iter().any(|l| holds(&l.from, u.from) && holds(&l.to, u.to)), "{} > {}", s.parts[u.from].name, s.parts[u.to].name);
+    }
+    assert_eq!(draw(&plan).left_out, 0);
+}
+
 #[test]
 #[ignore = "reads projects that are not part of this repository"]
 fn plans() {
@@ -748,6 +1071,10 @@ fn plans() {
         for s in systems(made.as_ref().map(|m| &m.db).or(kept.as_ref()).unwrap()).unwrap().iter().take(3) {
             let (main, groups) = planned(s);
             let plan = plan(s, entrances(s)[0]);
+            let begin = std::time::Instant::now();
+            let picture = draw(&plan);
+            println!("DRAWN {} {}: {}x{}, {} lines, {} left out, {} crossings, {} ms", s.repository, s.path, picture.width, picture.height, picture.lines.len(),
+                picture.left_out, crossings(&picture), begin.elapsed().as_millis());
             println!("{} {}: {} services, {} parts, {} uses\n  main {main:?}\n  strip {:?}, lines {}", s.repository, s.path, s.services, s.parts.len(), s.uses.len(),
                 plan.strip.iter().map(|p| &s.parts[*p].name).collect::<Vec<_>>(), plan.lines.len());
             for (title, parts) in groups {
@@ -764,6 +1091,11 @@ fn plans() {
                     "parts": s.parts.iter().map(part).collect::<Vec<_>>(),
                     "uses": s.uses.iter().map(|u| (u.from, u.to, u.in_code)).collect::<Vec<_>>(),
                     "main": plan.main, "strip": plan.strip,
+                    "picture": {
+                        "size": [picture.width, picture.height], "left_out": picture.left_out,
+                        "boxes": picture.boxes.iter().map(|(e, b)| (end(e), [b.x, b.y, b.w, b.h])).collect::<Vec<_>>(),
+                        "lines": picture.lines.iter().map(|l| (l.line, &l.points)).collect::<Vec<_>>(),
+                    },
                     "groups": plan.groups.iter().map(|g| serde_json::json!({ "title": g.title, "look": format!("{:?}", g.look), "parts": g.parts, "more": g.more })).collect::<Vec<_>>(),
                     "lines": plan.lines.iter().map(|l| serde_json::json!({ "from": end(&l.from), "to": end(&l.to), "whole": l.whole, "in_code": l.in_code })).collect::<Vec<_>>(),
                 });

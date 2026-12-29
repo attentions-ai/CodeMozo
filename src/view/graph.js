@@ -42,6 +42,7 @@ class CodeMap {
     this.questions = data.questions;
     this.aliases = data.aliases ?? [];
     this.fileKinds = data.fileKinds ?? [];
+    this.architecture = data.architecture ?? { count: 0, systems: [] };
     const count = symbols.name.length;
     this.into = groupBy(count, links.to);
     this.out = groupBy(count, links.from);
