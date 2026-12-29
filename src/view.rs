@@ -2,7 +2,7 @@
 //!
 //! The page holds names, places and reasons, like the map itself. It never holds source code.
 
-use crate::architecture::{End, Picture, Plan, System, Tile, draw, entrances, plan, systems};
+use crate::architecture::{End, Picture, Plan, System, Tile, MOST_WORK, draw_with, not_drawn, entrances, plan, systems};
 use anyhow::Result;
 use rayon::prelude::*;
 use rusqlite::{Connection, Row, types::FromSql};
@@ -27,10 +27,14 @@ pub fn architecture_script() -> &'static str {
 
 /// The most Compose files that the page draws
 const MOST_SYSTEMS: usize = 20;
+/// How much work all pictures of the page may take together, so that a page with many still comes soon
+const PAGE_WORK: usize = 300_000_000;
 
 /// Every system with its parts, the proof of each use, and one picture for each part that it can start from
 fn architecture(db: &Connection) -> Result<Value> {
     let all = systems(db)?;
+    let count: usize = all.iter().take(MOST_SYSTEMS).map(|system| entrances(system).len()).sum();
+    let work = (PAGE_WORK / count.max(1)).min(MOST_WORK);
     let one = |system: &System| {
         let parts: Vec<Value> = system.parts.iter().map(|p| {
             let (tile, language) = match &p.tile {
@@ -50,7 +54,7 @@ fn architecture(db: &Connection) -> Result<Value> {
         }).collect();
         let pictures = entrances(system).into_iter().map(|start| {
             let plan = plan(system, start);
-            picture(&plan, &draw(&plan))
+            picture(system, &plan, &draw_with(&plan, work))
         });
         json!({ "file": system.file, "services": system.services, "parts": parts, "uses": uses, "pictures": pictures.collect::<Vec<_>>() })
     };
@@ -59,18 +63,23 @@ fn architecture(db: &Connection) -> Result<Value> {
 }
 
 /// A box is `[1 for a group or 0 for a part, its number, x, y, width, height]`.
-fn picture(plan: &Plan, picture: &Picture) -> Value {
+fn picture(system: &System, plan: &Plan, picture: &Picture) -> Value {
     let boxes = picture.boxes.iter().map(|(end, b)| match end {
         End::Part(p) => json!([0, p, b.x, b.y, b.w, b.h]),
         End::Group(g) => json!([1, g, b.x, b.y, b.w, b.h]),
     });
     let groups = plan.groups.iter().map(|g| json!({ "title": g.title, "look": format!("{:?}", g.look), "parts": g.parts, "more": g.more, "framed": g.framed() }));
-    let lines = picture.lines.iter().map(|l| json!({ "main": l.line.is_none(), "whole": l.line.is_some_and(|l| plan.lines[l].whole), "points": l.points }));
+    // A line without a number is a step of the main path, and these come in its order.
+    let mut steps = plan.main.windows(2).map(|w| system.uses.iter().any(|u| u.in_code && [u.from, u.to] == *w));
+    let lines = picture.lines.iter().map(|l| {
+        let in_code = l.line.map_or_else(|| steps.next().unwrap_or(false), |l| plan.lines[l].in_code);
+        json!({ "main": l.line.is_none(), "whole": l.line.is_some_and(|l| plan.lines[l].whole), "inCode": in_code, "points": l.points })
+    });
     let (person, strip) = (picture.person, picture.strip.map(|b| [b.x, b.y, b.w, b.h]));
     json!({
         "width": picture.width, "height": picture.height, "main": plan.main, "stripParts": plan.strip, "busy": plan.busy,
         "boxes": boxes.collect::<Vec<_>>(), "groups": groups.collect::<Vec<_>>(), "lines": lines.collect::<Vec<_>>(),
-        "person": [person.x, person.y, person.w, person.h], "strip": strip, "leftOut": picture.left_out,
+        "person": [person.x, person.y, person.w, person.h], "strip": strip, "leftOut": not_drawn(system, plan, picture),
     })
 }
 

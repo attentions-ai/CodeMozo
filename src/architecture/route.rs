@@ -14,6 +14,8 @@ const TURN: u32 = 80;
 const CROSSING: u32 = 60;
 const ODD_SIDE: u32 = 120;
 const OFF_MIDDLE: u32 = 3;
+/// To look at a cell takes about as long as to set up this many of them.
+pub const LOOK: usize = 4;
 /// What it costs that a part has a second place where lines leave it
 const ANEW: u32 = 100;
 
@@ -44,13 +46,26 @@ pub struct Board<'a> {
     trees: BTreeMap<End, BTreeMap<Spot, Option<Spot>>>,
     /// Where lines meet a box already
     met: BTreeMap<End, Vec<(usize, usize)>>,
+    /// How many cells it may still look at. After that, no more lines are drawn.
+    work: usize,
+}
+
+/// How wide and how high the grid for these boxes is
+fn room(boxes: &Boxes, person: Place) -> (i32, i32) {
+    let solid = || boxes.main.iter().chain(&boxes.groups).chain([&person]);
+    (solid().map(|b| b.x + b.w).max().unwrap_or(0) / GRID + 10, solid().map(|b| b.y + b.h).max().unwrap_or(0) / GRID + 10)
+}
+
+/// How many cells the grid for these boxes has
+pub fn cells(boxes: &Boxes) -> usize {
+    let (wide, high) = room(boxes, Place { x: 0, y: 0, w: 0, h: 0 });
+    usize::try_from(wide * high).unwrap_or(1).max(1)
 }
 
 impl<'a> Board<'a> {
-    pub fn new(plan: &'a Plan, boxes: &'a Boxes, homes: &'a Homes, person: Place) -> Self {
+    pub fn new(plan: &'a Plan, boxes: &'a Boxes, homes: &'a Homes, person: Place, work: usize) -> Self {
         let solid = || boxes.main.iter().chain(&boxes.groups).chain([&person]);
-        let wide = solid().map(|b| b.x + b.w).max().unwrap_or(0) / GRID + 10;
-        let high = solid().map(|b| b.y + b.h).max().unwrap_or(0) / GRID + 10;
+        let (wide, high) = room(boxes, person);
         let cells = usize::try_from(wide * high).unwrap_or(0);
         let mut board = Board {
             plan,
@@ -63,6 +78,7 @@ impl<'a> Board<'a> {
             down: vec![0; cells],
             trees: BTreeMap::new(),
             met: BTreeMap::new(),
+            work,
         };
         for b in solid() {
             for x in b.x / GRID - 1..=(b.x + b.w) / GRID + 1 {
@@ -152,6 +168,7 @@ impl<'a> Board<'a> {
     }
 
     fn search(&mut self, from: End, to: End, first: &[Port], last: &[Port]) -> Option<Vec<(i32, i32)>> {
+        self.work = self.work.checked_sub(self.wall.len())?;
         let me = Self::number(from);
         // The side of a card is small, so there the ends of two lines may be closer.
         let apart = if matches!(to, End::Part(p) if self.homes.group(p).is_some()) { 1 } else { 2 };
@@ -190,6 +207,7 @@ impl<'a> Board<'a> {
         let anew = if tree.is_some() { ANEW } else { 0 };
         first.iter().for_each(|(cell, into, price)| push(&mut heap, anew + price, rest(*cell), *cell, into ^ 1, None));
         let mut end = None;
+        let mut looked = 0;
         while let Some(Reverse((_, _, price, cell, way, by))) = heap.pop() {
             if way >= END {
                 end = by.map(|spot| (spot, way - END));
@@ -204,6 +222,7 @@ impl<'a> Board<'a> {
                 continue;
             }
             done[cell * 4 + way] = Some(by);
+            looked += 1;
             let crossed = across || down;
             if !crossed {
                 for (into, more) in goal.get(&cell).into_iter().flatten() {
@@ -220,6 +239,7 @@ impl<'a> Board<'a> {
                 push(&mut heap, price + more, rest(next), next, turned, Some((cell, way)));
             }
         }
+        self.work = self.work.saturating_sub(looked * LOOK);
         let ((cell, way), into) = end?;
 
         // Back to where it began, and from there along the way of an earlier line

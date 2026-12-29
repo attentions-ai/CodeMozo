@@ -168,10 +168,12 @@ function drawing(system, picture, chosen) {
   const [sx, sy, sw] = [picture.person[0], picture.person[1], picture.person[2]];
   const [middle, start] = [sy + 40, boxes[0].get(picture.main[0])];
   const bold = { fill: "none", stroke: "accent", "stroke-width": 4, "stroke-linecap": "round" };
-  const thin = (isWhole) => ({ fill: "none", stroke: "calm", "stroke-width": isWhole ? 3 : 1.5 });
-  const lines = picture.lines.filter((l) => !l.main).flatMap((l) => smooth(l.points, thin(l.whole), 9));
-  const steps = [[[sx + sw - 2, middle], [start[0] - 1, middle]], ...picture.lines.filter((l) => l.main).map((l) => l.points)];
-  lines.push(...steps.flatMap((points) => smooth(points, bold, 14)));
+  // Only the settings say it, and no code was found that reads them.
+  const dashed = (line, dashes) => (line.inCode ? {} : { "stroke-dasharray": dashes });
+  const thin = (line) => ({ fill: "none", stroke: "calm", "stroke-width": line.whole ? 3 : 1.5, ...dashed(line, line.whole ? "9 6" : "5 4") });
+  const lines = picture.lines.filter((l) => !l.main).flatMap((l) => smooth(l.points, thin(l), 9));
+  lines.push(...smooth([[sx + sw - 2, middle], [start[0] - 1, middle]], bold, 14));
+  lines.push(...picture.lines.filter((l) => l.main).flatMap((l) => smooth(l.points, { ...bold, ...dashed(l, "10 9") }, 14)));
 
   const isOpen = parts[picture.main[0]].port !== null;
   const person = ["g", { fill: "accent" }, ["circle", { cx: sx + sw / 2, cy: middle - 18, r: 12 }],
@@ -210,7 +212,9 @@ function drawing(system, picture, chosen) {
 }
 
 const PAGE_ONLY = /^(class|tabindex|role|data-|aria-)/;
-const escaped = (text) => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+/** What no XML may have: signs without a picture, and halves of letters */
+const NO_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|\p{Cs}/gu;
+const escaped = (text) => String(text).replace(NO_XML, "\ufffd").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /** The picture as a file that any program can show: light colours, and nothing from outside */
 function pictureFile(system, picture, chosen, name) {
@@ -234,11 +238,16 @@ function pictureFile(system, picture, chosen, name) {
 /** The list that somebody used, so that it still has the focus when the page is made again */
 let usedList = null;
 
+/** Why there is no drawing. `kinds` are the kinds of the files in the map. */
+const nothingToDraw = (kinds) => (kinds.includes("Docker Compose")
+  ? "The Docker Compose files here have at most one service each, so there is nothing to join in a drawing."
+  : "No Docker Compose file was found, so there is nothing to draw here yet.");
+
 function architecturePage(at) {
   const { systems, count } = map.architecture;
   const heading = h("h1", { tabindex: "-1" }, "How the system is built");
   if (systems.length === 0) {
-    return [h("div", { class: "intro" }, heading, h("p", null, "No Docker Compose file was found, so there is nothing to draw here yet."))];
+    return [h("div", { class: "intro" }, heading, h("p", null, nothingToDraw(map.fileKinds)))];
   }
   const system = systems.find((s) => fileName(s.file) === at.compose) ?? systems[0];
   const nameOf = (picture) => system.parts[picture.main[0]].name;
@@ -332,8 +341,9 @@ function architecturePage(at) {
     setTimeout(() => document.getElementById(id)?.focus());
   }
   const left = picture.leftOut === 0 ? "" : h("p", { class: "left-out" }, `${many(picture.leftOut, "line is", "lines are")} left out to keep this readable. Click a part to see all of its lines.`);
+  const told = picture.lines.some((l) => !l.inCode) ? " A dashed line was found only in the settings, and not in the code." : "";
   const most = count > systems.length ? ` The list has the first ${systems.length} of ${count} files.` : "";
   return [h("div", { class: "intro" }, heading,
-    h("p", null, "Drawn from ", h("code", null, compose), `: ${many(system.services, "service")}. The bold line is the way that a request probably takes. A thick grey line goes to a whole group.${most}`)),
+    h("p", null, "Drawn from ", h("code", null, compose), `: ${many(system.services, "service")}. The bold line is the way that a request probably takes. A thick grey line goes to a whole group.${told}${most}`)),
   controls, h("section", { class: "arch" }, roll, left, said)];
 }

@@ -667,27 +667,66 @@ fn lines(system: &System, ways: &Ways, main: &[usize], groups: &[Group]) -> Vec<
     out
 }
 
+/// Whether a line of a plan shows that one part uses another
+fn shows(plan: &Plan, line: &Line, from: usize, to: usize) -> bool {
+    let holds = |end: End, part: usize, all: bool| match end {
+        End::Part(p) => p == part,
+        // A line to a group is for all of its parts, or only for those that have no box of their own.
+        End::Group(g) => plan.groups[g].more.contains(&part) || all && plan.groups[g].parts.contains(&part),
+    };
+    let from_part = matches!(line.from, End::Part(_));
+    holds(line.from, from, line.whole) && holds(line.to, to, line.whole && from_part)
+}
+
+/// How many uses have no line in a picture. Those of the strip and of the busy parts are not in it,
+/// because the picture says there how many use them.
+pub fn not_drawn(system: &System, plan: &Plan, picture: &Picture) -> usize {
+    let lines: Vec<&Line> = picture.lines.iter().filter_map(|l| Some(&plan.lines[l.line?])).collect();
+    let is_drawn = |from: usize, to: usize| plan.main.windows(2).any(|w| w == [from, to]) || lines.iter().any(|l| shows(plan, l, from, to));
+    let told = |to: usize| plan.strip.contains(&to) || plan.busy.contains(&to);
+    system.uses.iter().filter(|u| !told(u.to) && !is_drawn(u.from, u.to)).count()
+}
+
+/// How much work one picture may take: cells of the grid that are looked at. An ordinary system
+/// stays far below it.
+pub const MOST_WORK: usize = 20_000_000;
+
 /// Gives everything in a plan its place. The same plan always gives the same picture.
 pub fn draw(plan: &Plan) -> Picture {
+    draw_with(plan, MOST_WORK)
+}
+
+/// The same with less work, for a page with many pictures. It counts work and not time, so that
+/// the picture is the same on every computer.
+pub fn draw_with(plan: &Plan, work: usize) -> Picture {
     let homes = place::Homes::of(plan);
+    let mut all = place::seats(plan);
+    // What one way to place the boxes takes, about
+    let mut one = 1;
+    if let Some(first) = all.first() {
+        one = route::cells(&place::boxes(plan, first)) * plan.lines.len().max(1);
+        all.truncate((work / one).max(1));
+    }
+    // Each of them has enough for all of its lines, as long as the system is not very large.
+    let share = (one * route::LOOK).max(work / all.len().max(1)).min(work);
     let one = |seats: &Vec<place::Seat>| {
-        let mut picture = try_to_draw(plan, &homes, &place::boxes(plan, seats));
+        let mut picture = try_to_draw(plan, &homes, &place::boxes(plan, seats), share);
         leave_out(&mut picture);
         let long: u32 = picture.lines.iter().flat_map(|l| l.points.windows(2)).map(|w| w[0].0.abs_diff(w[1].0) + w[0].1.abs_diff(w[1].1)).sum();
         (picture.left_out * 6000 + crossings(&picture) * 300 + long as usize, picture)
     };
     // The first of the best ones wins, also when they are drawn at the same time.
-    let tries: Vec<(usize, Picture)> = place::seats(plan).par_iter().map(one).collect();
+    let tries: Vec<(usize, Picture)> = all.par_iter().map(one).collect();
     let best = tries.into_iter().min_by_key(|(bad, _)| *bad).map(|(_, picture)| picture);
-    let mut best = best.unwrap_or_else(|| try_to_draw(plan, &homes, &place::boxes(plan, &[])));
+    let mut best = best.unwrap_or_else(|| try_to_draw(plan, &homes, &place::boxes(plan, &[]), share));
     frame(plan, &mut best);
     best
 }
 
 /// The picture for one way to place the boxes, with every line that finds a way
-fn try_to_draw(plan: &Plan, homes: &place::Homes, boxes: &place::Boxes) -> Picture {
+fn try_to_draw(plan: &Plan, homes: &place::Homes, boxes: &place::Boxes, work: usize) -> Picture {
     let person = Place { x: 30, y: boxes.middle - 40, w: 60, h: 90 };
-    let mut board = route::Board::new(plan, boxes, homes, person);
+    let mut board = route::Board::new(plan, boxes, homes, person, work);
     let steps = boxes.main.windows(2).map(|w| Drawn { line: None, points: vec![(w[0].x + w[0].w, boxes.middle), (w[1].x, boxes.middle)] });
     let mut lines: Vec<Drawn> = steps.collect();
     // First the lines of the main path, and of each part the short ones first, so that the long ones can follow them
@@ -713,16 +752,17 @@ fn try_to_draw(plan: &Plan, homes: &place::Homes, boxes: &place::Boxes) -> Pictu
     Picture { width: 0, height: 0, boxes: main.chain(groups).chain(cards).collect(), strip: None, person, lines, left_out }
 }
 
-/// Each place where two lines cross, with the lines that go through it. Lines that share their way there count once.
-fn crossing_places(picture: &Picture) -> BTreeMap<(i32, i32), BTreeSet<usize>> {
+/// Each place where two lines cross, with every two that do. Lines that share their way there count once.
+fn crossing_places(picture: &Picture) -> BTreeMap<(i32, i32), BTreeSet<(usize, usize)>> {
     let ways = || picture.lines.iter().enumerate().flat_map(|(at, l)| l.points.windows(2).map(move |w| (at, w[0], w[1])));
-    let mut out: BTreeMap<(i32, i32), BTreeSet<usize>> = BTreeMap::new();
+    let down: Vec<_> = ways().filter(|(_, c, d)| c.0 == d.0 && c.1 != d.1).collect();
+    let mut out: BTreeMap<(i32, i32), BTreeSet<(usize, usize)>> = BTreeMap::new();
     for (one, a, b) in ways().filter(|(_, a, b)| a.1 == b.1 && a.0 != b.0) {
-        for (other, c, d) in ways().filter(|(_, c, d)| c.0 == d.0 && c.1 != d.1) {
+        for (other, c, d) in &down {
             // At a corner or an end two lines of one part go apart. Lines of two parts never meet there.
             let inside = |v: i32, p: i32, q: i32| p.min(q) < v && v < p.max(q);
-            if one != other && inside(c.0, a.0, b.0) && inside(a.1, c.1, d.1) {
-                out.entry((c.0, a.1)).or_default().extend([one, other]);
+            if one != *other && inside(c.0, a.0, b.0) && inside(a.1, c.1, d.1) {
+                out.entry((c.0, a.1)).or_default().insert((one, *other));
             }
         }
     }
@@ -737,24 +777,29 @@ pub fn crossings(picture: &Picture) -> usize {
 /// Takes lines away while too many cross. First the one without which the fewest crossings are left,
 /// and never a step of the main path.
 fn leave_out(picture: &mut Picture) {
-    loop {
-        let places = crossing_places(picture);
-        if places.len() * LINES_FOR_A_CROSSING <= picture.lines.len() {
-            return;
-        }
+    let mut places = crossing_places(picture);
+    let mut gone = BTreeSet::new();
+    while places.len() * LINES_FOR_A_CROSSING > picture.lines.len() - gone.len() {
         let mut of = vec![(0usize, 0usize); picture.lines.len()];
-        for lines in places.values() {
-            for line in lines {
+        for pairs in places.values() {
+            let lines: BTreeSet<usize> = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+            for line in &lines {
                 of[*line].1 += 1;
                 // With only two lines here, the crossing goes when one of them goes.
                 of[*line].0 += usize::from(lines.len() == 2);
             }
         }
         let worst = (0..of.len()).filter(|l| picture.lines[*l].line.is_some() && of[*l].1 > 0).max_by_key(|l| (of[*l], *l));
-        let Some(worst) = worst else { return };
-        picture.lines.remove(worst);
-        picture.left_out += 1;
+        let Some(worst) = worst else { break };
+        gone.insert(worst);
+        places.retain(|_, pairs| {
+            pairs.retain(|(a, b)| *a != worst && *b != worst);
+            !pairs.is_empty()
+        });
     }
+    let mut at = 0..;
+    picture.lines.retain(|_| at.next().is_some_and(|at| !gone.contains(&at)));
+    picture.left_out += gone.len();
 }
 
 /// Puts what nearly everything uses below the rest, and makes the picture as large as what is in it

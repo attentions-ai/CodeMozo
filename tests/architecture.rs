@@ -1,7 +1,7 @@
 //! The systems that Docker Compose files describe: which service uses which, with its proof, and
 //! how they are drawn.
 
-use codemozo::architecture::{End, Picture, Place, Plan, System, Tile, crossings, draw, entrances, plan, systems};
+use codemozo::architecture::{End, Picture, Place, Plan, System, Tile, crossings, draw, draw_with, entrances, not_drawn, plan, systems};
 use codemozo::ask::Answers;
 use codemozo::breaks::Graph;
 use codemozo::{link, store, view, world};
@@ -421,6 +421,54 @@ fn only_its_own_code_proves_what_a_service_uses() {
         "desk > bell BELL_ADDR compose.yaml:7 read desk/app.py:2",
         "lamp > bell BELL_ADDR compose.yaml:13 read lamp/app.py:2",
     ]);
+}
+
+/// Four services and a gateway, with these lines for the gateway
+fn door(lines: &str) -> String {
+    let others: String = ["desk", "bell", "rope", "lamp"].iter().map(|n| format!("  {n}:\n    image: harbor/{n}\n")).collect();
+    format!("services:\n  door:\n{lines}{others}")
+}
+
+/// A project that mounts all its files, as many in PHP do, shows the gateway more files than it reads.
+#[test]
+fn a_gateway_reads_only_the_place_of_its_settings() {
+    let mounted = door("    image: nginx\n    volumes: [\"./:/var/www/html\", \"./door.conf:/etc/nginx/conf.d/default.conf\"]\n");
+    let conf = "location / { proxy_pass http://desk:80; }\n";
+    let old = "location / { proxy_pass http://lamp:80; }\n";
+    let map = system(&[("compose.yaml", &mounted), ("door.conf", conf), ("old/conf/unused.conf", old)], "whole-mount");
+    assert_eq!(uses(&map), ["door > desk proxy_pass door.conf:1"]);
+
+    let copied = door("    build: .\n");
+    let recipe = "FROM nginx\nWORKDIR /app\nCOPY . .\nCOPY root /\n";
+    let map = system(&[("compose.yaml", &copied), ("Dockerfile", recipe), ("root/etc/nginx/door.conf", conf), ("old/unused.conf", old)], "whole-copy");
+    assert_eq!(uses(&map), ["door > desk proxy_pass root/etc/nginx/door.conf:1"]);
+}
+
+/// Of two mounts at one place, and of two commands, only the one of the override file is there.
+#[test]
+fn what_an_override_file_replaces() {
+    let main = door("    image: nginx\n    command: run --peer=bell:7070\n    volumes: [\"./door.conf:/etc/nginx/nginx.conf\"]\n");
+    let over = "services:\n  door:\n    command: run --peer=rope:7070\n    volumes: [\"./dev.conf:/etc/nginx/nginx.conf\"]\n";
+    let files = [("compose.yaml", main.as_str()), ("compose.override.yaml", over), ("door.conf", "proxy_pass http://desk:80;\n"), ("dev.conf", "proxy_pass http://lamp:80;\n")];
+    assert_eq!(uses(&system(&files, "replaced")), ["door > lamp proxy_pass dev.conf:1", "door > rope command compose.override.yaml:3"]);
+}
+
+/// `set` of nginx keeps any text. It sends somebody only when a `proxy_pass` goes to the variable.
+#[test]
+fn a_variable_of_nginx() {
+    let compose = door("    image: nginx\n    volumes: [\"./door.conf:/etc/nginx/nginx.conf\"]\n");
+    let conf = "set $allowed_origin http://bell:3000;\nset $up rope;\nproxy_pass http://$up:3000;\nproxy_pass http://desk$request_uri;\nproxy_pass http://lam$uri_p;\n";
+    let map = system(&[("compose.yaml", &compose), ("door.conf", conf)], "nginx-set");
+    assert_eq!(uses(&map), ["door > desk proxy_pass door.conf:4", "door > rope set door.conf:2"]);
+}
+
+/// HAProxy gives a server a name first, which is no host.
+#[test]
+fn the_name_of_a_server_is_no_host() {
+    let compose = door("    image: haproxy\n    volumes: [\"./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg\"]\n");
+    let conf = "backend a\n  server lamp 10.0.0.1 check\n  server rope unix@/run/x\n  server one desk check\n";
+    let map = system(&[("compose.yaml", &compose), ("haproxy.cfg", conf)], "server-name");
+    assert_eq!(uses(&map), ["door > desk server haproxy.cfg:4"]);
 }
 
 // ---------- odd files ----------
@@ -915,6 +963,42 @@ fn every_line_is_drawn_or_counted() {
         // The steps of the main path are always there.
         assert_eq!(picture.lines.iter().filter(|l| l.line.is_none()).count(), plan.main.len() - 1);
     }
+}
+
+/// The page says how many uses have no line, also those that the plan never gave one.
+#[test]
+fn a_use_without_a_line_is_counted() {
+    // With more than ten uses, a part away from the main path gets one line.
+    let s = short("a! b c d e f g h i", "a>b a>c b>d b>e d>e d>f d>g e>g e>h f>h g>h h>i f>i");
+    let plan = plan(&s, 0);
+    let picture = draw(&plan);
+    let ends = |e: End| match e {
+        End::Part(p) => vec![p],
+        End::Group(g) => plan.groups[g].parts.clone(),
+    };
+    let mut drawn: std::collections::BTreeSet<(usize, usize)> = plan.main.windows(2).map(|w| (w[0], w[1])).collect();
+    for line in picture.lines.iter().filter_map(|l| l.line) {
+        let line = &plan.lines[line];
+        drawn.extend(ends(line.from).into_iter().flat_map(|a| ends(line.to).into_iter().map(move |b| (a, b))));
+    }
+    let missing = s.uses.iter().filter(|u| !drawn.contains(&(u.from, u.to)) && !plan.busy.contains(&u.to) && !plan.strip.contains(&u.to)).count();
+    assert!(missing > picture.left_out, "{missing}");
+    assert_eq!(not_drawn(&s, &plan, &picture), missing);
+}
+
+/// A very large system is drawn too, with less care, and always in the same way.
+#[test]
+fn a_very_large_system_is_drawn_soon() {
+    let names: Vec<String> = (0..200).map(|n| format!("p{n}")).collect();
+    let uses: Vec<String> = (0..199).flat_map(|n| [format!("p{n}>p{}", n + 1), format!("p{n}>p{}", (n * 7 + 3) % 200)]).collect();
+    let s = short(&names.join(" "), &uses.join(" "));
+    let begin = std::time::Instant::now();
+    let plan = plan(&s, 0);
+    let (one, two) = (draw(&plan), draw(&plan));
+    assert!(begin.elapsed().as_secs() < 60, "{:?}", begin.elapsed());
+    assert_eq!(format!("{one:?}"), format!("{two:?}"));
+    let few = draw_with(&plan, 1);
+    assert_eq!(few.lines.iter().filter(|l| l.line.is_some()).count() + few.left_out, plan.lines.len());
 }
 
 #[test]

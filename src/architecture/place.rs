@@ -25,7 +25,9 @@ const COLUMN: i32 = 290;
 const GAP: i32 = 40;
 
 const STARTS: u64 = 8;
-const CHANGES: i64 = 2500;
+const CHANGES: usize = 2500;
+/// A plan with more lines and groups than this gets fewer changes, because each one takes longer.
+const ORDINARY: usize = 200;
 const BEST: usize = 48;
 
 /// Where a group goes: its column, its side of the main path, and its turn there
@@ -167,8 +169,16 @@ fn cost(plan: &Plan, homes: &Homes, seats: &[Seat]) -> i64 {
 
 /// The same places with the turns 0, 1, 2 …, so that two ways to say one thing are equal
 fn in_turn(seats: &[Seat]) -> Vec<Seat> {
-    let before = |s: &Seat, at: usize| seats.iter().enumerate().filter(|(i, o)| (o.column, o.side) == (s.column, s.side) && (o.turn, *i) < (s.turn, at)).count();
-    seats.iter().enumerate().map(|(at, s)| Seat { turn: u32::try_from(before(s, at)).unwrap_or(0), ..*s }).collect()
+    let mut order: Vec<usize> = (0..seats.len()).collect();
+    order.sort_by_key(|i| (seats[*i].column, seats[*i].side, seats[*i].turn, *i));
+    let mut out = seats.to_vec();
+    let mut turn = 0;
+    for (at, i) in order.iter().enumerate() {
+        let same = at > 0 && (seats[order[at - 1]].column, seats[order[at - 1]].side) == (seats[*i].column, seats[*i].side);
+        turn = if same { turn + 1 } else { 0 };
+        out[*i].turn = turn;
+    }
+    out
 }
 
 /// The best seats that were found, the best first
@@ -189,12 +199,14 @@ pub fn seats(plan: &Plan) -> Vec<Vec<Seat>> {
         };
         Seat { column, side, turn: u32::try_from(dice.next() >> 32).unwrap_or(0) }
     };
+    let changes = (CHANGES * ORDINARY / (plan.lines.len() + count).max(ORDINARY)).max(CHANGES / 10);
+    let changes = i64::try_from(changes).unwrap_or(1);
     let mut found: BTreeMap<(i64, Vec<Seat>), ()> = BTreeMap::new();
     for start in 0..STARTS {
         let mut dice = Dice(start + 1);
         let mut now: Vec<Seat> = (0..count).map(|_| any(&mut dice)).collect();
         let mut value = cost(plan, &homes, &now);
-        for change in 0..CHANGES {
+        for change in 0..changes {
             let mut next = now.clone();
             let one = dice.below(count);
             next[one] = any(&mut dice);
@@ -204,8 +216,8 @@ pub fn seats(plan: &Plan) -> Vec<Vec<Seat>> {
             }
             let worth = cost(plan, &homes, &next);
             // At first a change may also make it worse, so that the search does not stop at the first good place.
-            let left = CHANGES - change;
-            let room = 6000 * left * left / (CHANGES * CHANGES);
+            let left = changes - change;
+            let room = 6000 * left * left / (changes * changes);
             let luck = i64::try_from(dice.next() % 1000).unwrap_or(0);
             if worth < value || worth - value < room * luck / 1000 {
                 (now, value) = (next, worth);

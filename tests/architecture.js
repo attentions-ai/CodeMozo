@@ -37,6 +37,19 @@ check(bent[1].d.startsWith("M290 20 C") && end[1].d.startsWith("M290 220 "), `ar
 const odd = structuredCloneOf(system);
 odd.parts[0].name = 'a<b>&"c"';
 check(pictureFile(odd, odd.pictures[0], null, "x").includes("a&lt;b&gt;&amp;&quot;c&quot;"), "a name is not text");
+odd.parts[0].name = "a\u0001\u000b\ufffe\ud800b";
+check(pictureFile(odd, odd.pictures[0], null, "x").includes("a\ufffd\ufffd\ufffd\ufffdb"), "a character that no XML may have");
+
+// A use that only the settings show has a dashed line, also when nothing is chosen.
+const dashes = (inCode) => {
+  const one = structuredCloneOf(system);
+  one.pictures[0].lines.forEach((l) => { l.inCode = inCode; });
+  return pictureFile(one, one.pictures[0], null, "x").split("stroke-dasharray").length - 1;
+};
+check(dashes(true) === 0 && dashes(false) === system.pictures[0].lines.length, `dashes: ${dashes(true)} and ${dashes(false)}`);
+check(system.pictures[0].lines.some((l) => l.inCode) && system.pictures[0].lines.some((l) => !l.inCode), "all lines are alike");
+check(nothingToDraw(["Python", "Docker Compose"]).includes("one service"), "a Compose file with one service");
+check(nothingToDraw(["Python"]).includes("No Docker Compose file"), "no Compose file");
 function structuredCloneOf(value) { return JSON.parse(JSON.stringify(value)); }
 
 // A long name is cut, a short one is not, and wide letters take more room.
