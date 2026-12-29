@@ -510,6 +510,64 @@ fn settings_that_are_no_use() {
     }
 }
 
+// ---------- found on real projects ----------
+
+/// Docker always reads the override file with the main one, so the two are one system.
+#[test]
+fn the_override_file_belongs_to_the_main_one() {
+    let main = "services:\n  desk:\n    build: ./desk\n    environment:\n      BELL_ADDR: bell:1\n  bell:\n    image: harbor/bell\n    ports: [\"81:81\"]\n";
+    let over = "services:\n  desk:\n    ports: [\"80:80\"]\n    environment:\n      BELL_ADDR: bell:2\n    depends_on: [bell, lamp]\n  lamp:\n    image: harbor/lamp\n";
+    let map = system(&[("compose.yaml", main), ("compose.override.yaml", over), ("deploy/compose.yaml", main)], "override");
+    let all = systems(&map.db).unwrap();
+    let paths: Vec<&str> = all.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, ["compose.yaml", "deploy/compose.yaml"]);
+    let s = &all[0];
+    let parts: Vec<(&str, Option<&str>, usize)> = s.parts.iter().map(|p| (p.name.as_str(), p.port.as_deref(), p.used_by)).collect();
+    assert_eq!(parts, [("bell", Some("81"), 1), ("desk", Some("80"), 0), ("lamp", None, 1)]);
+    assert_eq!(s.services, 3);
+    assert_eq!(planned(s).0, ["desk"]);
+    assert_eq!(all[1].parts.len(), 2);
+}
+
+#[test]
+fn more_images_that_hold_data() {
+    let s = short("desk! a=pgvector/pgvector:pg16 b=postgis/postgis c=bitnami/postgresql d=harbor/ropes-postgres e=qdrant/qdrant f=mcr.microsoft.com/mssql/server g=harbor/postgres-tool h=harbor/server", "");
+    let data: Vec<&str> = s.parts.iter().filter(|p| p.tile == Tile::Store).map(|p| p.name.as_str()).collect();
+    assert_eq!(data, ["a", "b", "c", "d", "e", "f"]);
+}
+
+#[test]
+fn a_shared_network_is_a_wait() {
+    let text = "services:\n  desk:\n    image: harbor/desk\n    network_mode: service:bell\n  lamp:\n    image: harbor/lamp\n    network_mode: host\n  bell:\n    image: harbor/bell\n";
+    assert_eq!(uses(&system(&[("compose.yaml", text)], "network")), ["desk > bell (waits) compose.yaml:4"]);
+}
+
+#[test]
+fn an_address_inside_an_address() {
+    let value = "s3://ropes?region=east&endpoint=http://bell:8333&style=true";
+    assert_eq!(uses(&system(&[("compose.yaml", &desk(&format!("      STORE: {value}\n")))], "inside")).len(), 1);
+}
+
+#[test]
+fn an_address_in_a_command() {
+    for (at, (command, found)) in [
+        ("command: run --rpc-host=bell:50051", true),
+        ("command: [\"wait-for\", \"bell:5432\", \"--\", \"run\"]", true),
+        ("entrypoint: run http://bell/ring", true),
+        ("command: run bell", false),
+        ("command: run /etc/bell/config.yml", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("services:\n  desk:\n    image: harbor/desk\n    {command}\n{BELL}");
+        let map = system(&[("compose.yaml", &text)], &format!("command-{at}"));
+        let name = command.split(':').next().unwrap();
+        let want: Vec<String> = found.then(|| format!("desk > bell {name} compose.yaml:4")).into_iter().collect();
+        assert_eq!(uses(&map), want, "{command}");
+    }
+}
+
 /// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them
 #[test]
 #[ignore = "reads projects that are not part of this repository"]

@@ -115,8 +115,12 @@ fn mounts(service: &Node) -> Vec<(Place, String)> {
 }
 
 /// `depends_on: [tide-db]`, or a map that says for each service what to wait for
+///
+/// One that shares the network of another, as `network_mode: service:tide-db`, waits for it too.
 fn waits_for(service: &Node) -> Vec<Wait> {
-    match service.get("depends_on") {
+    let network = service.get("network_mode").and_then(Node::text).and_then(|(mode, line)| Some((mode.strip_prefix("service:")?, line)));
+    let network = network.map(|(name, line)| Wait { service: name.trim().to_string(), line, until_done: false });
+    let waits: Vec<Wait> = match service.get("depends_on") {
         Some(Node::List(items)) => {
             items.iter().filter_map(Node::text).map(|(name, line)| Wait { service: name.to_string(), line, until_done: false }).collect()
         }
@@ -128,7 +132,8 @@ fn waits_for(service: &Node) -> Vec<Wait> {
             })
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    waits.into_iter().chain(network).collect()
 }
 
 /// The ports that a service opens. One written as a map is put in the short form.

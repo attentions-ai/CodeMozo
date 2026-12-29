@@ -4,6 +4,7 @@
 //! Everything here follows from rules, so the same map always gives the same picture. The main
 //! path is a good guess and no fact, so the reader can start it from another entrance.
 
+use crate::services::main_files;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,10 +132,34 @@ const STORES: &[(&str, &str)] = &[
     ("opensearch", "OpenSearch"),
     ("minio", "MinIO"),
     ("seaweedfs", "SeaweedFS"),
+    ("postgresql", "PostgreSQL"),
+    ("pgvector", "PostgreSQL"),
+    ("postgis", "PostgreSQL"),
+    ("timescaledb", "TimescaleDB"),
+    ("timescaledb-ha", "TimescaleDB"),
+    ("mongodb", "MongoDB"),
+    ("redis-stack", "Redis"),
+    ("redis-stack-server", "Redis"),
+    ("cassandra", "Cassandra"),
+    ("neo4j", "Neo4j"),
+    ("couchdb", "CouchDB"),
+    ("influxdb", "InfluxDB"),
+    ("qdrant", "Qdrant"),
+    ("weaviate", "Weaviate"),
+    ("milvus", "Milvus"),
+    ("meilisearch", "Meilisearch"),
+    ("typesense", "Typesense"),
+    ("solr", "Solr"),
+    ("etcd", "etcd"),
+    ("mssql/server", "SQL Server"),
+    ("azure-sql-edge", "SQL Server"),
 ];
 
+/// People name their own image of a database after it, as `harbor/ropes-postgres`.
+const OWN_IMAGES: &[&str] = &["postgres", "mysql", "mariadb", "redis", "mongo", "kafka", "rabbitmq"];
+
 /// Images that pass messages on
-const QUEUES: &[(&str, &str)] = &[("kafka", "Kafka"), ("cp-kafka", "Kafka"), ("rabbitmq", "RabbitMQ"), ("nats", "NATS")];
+const QUEUES: &[(&str, &str)] = &[("kafka", "Kafka"), ("cp-kafka", "Kafka"), ("redpanda", "Redpanda"), ("rabbitmq", "RabbitMQ"), ("nats", "NATS"), ("pulsar", "Pulsar")];
 
 /// The most parts of the main path, the most that a group shows, and the most entrances to choose from
 const LONGEST_PATH: usize = 4;
@@ -153,8 +178,10 @@ fn last_of(image: &str) -> &str {
 
 /// The tile of a known database or queue, and its name
 fn known(image: &str) -> Option<(Tile, &'static str)> {
-    let find = |all: &[(&str, &'static str)]| all.iter().find(|(name, _)| *name == last_of(image)).map(|(_, say)| *say);
-    find(STORES).map(|say| (Tile::Store, say)).or_else(|| find(QUEUES).map(|say| (Tile::Queue, say)))
+    let find = |all: &[(&str, &'static str)], image: &str| all.iter().find(|(name, _)| image == *name || image.strip_suffix(name).is_some_and(|start| start.ends_with('/'))).map(|(_, say)| *say);
+    let of = |image: &str| find(STORES, image).map(|say| (Tile::Store, say)).or_else(|| find(QUEUES, image).map(|say| (Tile::Queue, say)));
+    let own = || last_of(image).rsplit_once('-').map(|(_, end)| end).filter(|end| OWN_IMAGES.contains(end));
+    of(image).or_else(|| of(own()?))
 }
 
 /// The language of a file of code, by its name, for the tile of a service
@@ -173,7 +200,8 @@ fn language(kind: &str, path: &str) -> Option<String> {
 
 /// A row of the table `service`, with its name and file
 struct Row {
-    symbol: i64,
+    /// Its symbol, and the one that it has in the override file
+    symbols: Vec<i64>,
     name: String,
     file: i64,
     image: String,
@@ -182,6 +210,21 @@ struct Row {
     recipe: Option<String>,
     runs_once: bool,
     port: Option<String>,
+}
+
+impl Row {
+    /// Adds what the override file says about the same service.
+    fn take(&mut self, over: Row) {
+        self.symbols.extend(over.symbols);
+        if !over.image.is_empty() {
+            self.image = over.image;
+        }
+        if over.home.is_some() || over.recipe.is_some() {
+            (self.base, self.home, self.recipe) = (over.base, over.home, over.recipe);
+        }
+        self.runs_once |= over.runs_once;
+        self.port = self.port.take().or(over.port);
+    }
 }
 
 /// Every Compose file with two services or more: first those with the usual name, then the larger
@@ -194,11 +237,30 @@ pub fn systems(db: &Connection) -> Result<Vec<System>> {
     )?;
     let all = read.query_map([], |r| {
         let home = r.get::<_, Option<i64>>(5)?.zip(r.get(6)?);
-        Ok(Row { symbol: r.get(0)?, name: r.get(1)?, file: r.get(2)?, image: r.get(3)?, base: r.get(4)?, home, recipe: r.get(7)?, runs_once: r.get(8)?, port: r.get(9)? })
+        Ok(Row { symbols: vec![r.get(0)?], name: r.get(1)?, file: r.get(2)?, image: r.get(3)?, base: r.get(4)?, home, recipe: r.get(7)?, runs_once: r.get(8)?, port: r.get(9)? })
     })?;
     for row in all {
         let row = row?;
         rows.entry(row.file).or_default().push(row);
+    }
+    let mut place: BTreeMap<i64, (i64, String, String)> = BTreeMap::new();
+    for file in rows.keys() {
+        let sql = "SELECT r.id, r.name, f.path FROM file f JOIN repository r ON r.id = f.repository WHERE f.id = ?";
+        place.insert(*file, db.query_row(sql, [file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?);
+    }
+    // Docker reads an override file with the main one beside it, so the two are one system.
+    let file_at: BTreeMap<(i64, &str), i64> = place.iter().map(|(file, (repo, _, path))| ((*repo, path.as_str()), *file)).collect();
+    for (file, (repo, _, path)) in &place {
+        let main = main_files(path).into_iter().flatten().find_map(|path| file_at.get(&(*repo, path.as_str())).copied());
+        let Some((main, over)) = main.and_then(|main| Some((main, rows.remove(file)?))) else { continue };
+        let all = rows.entry(main).or_default();
+        for row in over {
+            match all.iter_mut().find(|r| r.name == row.name) {
+                Some(old) => old.take(row),
+                None => all.push(row),
+            }
+        }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
     }
     rows.retain(|_, rows| rows.len() > 1);
     if rows.is_empty() {
@@ -229,8 +291,7 @@ pub fn systems(db: &Connection) -> Result<Vec<System>> {
     }
     let mut out = Vec::new();
     for (file, rows) in rows {
-        let (repo, repository, path): (i64, String, String) =
-            db.query_row("SELECT r.id, r.name, f.path FROM file f JOIN repository r ON r.id = f.repository WHERE f.id = ?", [file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (repo, repository, path) = place[&file].clone();
         let language = |home: &(i64, String)| {
             // A folder that holds the Compose file too is the whole system, and not one service.
             let holds = |path: &str| home.1.is_empty() || path.strip_prefix(home.1.as_str()).is_some_and(|rest| rest.starts_with('/'));
@@ -251,10 +312,14 @@ pub fn systems(db: &Connection) -> Result<Vec<System>> {
 }
 
 fn system(file: i64, repository: String, path: String, rows: &[Row], proofs: &BTreeMap<(i64, i64), Vec<Proof>>, language: impl Fn(&(i64, String)) -> Option<String>) -> System {
-    let at: BTreeMap<i64, usize> = rows.iter().enumerate().map(|(i, r)| (r.symbol, i)).collect();
-    let pairs: Vec<(usize, usize, &Vec<Proof>)> =
-        proofs.iter().filter_map(|((from, to), proof)| Some((*at.get(from)?, *at.get(to)?, proof))).collect();
-    let called: BTreeSet<usize> = pairs.iter().map(|(_, to, _)| *to).collect();
+    let at: BTreeMap<i64, usize> = rows.iter().enumerate().flat_map(|(i, r)| r.symbols.iter().map(move |s| (*s, i))).collect();
+    let mut pairs: BTreeMap<(usize, usize), Vec<Proof>> = BTreeMap::new();
+    for ((from, to), proof) in proofs {
+        if let (Some(from), Some(to)) = (at.get(from), at.get(to)) {
+            pairs.entry((*from, *to)).or_default().extend(proof.iter().cloned());
+        }
+    }
+    let called: BTreeSet<usize> = pairs.keys().map(|(_, to)| *to).collect();
     // Services that run one image and that nothing calls, as the workers of a queue
     let mut alike: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
@@ -280,9 +345,9 @@ fn system(file: i64, repository: String, path: String, rows: &[Row], proofs: &BT
     }
     let mut users = vec![0; cards.len()];
     let mut uses: BTreeMap<(usize, usize), Vec<Proof>> = BTreeMap::new();
-    for (from, to, proof) in &pairs {
-        users[part_of[*to]] += 1;
-        uses.entry((part_of[*from], part_of[*to])).or_default().extend(proof.iter().cloned());
+    for ((from, to), proof) in pairs {
+        users[part_of[to]] += 1;
+        uses.entry((part_of[from], part_of[to])).or_default().extend(proof);
     }
     let parts = cards
         .into_iter()

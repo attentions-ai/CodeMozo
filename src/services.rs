@@ -44,7 +44,8 @@ pub struct ServiceUse {
     pub to: SymId,
     /// The line that says so: of the setting, or of `depends_on`
     pub place: (FileId, Line),
-    /// The setting that holds the address. None when it only waits for the other to start.
+    /// The setting that holds the address, or `command` or `entrypoint` when that holds it. None when
+    /// it only waits for the other to start.
     pub setting: Option<String>,
     /// Where code of the service reads that setting
     pub read_at: Option<(FileId, Line)>,
@@ -127,12 +128,15 @@ pub fn named_hosts<'a>(setting: &str, value: &'a str) -> Vec<&'a str> {
     let ends = |w: &str| ["HOST", "HOSTNAME", "ADDR", "ADDRESS", "URL", "URI", "SERVER", "ENDPOINT"].iter().any(|e| w.trim_end_matches('S').ends_with(e.trim_end_matches('S')));
     let holds = words.iter().any(|w| *w != "GHOST" && ends(w));
     let mut out = Vec::new();
-    for word in value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'')) {
+    let words = value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\''));
+    // `s3://ropes?endpoint=http://bell:8333` holds an address in its question.
+    let inside = |word: &'a str| word.split_once('?').into_iter().flat_map(|(_, q)| q.split('&')).filter(|part| part.contains("://"));
+    for word in words.flat_map(|word| std::iter::once(word).chain(inside(word))) {
         let (mut rest, mut sure) = match (word.split_once("://"), word.split_once('=')) {
             (Some((_, rest)), _) => (rest, true),
             (None, Some((key, rest))) if matches!(key.to_ascii_lowercase().as_str(), "server" | "host" | "source" | "addr" | "address") => (rest, true),
-            // `User=sam` and `level=bell` say that they are something else.
-            (None, Some(_)) => continue,
+            // `User=sam` says that it is something else, and `--rpc-host=bell:7070` has a port.
+            (None, Some((_, rest))) => (rest, false),
             (None, None) => (word, holds),
         };
         rest = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
@@ -172,6 +176,14 @@ fn without_variables(text: &str) -> String {
     out
 }
 
+/// The paths that the main file of an override file can have: Docker reads `compose.override.yaml`
+/// together with the `compose.yaml` beside it. None for a file that is no override.
+pub fn main_files(path: &str) -> Option<[String; 2]> {
+    let start = ["yml", "yaml"].iter().find_map(|end| path.strip_suffix(&format!(".override.{end}")))?;
+    let name = start.rsplit('/').next().unwrap_or(start);
+    matches!(name, "compose" | "docker-compose").then(|| ["yml", "yaml"].map(|end| format!("{start}.{end}")))
+}
+
 /// Every service of every Compose file, and which one uses which. `files` says where the config
 /// files start in the map.
 pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>, Vec<ServiceUse>) {
@@ -180,8 +192,10 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
     let mut facts: BTreeMap<SymId, ServiceFact> = BTreeMap::new();
     let mut uses: BTreeMap<(SymId, SymId, Option<String>), ServiceUse> = BTreeMap::new();
     for (at, config) in configs.iter().enumerate().filter(|(_, c)| c.format == Format::Compose) {
-        let symbol = |name: &str| settings.services.get(&(at, name.to_string())).copied();
         let folder = config.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        // An override file can name the services of the main file beside it.
+        let main = main_files(&config.path).into_iter().flatten().find_map(|path| at_path.get(&(config.repo, path.as_str())).copied());
+        let symbol = |name: &str| [Some(at), main].into_iter().flatten().find_map(|file| settings.services.get(&(file, name.to_string())).copied());
         let beside = if folder.is_empty() { ".env".to_string() } else { format!("{folder}/.env") };
         // Compose fills in the variables of the file from the `.env` beside it.
         let given: StdMap<String, String> = at_path.get(&(config.repo, beside.as_str())).map_or_else(StdMap::new, |&env| {
@@ -223,6 +237,14 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                     let place = (files + file, setting.line);
                     let name = Some(setting.name.clone());
                     uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at });
+                }
+            }
+            // `--rpc-host=bell:50051` in a command. Only what is surely an address counts there.
+            for command in config.config.commands.iter().filter(|c| c.service.as_deref() == Some(service.name.as_str())) {
+                for host in command.programs.iter().flatten().flat_map(|word| named_hosts("", word)) {
+                    let Some(to) = symbol(host).filter(|to| *to != from) else { continue };
+                    let (place, name) = ((files + at, command.line), Some(command.name.clone()));
+                    uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at: None });
                 }
             }
             for wait in &service.waits_for {
