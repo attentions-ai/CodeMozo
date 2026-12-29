@@ -1,0 +1,28 @@
+
+/* ---------- the Architecture tab ---------- */
+
+.controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; padding-top: 14px; }
+.controls label { display: grid; gap: 4px; color: var(--soft); min-width: 0; max-width: 100%; }
+.controls select, .controls .save {
+  font: inherit; color: var(--ink); height: 36px; padding: 0 12px; max-width: 100%;
+  background: var(--sheet); border: 1px solid var(--hair); border-radius: var(--round);
+}
+.controls select:hover, .controls .save:hover { border-color: var(--line); }
+.controls .save { margin-left: auto; }
+.arch { margin-top: 16px; padding: 16px; background: var(--sheet); border: 1px solid var(--hair); border-radius: 12px; }
+.roll { overflow-x: auto; }
+.roll svg { display: block; width: 100%; height: auto; margin: 0 auto; }
+.roll text { font-family: var(--words); }
+.part { cursor: pointer; outline: none; }
+.part .back { filter: drop-shadow(0 1px 2px rgb(20 40 30 / 12%)); }
+.part.big .back { filter: drop-shadow(0 4px 10px rgb(20 40 30 / 16%)); }
+.part:hover .back, .part:focus-visible .back { stroke: light-dark(#2563c9, #6ea8f7) !important; stroke-width: 2; }
+.dots { fill: none; stroke: light-dark(#2563c9, #6ea8f7); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 0 26; animation: along 1s linear infinite; }
+@keyframes along { to { stroke-dashoffset: -26; } }
+@media (prefers-reduced-motion: reduce) { .dots { animation: none; } }
+.left-out { color: var(--soft); margin-top: 10px; }
+.proof-of { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hair); }
+.proof-of > p { color: var(--soft); overflow-wrap: anywhere; }
+.proof-of h2 { font-size: 15px; font-weight: 650; }
+.proof-of h2 ~ h2, .proof-of p ~ h2 { margin-top: 14px; }
+.proof-of li { padding: 3px 0; overflow-wrap: anywhere; }

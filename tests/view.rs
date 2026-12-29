@@ -90,6 +90,119 @@ fn the_page_holds_every_kind_of_link_and_of_symbol() {
     assert_eq!(data["files"]["kind"].as_array().map(Vec::len), data["files"]["path"].as_array().map(Vec::len));
 }
 
+/// The map of one small repository, `harbor-shop`, with these files
+fn shop(files: &[(String, String)], test: &str) -> Map {
+    let folder = std::env::temp_dir().join(format!("codemozo-view-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    for (path, text) in files {
+        let path = folder.join("harbor-shop").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let map = map_of(&folder, test);
+    std::fs::remove_dir_all(&folder).unwrap();
+    map
+}
+
+const COMPOSE: &str = "services:
+  door:
+    image: nginx
+    ports: [\"80:80\"]
+    volumes: [\"./door.conf:/etc/nginx/nginx.conf\"]
+  desk:
+    build: ./desk
+    environment:
+      BELL_ADDR: bell:7070
+      TIDE_DB: tide-db:5432
+  bell:
+    image: harbor/bell
+    command: ring --to rope:9000
+    depends_on: [tide-db]
+  rope:
+    image: harbor/rope
+  tide-db:
+    image: postgres:16
+  lamp:
+    image: harbor/lamp
+    ports: [\"81:81\"]
+    depends_on: [bell]
+";
+
+fn harbor_shop(test: &str) -> Map {
+    let files = [
+        ("compose.yaml", COMPOSE),
+        ("door.conf", "http {\n  server {\n    location / {\n      proxy_pass http://desk:8000;\n    }\n  }\n}\n"),
+        ("desk/Dockerfile", "FROM python:3.12\nCOPY app.py .\nCMD [\"python\", \"app.py\"]\n"),
+        ("desk/app.py", "import os\n\nBELL = os.environ[\"BELL_ADDR\"]\n"),
+    ];
+    shop(&files.map(|(p, t)| (p.to_string(), t.to_string())), test)
+}
+
+#[test]
+fn the_page_holds_how_a_system_is_built() {
+    let data = view::data(&harbor_shop("system")).unwrap();
+    assert_eq!(data["architecture"]["count"], 1);
+    let system = &data["architecture"]["systems"][0];
+    assert_eq!(data["files"]["path"][system["file"].as_u64().unwrap() as usize], "compose.yaml");
+    let names: Vec<&str> = system["parts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["bell", "desk", "door", "lamp", "rope", "tide-db"]);
+    // One picture for each part that people can open, the best one first
+    let pictures = system["pictures"].as_array().unwrap();
+    assert_eq!(pictures.iter().map(|p| names[p["main"][0].as_u64().unwrap() as usize]).collect::<Vec<_>>(), ["door", "lamp"]);
+    for picture in pictures {
+        assert!(picture["width"].as_i64().unwrap() > 100 && picture["leftOut"] == 0);
+        assert!(picture["boxes"].as_array().unwrap().len() >= names.len());
+        assert!(!picture["lines"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_map_without_a_compose_file_has_no_architecture() {
+    let data = view::data(&shop(&[("desk.py".into(), "def ring():\n    return 1\n".into())], "none")).unwrap();
+    assert_eq!(data["architecture"]["count"], 0);
+    assert!(data["architecture"]["systems"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn at_most_20_compose_files_are_in_the_page() {
+    let files: Vec<(String, String)> = (0..30).map(|n| (format!("dock-{n}/compose.yaml"), COMPOSE.to_string())).collect();
+    let data = view::data(&shop(&files, "thirty")).unwrap();
+    assert_eq!(data["architecture"]["count"], 30);
+    assert_eq!(data["architecture"]["systems"].as_array().unwrap().len(), 20);
+}
+
+/// What the page says about each use, the address of the tab, and the file that Save as picture writes
+#[test]
+fn the_architecture_tab_says_what_proves_each_use() {
+    let Some(engine) = engine() else {
+        eprintln!("No JavaScript engine was found, so the page was not tried. Install Node.js to run this test");
+        return;
+    };
+    let script = format!(
+        "{}\n{}\nconst data = {};\n{}",
+        view::graph_script(),
+        view::architecture_script(),
+        view::data(&harbor_shop("sentences")).unwrap(),
+        include_str!("architecture.js")
+    );
+    let path = std::env::temp_dir().join(format!("codemozo-view-architecture-{}.js", std::process::id()));
+    std::fs::write(&path, script).unwrap();
+    let out = Command::new(engine).arg(&path).output().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    for want in [
+        "door > desk: `door` sends requests to `desk`, by `proxy_pass` in door.conf:4",
+        "desk > bell: `desk` reads `BELL_ADDR` in desk/app.py:3, and its address is in compose.yaml:9",
+        "desk > tide-db: the settings of `desk` name `tide-db` in `TIDE_DB`, compose.yaml:10",
+        "bell > rope: the `command` of `bell` names `rope`, compose.yaml:13",
+        "bell > tide-db: `bell` waits for `tide-db`, compose.yaml:14",
+        "all done",
+    ] {
+        assert!(said.lines().any(|l| l == want), "{want}\n--- said:\n{said}");
+    }
+    assert!(!said.contains("WRONG"), "{said}");
+}
+
 /// A name comes from code that was read, so it can hold anything. It must stay text.
 #[cfg(unix)]
 #[test]
