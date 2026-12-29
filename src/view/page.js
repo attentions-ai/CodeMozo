@@ -45,7 +45,8 @@ const shown = (symbol) => tests.checked || !map.isTest(symbol);
 const fileName = (f) => `${repos[files.repo[f]]}/${files.path[f]}`;
 const fileIds = new Map(files.path.map((_, f) => [fileName(f), f]));
 
-function address({ repo, file, symbol, links: isLinks }) {
+function address({ repo, file, symbol, links: isLinks, architecture, compose, start }) {
+  if (architecture) return `#?${tabAddress({ compose, start })}${tests.checked ? "&tests" : ""}`;
   let text = repo === undefined ? "" : repos[repo];
   if (file !== undefined) text = fileName(file);
   if (symbol !== undefined) {
@@ -73,7 +74,7 @@ function parse(hash) {
   }
   const on = options.split("&");
   const at = { links: on.includes("links"), tests: on.includes("tests") };
-  if (text === "") return at;
+  if (text === "") return on.includes("architecture") ? { ...at, architecture: true, ...tabOptions(on) } : at;
   const repo = repos.indexOf(text);
   if (repo >= 0) return { ...at, repo };
   const cut = text.indexOf("::");
@@ -890,11 +891,13 @@ function around(at) {
   document.getElementById("crumbs").replaceChildren(...crumbs);
   const hasTabs = symbol !== undefined || (repo !== undefined && file === undefined);
   const tab = (text, isLinks) => h("a", { href: address({ repo: at.repo, symbol, links: isLinks }), "aria-current": isLinks === at.links && "page" }, text);
-  document.getElementById("tabs").replaceChildren(...(hasTabs ? [tab("What breaks", false), tab(symbol === undefined ? "Connections and files" : "Connections", true)] : []));
-  const name = symbol !== undefined ? title(symbol) : file !== undefined ? files.path[file] : repo !== undefined ? map.shortNames[repo] : "What do you want to change?";
+  const isStart = repo === undefined && at.wrong === undefined;
+  const first = (text, architecture) => h("a", { href: address({ architecture }), "aria-current": architecture === Boolean(at.architecture) && "page" }, text);
+  document.getElementById("tabs").replaceChildren(...(isStart ? [first("Repositories", false), first("Architecture", true)] : hasTabs ? [tab("What breaks", false), tab(symbol === undefined ? "Connections and files" : "Connections", true)] : []));
+  const name = symbol !== undefined ? title(symbol) : file !== undefined ? files.path[file] : repo !== undefined ? map.shortNames[repo] : at.architecture ? "Architecture" : "What do you want to change?";
   document.title = `${hasTabs && !at.links ? "What breaks: " : ""}${name} - CodeMozo`;
   // The first page has the big box, so the small one at the top is not needed there.
-  document.body.classList.toggle("first", repo === undefined && at.wrong === undefined);
+  document.body.classList.toggle("first", isStart && !at.architecture);
 }
 
 function show() {
@@ -905,6 +908,8 @@ function show() {
   let page;
   if (at.wrong !== undefined) {
     page = [h("p", { class: "note" }, "Nothing in this map is named ", h("code", null, at.wrong), ". It may have a new name. Search for it, or start from ", h("a", { href: address({}) }, "all repositories"), ".")];
+  } else if (at.architecture) {
+    page = architecturePage(at);
   } else if (at.symbol !== undefined) {
     page = at.links ? connections(at.symbol) : breaksPage(at.symbol);
   } else if (at.file !== undefined) {

@@ -2,18 +2,76 @@
 //!
 //! The page holds names, places and reasons, like the map itself. It never holds source code.
 
+use crate::architecture::{End, Picture, Plan, System, Tile, draw, entrances, plan, systems};
 use anyhow::Result;
+use rayon::prelude::*;
 use rusqlite::{Connection, Row, types::FromSql};
 use serde_json::{Value, json};
 
 const PAGE: &str = include_str!("view/page.html");
 const STYLE: &str = include_str!("view/page.css");
 const GRAPH: &str = include_str!("view/graph.js");
+const ARCHITECTURE: &str = include_str!("view/architecture.js");
+const ARCHITECTURE_STYLE: &str = include_str!("view/architecture.css");
 const SCRIPT: &str = include_str!("view/page.js");
 
 /// The part of the page that answers questions, for the test that compares it with `codemozo breaks`
 pub fn graph_script() -> &'static str {
     GRAPH
+}
+
+/// The Architecture tab. Most of it needs no browser, so a test can run it.
+pub fn architecture_script() -> &'static str {
+    ARCHITECTURE
+}
+
+/// The most Compose files that the page draws
+const MOST_SYSTEMS: usize = 20;
+
+/// Every system with its parts, the proof of each use, and one picture for each part that it can start from
+fn architecture(db: &Connection) -> Result<Value> {
+    let all = systems(db)?;
+    let one = |system: &System| {
+        let parts: Vec<Value> = system.parts.iter().map(|p| {
+            let (tile, language) = match &p.tile {
+                Tile::Store => ("store", None),
+                Tile::Queue => ("queue", None),
+                Tile::Plain => ("plain", None),
+                Tile::Language(language) => ("language", Some(language)),
+            };
+            json!({ "name": p.name, "say": p.say, "tile": tile, "language": language, "port": p.port, "members": p.members, "usedBy": p.used_by })
+        }).collect();
+        let uses: Vec<Value> = system.uses.iter().map(|u| {
+            let proof = u.proof.iter().map(|p| json!({
+                "service": p.service, "setting": p.setting, "file": p.place.0, "line": p.place.1,
+                "readFile": p.read_at.map(|r| r.0), "readLine": p.read_at.map(|r| r.1),
+            }));
+            json!({ "from": u.from, "to": u.to, "inCode": u.in_code, "proof": proof.collect::<Vec<_>>() })
+        }).collect();
+        let pictures = entrances(system).into_iter().map(|start| {
+            let plan = plan(system, start);
+            picture(&plan, &draw(&plan))
+        });
+        json!({ "file": system.file, "services": system.services, "parts": parts, "uses": uses, "pictures": pictures.collect::<Vec<_>>() })
+    };
+    let drawn: Vec<Value> = all[..all.len().min(MOST_SYSTEMS)].par_iter().map(one).collect();
+    Ok(json!({ "count": all.len(), "systems": drawn }))
+}
+
+/// A box is `[1 for a group or 0 for a part, its number, x, y, width, height]`.
+fn picture(plan: &Plan, picture: &Picture) -> Value {
+    let boxes = picture.boxes.iter().map(|(end, b)| match end {
+        End::Part(p) => json!([0, p, b.x, b.y, b.w, b.h]),
+        End::Group(g) => json!([1, g, b.x, b.y, b.w, b.h]),
+    });
+    let groups = plan.groups.iter().map(|g| json!({ "title": g.title, "look": format!("{:?}", g.look), "parts": g.parts, "more": g.more, "framed": g.framed() }));
+    let lines = picture.lines.iter().map(|l| json!({ "main": l.line.is_none(), "whole": l.line.is_some_and(|l| plan.lines[l].whole), "points": l.points }));
+    let (person, strip) = (picture.person, picture.strip.map(|b| [b.x, b.y, b.w, b.h]));
+    json!({
+        "width": picture.width, "height": picture.height, "main": plan.main, "stripParts": plan.strip, "busy": plan.busy,
+        "boxes": boxes.collect::<Vec<_>>(), "groups": groups.collect::<Vec<_>>(), "lines": lines.collect::<Vec<_>>(),
+        "person": [person.x, person.y, person.w, person.h], "strip": strip, "leftOut": picture.left_out,
+    })
 }
 
 /// One column of a table. Columns are much smaller than a list of rows with names.
@@ -93,6 +151,7 @@ pub fn data(db: &Connection) -> Result<Value> {
         "reasons": reasons,
         "maybe": maybe,
         "questions": questions,
+        "architecture": architecture(db)?,
     }))
 }
 
@@ -102,7 +161,14 @@ pub fn page(db: &Connection) -> Result<String> {
     let data = serde_json::to_string(&data(db)?)?.replace('<', "\\u003c");
     let mut page = String::with_capacity(data.len() + 100_000);
     let mut rest = PAGE;
-    for (mark, text) in [("{{style}}", STYLE), ("{{data}}", &*data), ("{{graph}}", GRAPH), ("{{script}}", SCRIPT)] {
+    for (mark, text) in [
+        ("{{style}}", STYLE),
+        ("{{architecture-style}}", ARCHITECTURE_STYLE),
+        ("{{data}}", &*data),
+        ("{{graph}}", GRAPH),
+        ("{{architecture}}", ARCHITECTURE),
+        ("{{script}}", SCRIPT),
+    ] {
         let Some((before, after)) = rest.split_once(mark) else { continue };
         page.push_str(before);
         page.push_str(text);
