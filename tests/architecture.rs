@@ -1,6 +1,7 @@
 //! The systems that Docker Compose files describe: which service uses which, with its proof, and
 //! how they are drawn.
 
+use codemozo::architecture::{End, System, Tile, entrances, plan, systems};
 use codemozo::ask::Answers;
 use codemozo::breaks::Graph;
 use codemozo::{link, store, view, world};
@@ -185,4 +186,221 @@ fn breaks_answers_as_before() {
     Connection::open(&copy.0).unwrap().execute_batch("DELETE FROM service_use; DELETE FROM service;").unwrap();
     let db = store::open(&copy.0).unwrap();
     assert_eq!(serde_json::to_string(&Graph::load(&db).unwrap().breaks(&db, service).unwrap()).unwrap(), answer);
+}
+
+// ---------- the rules ----------
+
+/// A system in short: each part as `name`, `name=image`, `name!` with an open port, `name.` that runs
+/// once, and each use as `a>b`
+fn short(parts: &str, uses: &str) -> System {
+    let mut compose = String::from("services:\n");
+    for part in parts.split_whitespace() {
+        let (part, image) = part.split_once('=').unwrap_or((part, ""));
+        let name = part.trim_end_matches(['!', '.']);
+        let image = if image.is_empty() { format!("harbor/{name}") } else { image.to_string() };
+        compose += &format!("  {name}:\n    image: {image}\n");
+        if part.ends_with('!') {
+            compose += "    ports: [\"80:80\"]\n";
+        }
+        let waits: Vec<&str> = uses.split_whitespace().filter_map(|u| u.split_once('>')).filter(|(a, _)| *a == name).map(|(_, b)| b).collect();
+        if !waits.is_empty() {
+            compose += "    depends_on:\n";
+        }
+        for to in waits {
+            let once = parts.split_whitespace().any(|p| p == format!("{to}."));
+            compose += &format!("      {to}:\n        condition: {}\n", if once { "service_completed_successfully" } else { "service_started" });
+        }
+    }
+    let test = format!("short-{:x}", parts.bytes().chain(uses.bytes()).fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
+    let map = system(&[("compose.yaml", &compose)], &test);
+    systems(&map.db).unwrap().remove(0)
+}
+
+/// The main path, and each group with its title and who is in it
+fn planned(system: &System) -> (Vec<&str>, Vec<(String, Vec<&str>)>) {
+    let plan = plan(system, entrances(system)[0]);
+    let names = |parts: &[usize]| parts.iter().map(|p| system.parts[*p].name.as_str()).collect::<Vec<_>>();
+    let groups = plan.groups.iter().map(|g| (g.title.clone(), [names(&g.parts), names(&g.more)].concat())).collect();
+    (names(&plan.main), groups)
+}
+
+fn group<'a>(groups: &'a [(String, Vec<&'a str>)], title: &str) -> &'a [&'a str] {
+    groups.iter().find(|(t, _)| t == title).map_or(&[], |(_, parts)| parts)
+}
+
+#[test]
+fn known_images_are_data() {
+    let s = short("desk! tide-db=postgres:16 ropes=confluentinc/cp-kafka:7 lamp=harbor/postgres-tool", "desk>tide-db desk>ropes desk>lamp");
+    let (main, groups) = planned(&s);
+    assert_eq!(main, ["desk"]);
+    assert_eq!(group(&groups, "Data and messages"), ["ropes", "tide-db"]);
+    assert_eq!(group(&groups, "Used by desk"), ["lamp"]);
+    let tile = |name: &str| s.parts.iter().find(|p| p.name == name).map(|p| (p.tile.clone(), p.say.clone())).unwrap();
+    assert_eq!(tile("tide-db"), (Tile::Store, "PostgreSQL".into()));
+    assert_eq!(tile("ropes"), (Tile::Queue, "Kafka".into()));
+}
+
+#[test]
+fn a_database_that_everybody_uses_stays_in_data() {
+    let s = short("a! b c d e f tide-db=postgres", "a>tide-db b>tide-db c>tide-db d>tide-db e>tide-db f>tide-db a>b");
+    let plan = plan(&s, entrances(&s)[0]);
+    let db = s.parts.iter().position(|p| p.name == "tide-db").unwrap();
+    assert!(plan.busy.contains(&db) && plan.strip.is_empty());
+    assert!(plan.groups.iter().any(|g| g.title == "Data and messages" && g.parts == [db]));
+    assert!(plan.lines.iter().all(|l| l.to != End::Part(db)), "its lines are left out");
+    assert_eq!(s.parts[db].used_by, 6);
+}
+
+#[test]
+fn a_part_that_nearly_everybody_uses_has_no_lines() {
+    let five = "a>log b>log c>log d>log e>log a>b";
+    let s = short("a! b c d e f g h i j k log", five);
+    let plan_of = |s: &System| plan(s, entrances(s)[0]).strip.iter().map(|p| s.parts[*p].name.clone()).collect::<Vec<_>>();
+    assert_eq!(plan_of(&s), ["log"]);
+    // Four users are too few, also when they are half of all.
+    assert!(plan_of(&short("a! b c d e f g log", "a>log b>log c>log d>log a>b")).is_empty());
+    // Five of eighteen are less than a third.
+    assert!(plan_of(&short("a! b c d e f g h i j k l m n o p q log", five)).is_empty());
+}
+
+#[test]
+fn a_job_that_runs_once_is_not_on_the_main_path() {
+    let s = short("desk! setup. tide-db=postgres bell", "desk>setup desk>tide-db setup>tide-db setup>bell");
+    let (main, groups) = planned(&s);
+    assert_eq!(main, ["desk"]);
+    assert_eq!(group(&groups, "Runs once at the start"), ["setup"]);
+}
+
+#[test]
+fn the_main_path_starts_where_most_can_be_reached() {
+    let s = short("admin! desk! bell rope lamp", "admin>lamp desk>bell bell>rope bell>lamp");
+    let (main, groups) = planned(&s);
+    assert_eq!(main, ["desk", "bell"]);
+    assert_eq!(group(&groups, "Also open to people"), ["admin"]);
+    let names: Vec<&str> = entrances(&s).iter().map(|p| s.parts[*p].name.as_str()).collect();
+    assert_eq!(names, ["desk", "admin"]);
+    // The user can start from the other one.
+    assert_eq!(plan(&s, entrances(&s)[1]).main.len(), 1);
+}
+
+#[test]
+fn the_main_path_stops_at_a_helper_of_both() {
+    let s = short("door! desk pay rope bell lamp=postgres", "door>desk desk>pay door>rope desk>rope pay>rope pay>lamp rope>lamp rope>bell");
+    let (main, groups) = planned(&s);
+    assert_eq!(main, ["door", "desk", "pay"]);
+    assert_eq!(group(&groups, "Used by 3 on the main path"), ["rope"]);
+}
+
+#[test]
+fn what_nearly_everybody_uses_does_not_make_a_part_important() {
+    let all = "a>log b>log c>log d>log e>log a>flags b>flags c>flags d>flags e>flags";
+    let s = short("a! b c d e f g log flags", &format!("{all} a>b"));
+    assert_eq!(planned(&s).0, ["a"]);
+}
+
+#[test]
+fn three_with_one_image_are_one_card() {
+    let s = short("desk! w1=harbor/work w2=harbor/work w3=harbor/work bell", "w1>bell w2>bell desk>bell");
+    let card = s.parts.iter().find(|p| !p.members.is_empty()).unwrap();
+    assert_eq!((card.name.as_str(), card.say.as_str(), card.members.len()), ("work ×3", "3 services, one image", 3));
+    assert_eq!(s.services, 5);
+    let bell = s.parts.iter().find(|p| p.name == "bell").unwrap();
+    assert_eq!(bell.used_by, 3, "it counts services, not cards");
+    let two = short("desk! w1=harbor/work w2=harbor/work", "");
+    assert!(two.parts.iter().all(|p| p.members.is_empty()));
+    // One that somebody calls keeps its own card.
+    let called = short("desk! w1=harbor/work w2=harbor/work w3=harbor/work", "desk>w1");
+    assert!(called.parts.iter().all(|p| p.members.is_empty()));
+}
+
+#[test]
+fn no_entrance_a_ring_and_only_data() {
+    assert_eq!(planned(&short("a b c", "a>b b>c")).0, ["a"]);
+    assert_eq!(planned(&short("a b c", "a>b b>c c>a")).0[0], "a");
+    let data = short("x=redis y=postgres", "");
+    let (main, groups) = planned(&data);
+    assert_eq!(main.len() + groups.iter().map(|(_, p)| p.len()).sum::<usize>(), 2);
+    // Everybody uses everybody.
+    let all: Vec<String> = ('a'..='h').flat_map(|a| ('a'..='h').filter(move |b| *b != a).map(move |b| format!("{a}>{b}"))).collect();
+    let s = short("a! b c d e f g h", &all.join(" "));
+    assert!(!plan(&s, entrances(&s)[0]).main.is_empty());
+    // One service is no system.
+    let map = system(&[("compose.yaml", "services:\n  desk:\n    image: harbor/desk\n")], "one");
+    assert!(systems(&map.db).unwrap().is_empty());
+}
+
+#[test]
+fn a_large_group_shows_five_and_counts_the_rest() {
+    let s = short("desk! a b c d e f g", "desk>a desk>b desk>c desk>d desk>e desk>f desk>g");
+    let plan = plan(&s, entrances(&s)[0]);
+    assert_eq!((plan.groups[0].parts.len(), plan.groups[0].more.len()), (5, 2));
+    assert_eq!(plan.lines.len(), 1);
+    assert!(plan.lines[0].whole && plan.lines[0].to == End::Group(0));
+}
+
+/// Each part is in one place, and has a line unless nothing is known that joins it to another.
+#[test]
+fn every_part_is_somewhere_and_joined() {
+    let s = short("door! desk pay rope lamp bell far=redis lone", "door>desk desk>pay desk>rope pay>lamp pay>bell bell>far");
+    let plan = plan(&s, entrances(&s)[0]);
+    let mut all: Vec<usize> = plan.main.iter().chain(&plan.strip).copied().chain(plan.groups.iter().flat_map(|g| g.parts.iter().chain(&g.more).copied())).collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..s.parts.len()).collect::<Vec<_>>());
+    let joined = |p: usize| {
+        let holds = |e: &End| match e {
+            End::Part(q) => *q == p,
+            End::Group(g) => plan.groups[*g].parts.contains(&p) || plan.groups[*g].more.contains(&p),
+        };
+        plan.main.contains(&p) || plan.lines.iter().any(|l| holds(&l.from) || holds(&l.to))
+    };
+    for (p, part) in s.parts.iter().enumerate() {
+        assert_eq!(joined(p), part.name != "lone", "{}", part.name);
+    }
+}
+
+#[test]
+fn the_same_system_gives_the_same_plan() {
+    let uses = "door>desk desk>pay desk>rope pay>lamp pay>bell bell>far";
+    let one = short("door! desk pay rope lamp bell far=redis", uses);
+    let other = short("far=redis bell lamp rope pay desk door!", uses);
+    let text = |s: &System| format!("{:?} {:?}", planned(s), plan(s, entrances(s)[0]).lines);
+    assert_eq!(text(&one), text(&other));
+}
+
+#[test]
+fn the_main_file_comes_first() {
+    let two = "services:\n  a:\n    image: x\n  b:\n    image: y\n";
+    let three = format!("{two}  c:\n    image: z\n");
+    let files = [("compose.dev.yaml", three.as_str()), ("deploy/compose.yaml", two), ("docker-compose.prod.yml", three.as_str())];
+    let map = system(&files, "order");
+    let names: Vec<String> = systems(&map.db).unwrap().into_iter().map(|s| s.path).collect();
+    assert_eq!(names[0], "deploy/compose.yaml");
+    assert_eq!(names.len(), 3);
+}
+
+#[test]
+fn the_language_of_a_service() {
+    let compose = "services:\n  desk:\n    build: ./desk\n  web:\n    build: ./web\n  all:\n    build: .\n";
+    let files = [("compose.yaml", compose), ("desk/a.py", "x = 1\n"), ("desk/b.py", "y = 1\n"), ("desk/run.sh", "echo 1\n"), ("web/a.ts", "export const a = 1;\n")];
+    let s = systems(&system(&files, "language").db).unwrap().remove(0);
+    let tiles: Vec<(&str, &Tile)> = s.parts.iter().map(|p| (p.name.as_str(), &p.tile)).collect();
+    assert_eq!(tiles, [("all", &Tile::Plain), ("desk", &Tile::Language("Python".into())), ("web", &Tile::Language("TypeScript".into()))]);
+}
+
+/// Prints the plans of the folders in `CODEMOZO_TRY`, one folder on each line of it
+#[test]
+#[ignore = "reads projects that are not part of this repository"]
+fn plans() {
+    for (at, folder) in std::env::var("CODEMOZO_TRY").unwrap().split_whitespace().enumerate() {
+        let map = map_of(Path::new(folder), &format!("try-{at}"));
+        for s in systems(&map.db).unwrap().iter().take(3) {
+            let (main, groups) = planned(s);
+            let plan = plan(s, entrances(s)[0]);
+            println!("{} {}: {} services, {} parts, {} uses\n  main {main:?}\n  strip {:?}, lines {}", s.repository, s.path, s.services, s.parts.len(), s.uses.len(),
+                plan.strip.iter().map(|p| &s.parts[*p].name).collect::<Vec<_>>(), plan.lines.len());
+            for (title, parts) in groups {
+                println!("  {title}: {parts:?}");
+            }
+        }
+    }
 }

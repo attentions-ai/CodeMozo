@@ -1,0 +1,514 @@
+//! How a system is built, worked out from its Docker Compose file: the way that a request takes,
+//! and the groups that the other services are in. `codemozo view` draws it.
+//!
+//! Everything here follows from rules, so the same map always gives the same picture. The main
+//! path is a good guess and no fact, so the reader can start it from another entrance.
+
+use anyhow::Result;
+use rusqlite::Connection;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The services of one Compose file
+#[derive(Debug, Clone)]
+pub struct System {
+    /// The Compose file in the map, its repository and its path there
+    pub file: i64,
+    pub repository: String,
+    pub path: String,
+    /// How many services the file has. Some of them can share one part.
+    pub services: usize,
+    /// In the order of their names
+    pub parts: Vec<Part>,
+    pub uses: Vec<Use>,
+}
+
+/// A service, or several that run one image and that nothing calls
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub name: String,
+    /// The line under its name, as `PostgreSQL`
+    pub say: String,
+    pub tile: Tile,
+    /// The port that other computers can reach it by. Empty when the number is not known.
+    pub port: Option<String>,
+    pub runs_once: bool,
+    /// The services that it stands for, when it stands for several
+    pub members: Vec<String>,
+    /// How many services use it
+    pub used_by: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tile {
+    Language(String),
+    Store,
+    Queue,
+    Plain,
+}
+
+/// One part uses another. `from` and `to` are places in `System::parts`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Use {
+    pub from: usize,
+    pub to: usize,
+    /// Code reads the address. Else only the settings say it.
+    pub in_code: bool,
+    pub proof: Vec<Proof>,
+}
+
+/// A line that shows a use
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proof {
+    /// The service that uses the other one
+    pub service: String,
+    /// The setting that holds the address. None when the service only waits for the other to start.
+    pub setting: Option<String>,
+    /// The file in the map, and the line
+    pub place: (i64, i64),
+    pub read_at: Option<(i64, i64)>,
+}
+
+/// Which part goes where, before anything has a place
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// The way that a request takes, from the entrance on
+    pub main: Vec<usize>,
+    pub groups: Vec<Group>,
+    /// What nearly everything uses. Its lines are left out.
+    pub strip: Vec<usize>,
+    /// Data that nearly everything uses. It is in its group, but its lines are left out too.
+    pub busy: Vec<usize>,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub title: String,
+    pub look: Look,
+    pub parts: Vec<usize>,
+    /// Those that are only counted, because the group is large
+    pub more: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Data,
+    Once,
+    Open,
+    Used,
+    Alone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum End {
+    Part(usize),
+    /// The group as a whole, by its place in `Plan::groups`
+    Group(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Line {
+    pub from: End,
+    pub to: End,
+    /// It stands for the uses of a whole group.
+    pub whole: bool,
+    /// Code shows each use that it stands for.
+    pub in_code: bool,
+}
+
+/// Images that hold data, by the last part of their name, and what people call them
+const STORES: &[(&str, &str)] = &[
+    ("postgres", "PostgreSQL"),
+    ("mysql", "MySQL"),
+    ("mariadb", "MariaDB"),
+    ("mongo", "MongoDB"),
+    ("redis", "Redis"),
+    ("valkey", "Valkey"),
+    ("memcached", "Memcached"),
+    ("clickhouse", "ClickHouse"),
+    ("clickhouse-server", "ClickHouse"),
+    ("elasticsearch", "Elasticsearch"),
+    ("opensearch", "OpenSearch"),
+    ("minio", "MinIO"),
+    ("seaweedfs", "SeaweedFS"),
+];
+
+/// Images that pass messages on
+const QUEUES: &[(&str, &str)] = &[("kafka", "Kafka"), ("cp-kafka", "Kafka"), ("rabbitmq", "RabbitMQ"), ("nats", "NATS")];
+
+/// The most parts of the main path, the most that a group shows, and the most entrances to choose from
+const LONGEST_PATH: usize = 4;
+const MOST_SHOWN: usize = 6;
+const MOST_ENTRANCES: usize = 8;
+
+/// The fewest services with one image that become one part
+const FEWEST_ALIKE: usize = 3;
+
+/// The fewest users of a part that nearly everything uses
+const FEWEST_USERS: usize = 5;
+
+fn last_of(image: &str) -> &str {
+    image.rsplit('/').next().unwrap_or(image)
+}
+
+/// The tile of a known database or queue, and its name
+fn known(image: &str) -> Option<(Tile, &'static str)> {
+    let find = |all: &[(&str, &'static str)]| all.iter().find(|(name, _)| *name == last_of(image)).map(|(_, say)| *say);
+    find(STORES).map(|say| (Tile::Store, say)).or_else(|| find(QUEUES).map(|say| (Tile::Queue, say)))
+}
+
+/// The language of a file of code, by its name, for the tile of a service
+fn language(kind: &str, path: &str) -> Option<String> {
+    let known = crate::lang::Lang::ALL.iter().any(|l| l.spec().name == kind);
+    match kind {
+        // Scripts and queries are beside the code of a service, and never what it is written in.
+        "Bash" | "SQL" | "PowerShell" => None,
+        "TypeScript and JavaScript" => {
+            let end = path.rsplit('.').next().unwrap_or_default();
+            Some(if matches!(end, "ts" | "tsx" | "mts" | "cts") { "TypeScript" } else { "JavaScript" }.to_string())
+        }
+        _ => known.then(|| kind.to_string()),
+    }
+}
+
+/// A row of the table `service`, with its name and file
+struct Row {
+    symbol: i64,
+    name: String,
+    file: i64,
+    image: String,
+    base: String,
+    home: Option<(i64, String)>,
+    recipe: Option<String>,
+    runs_once: bool,
+    port: Option<String>,
+}
+
+/// Every Compose file with two services or more: first those with the usual name, then the larger
+/// ones.
+pub fn systems(db: &Connection) -> Result<Vec<System>> {
+    let mut rows: BTreeMap<i64, Vec<Row>> = BTreeMap::new();
+    let mut read = db.prepare(
+        "SELECT s.symbol, y.name, y.file, s.image, s.base, s.home_repository, s.home_path, s.recipe, s.runs_once, s.port
+         FROM service s JOIN symbol y ON y.id = s.symbol ORDER BY y.name, s.symbol",
+    )?;
+    let all = read.query_map([], |r| {
+        let home = r.get::<_, Option<i64>>(5)?.zip(r.get(6)?);
+        Ok(Row { symbol: r.get(0)?, name: r.get(1)?, file: r.get(2)?, image: r.get(3)?, base: r.get(4)?, home, recipe: r.get(7)?, runs_once: r.get(8)?, port: r.get(9)? })
+    })?;
+    for row in all {
+        let row = row?;
+        rows.entry(row.file).or_default().push(row);
+    }
+    rows.retain(|_, rows| rows.len() > 1);
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The code files of each repository, in the order of their paths, for the language of a folder
+    let mut code: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
+    let mut read = db.prepare("SELECT repository, path, kind FROM file WHERE NOT is_test ORDER BY repository, path")?;
+    let all = read.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    for file in all {
+        let (repo, path, kind): (i64, String, String) = file?;
+        if let Some(language) = language(&kind, &path) {
+            code.entry(repo).or_default().push((path, language));
+        }
+    }
+    let mut proofs: BTreeMap<(i64, i64), Vec<Proof>> = BTreeMap::new();
+    let mut read = db.prepare(
+        "SELECT u.from_symbol, u.to_symbol, y.name, u.setting, u.file, u.line, u.read_file, u.read_line
+         FROM service_use u JOIN symbol y ON y.id = u.from_symbol ORDER BY 1, 2, u.setting, u.file, u.line",
+    )?;
+    let all = read.query_map([], |r| {
+        let read_at = r.get::<_, Option<i64>>(6)?.zip(r.get(7)?);
+        Ok(((r.get(0)?, r.get(1)?), Proof { service: r.get(2)?, setting: r.get(3)?, place: (r.get(4)?, r.get(5)?), read_at }))
+    })?;
+    for proof in all {
+        let (pair, proof) = proof?;
+        proofs.entry(pair).or_default().push(proof);
+    }
+    let mut out = Vec::new();
+    for (file, rows) in rows {
+        let (repo, repository, path): (i64, String, String) =
+            db.query_row("SELECT r.id, r.name, f.path FROM file f JOIN repository r ON r.id = f.repository WHERE f.id = ?", [file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let language = |home: &(i64, String)| {
+            // A folder that holds the Compose file too is the whole system, and not one service.
+            let holds = |path: &str| home.1.is_empty() || path.strip_prefix(home.1.as_str()).is_some_and(|rest| rest.starts_with('/'));
+            if home.0 == repo && holds(&path) {
+                return None;
+            }
+            let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+            for (_, language) in code.get(&home.0)?.iter().filter(|(path, _)| holds(path)) {
+                *count.entry(language).or_default() += 1;
+            }
+            count.into_iter().max_by_key(|(name, n)| (*n, std::cmp::Reverse(*name))).map(|(name, _)| name.to_string())
+        };
+        out.push(system(file, repository, path.clone(), &rows, &proofs, language));
+    }
+    let usual = |s: &System| matches!(last_of(&s.path), "docker-compose.yml" | "docker-compose.yaml" | "compose.yml" | "compose.yaml");
+    out.sort_by(|a, b| (!usual(a), b.services, &a.repository, &a.path).cmp(&(!usual(b), a.services, &b.repository, &b.path)));
+    Ok(out)
+}
+
+fn system(file: i64, repository: String, path: String, rows: &[Row], proofs: &BTreeMap<(i64, i64), Vec<Proof>>, language: impl Fn(&(i64, String)) -> Option<String>) -> System {
+    let at: BTreeMap<i64, usize> = rows.iter().enumerate().map(|(i, r)| (r.symbol, i)).collect();
+    let pairs: Vec<(usize, usize, &Vec<Proof>)> =
+        proofs.iter().filter_map(|((from, to), proof)| Some((*at.get(from)?, *at.get(to)?, proof))).collect();
+    let called: BTreeSet<usize> = pairs.iter().map(|(_, to, _)| *to).collect();
+    // Services that run one image and that nothing calls, as the workers of a queue
+    let mut alike: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let plain = !called.contains(&i) && row.port.is_none() && !row.runs_once && known(&row.image).or_else(|| known(&row.base)).is_none();
+        let same = if row.image.is_empty() { row.recipe.as_deref().map(|r| (false, r)) } else { Some((true, row.image.as_str())) };
+        if let Some(same) = same.filter(|_| plain) {
+            alike.entry(same).or_default().push(i);
+        }
+    }
+    alike.retain(|_, all| all.len() >= FEWEST_ALIKE);
+    // The first service of each part, with the others that it stands for
+    let mut cards: Vec<(String, usize, Vec<usize>, bool)> = Vec::new();
+    let taken: BTreeSet<usize> = alike.values().flatten().copied().collect();
+    for ((is_image, same), all) in &alike {
+        let name = if *is_image { last_of(same).to_string() } else { shared_start(all.iter().map(|i| rows[*i].name.as_str())) };
+        cards.push((format!("{name} ×{}", all.len()), all[0], all.clone(), *is_image));
+    }
+    cards.extend((0..rows.len()).filter(|i| !taken.contains(i)).map(|i| (rows[i].name.clone(), i, vec![i], false)));
+    cards.sort();
+    let mut part_of = vec![0; rows.len()];
+    for (part, (_, _, all, _)) in cards.iter().enumerate() {
+        all.iter().for_each(|i| part_of[*i] = part);
+    }
+    let mut users = vec![0; cards.len()];
+    let mut uses: BTreeMap<(usize, usize), Vec<Proof>> = BTreeMap::new();
+    for (from, to, proof) in &pairs {
+        users[part_of[*to]] += 1;
+        uses.entry((part_of[*from], part_of[*to])).or_default().extend(proof.iter().cloned());
+    }
+    let parts = cards
+        .into_iter()
+        .zip(users)
+        .map(|((name, first, all, is_image), used_by)| {
+            let row = &rows[first];
+            let written = row.home.as_ref().and_then(&language);
+            let (tile, say) = match (known(&row.image).or_else(|| known(&row.base)), written) {
+                (Some((tile, say)), _) => (tile, say.to_string()),
+                (None, Some(language)) => (Tile::Language(language.clone()), language),
+                (None, None) if row.home.is_some() => (Tile::Plain, "built here".to_string()),
+                (None, None) if row.image.is_empty() => (Tile::Plain, "a service".to_string()),
+                (None, None) => (Tile::Plain, format!("image {}", last_of(&row.image))),
+            };
+            let (say, members) = match all.len() {
+                1 => (say, Vec::new()),
+                n => (format!("{n} services, one {}", if is_image { "image" } else { "build" }), all.iter().map(|i| rows[*i].name.clone()).collect()),
+            };
+            Part { name, say, tile, port: row.port.clone(), runs_once: row.runs_once, members, used_by }
+        })
+        .collect();
+    let uses = uses.into_iter().map(|((from, to), proof)| Use { from, to, in_code: proof.iter().any(|p| p.read_at.is_some()), proof }).collect();
+    System { file, repository, path, services: rows.len(), parts, uses }
+}
+
+/// What several names start with, as `harbor` for `harbor-bell` and `harbor-desk`
+fn shared_start<'a>(mut names: impl Iterator<Item = &'a str>) -> String {
+    let first = names.next().unwrap_or_default();
+    let mut end = first.len();
+    for name in names {
+        let same = first.char_indices().zip(name.chars()).find(|((_, a), b)| a != b).map_or(first.len().min(name.len()), |((i, _), _)| i);
+        end = end.min(same);
+    }
+    let start = first[..end].trim_end_matches(['-', '_', '.']);
+    if start.is_empty() { "one build".to_string() } else { start.to_string() }
+}
+
+/// What the rules ask about a system
+struct Ways {
+    /// The parts that each part uses, and that use it. Jobs that run once are in neither.
+    out: Vec<Vec<usize>>,
+    into: Vec<Vec<usize>>,
+    strip: Vec<usize>,
+    busy: Vec<usize>,
+    data: Vec<usize>,
+    /// The parts that a path can go through
+    free: Vec<usize>,
+}
+
+impl Ways {
+    fn of(system: &System) -> Ways {
+        let parts = &system.parts;
+        let count = parts.len();
+        let (mut out, mut into) = (vec![Vec::new(); count], vec![Vec::new(); count]);
+        for u in system.uses.iter().filter(|u| u.from != u.to && !parts[u.from].runs_once && !parts[u.to].runs_once) {
+            out[u.from].push(u.to);
+            into[u.to].push(u.from);
+        }
+        let is_data = |p: usize| matches!(parts[p].tile, Tile::Store | Tile::Queue);
+        let (busy, strip): (Vec<usize>, Vec<usize>) = (0..count).filter(|p| into[*p].len() >= FEWEST_USERS && into[*p].len() * 3 > count).partition(|p| is_data(*p));
+        let data: Vec<usize> = (0..count).filter(|p| is_data(*p)).collect();
+        let free = (0..count).filter(|p| !strip.contains(p) && !is_data(*p) && !parts[*p].runs_once).collect();
+        Ways { out, into, strip, busy, data, free }
+    }
+
+    /// The parts that a part uses and that get a line
+    fn seen(&self, part: usize) -> Vec<usize> {
+        self.out[part].iter().copied().filter(|p| !self.strip.contains(p) && !self.busy.contains(p)).collect()
+    }
+
+    /// How many parts can be reached from this one, itself counted
+    fn reach(&self, part: usize) -> usize {
+        let mut all = BTreeSet::from([part]);
+        let mut next = vec![part];
+        while let Some(p) = next.pop() {
+            next.extend(self.seen(p).into_iter().filter(|q| all.insert(*q)));
+        }
+        all.len()
+    }
+
+    /// How much a part uses. What nearly everything uses says nothing about one part, but data does.
+    fn rich(&self, part: usize) -> usize {
+        self.out[part].iter().filter(|p| !self.strip.contains(p)).count()
+    }
+
+    /// The one with the most by `weigh`, and the first of these in the order of their names
+    fn most<K: Ord>(&self, parts: impl Iterator<Item = usize>, weigh: impl Fn(usize) -> K) -> Option<usize> {
+        parts.max_by_key(|p| (weigh(*p), std::cmp::Reverse(*p)))
+    }
+}
+
+/// Where the main path can start, the best one first
+pub fn entrances(system: &System) -> Vec<usize> {
+    let ways = Ways::of(system);
+    let mut open: Vec<usize> = ways.free.iter().copied().filter(|p| system.parts[*p].port.is_some()).collect();
+    let weigh = |p: usize| (ways.reach(p), ways.seen(p).len(), ways.into[p].len());
+    open.sort_by_key(|p| (std::cmp::Reverse(weigh(*p)), *p));
+    open.truncate(MOST_ENTRANCES);
+    if open.is_empty() {
+        let uncalled = ways.free.iter().copied().filter(|p| ways.into[*p].is_empty());
+        open.extend(ways.most(uncalled, weigh).or(ways.free.first().copied()).or((!system.parts.is_empty()).then_some(0)));
+    }
+    open
+}
+
+/// The main path from `start`, the groups, and the lines between them
+pub fn plan(system: &System, start: usize) -> Plan {
+    let parts = &system.parts;
+    let ways = Ways::of(system);
+    let mut main = vec![start];
+    while main.len() < LONGEST_PATH {
+        let last = main[main.len() - 1];
+        // A part that an earlier one uses too is a helper of both, and not the next step.
+        let earlier = |p: usize| main[..main.len() - 1].iter().any(|m| ways.out[*m].contains(&p));
+        let next = ways.out[last].iter().copied().filter(|p| ways.free.contains(p) && !main.contains(p) && ways.rich(*p) >= 2 && !earlier(*p));
+        let Some(next) = ways.most(next, |p| (ways.rich(p), ways.reach(p))) else { break };
+        main.push(next);
+    }
+    let mut left: Vec<usize> = (0..parts.len()).filter(|p| !main.contains(p) && !ways.strip.contains(p)).collect();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut add = |title: String, look: Look, left: &mut Vec<usize>, fits: &dyn Fn(usize) -> bool| {
+        let mut all: Vec<usize> = left.iter().copied().filter(|p| fits(*p)).collect();
+        if all.is_empty() {
+            return;
+        }
+        left.retain(|p| !all.contains(p));
+        all.sort_by_key(|p| (std::cmp::Reverse(ways.out[*p].len()), *p));
+        let more = if all.len() > MOST_SHOWN { all.split_off(MOST_SHOWN - 1) } else { Vec::new() };
+        groups.push(Group { title, look, parts: all, more });
+    };
+    let name = |p: usize| parts[p].name.as_str();
+    add("Data and messages".into(), Look::Data, &mut left, &|p| ways.data.contains(&p));
+    add("Runs once at the start".into(), Look::Once, &mut left, &|p| parts[p].runs_once);
+    add("Also open to people".into(), Look::Open, &mut left, &|p| parts[p].port.is_some());
+    let users = |p: usize| main.iter().copied().filter(|m| ways.into[p].contains(m)).collect::<Vec<_>>();
+    for same in left.iter().map(|p| users(*p)).filter(|u| !u.is_empty()).collect::<BTreeSet<_>>() {
+        let title = match same.as_slice() {
+            [one] => format!("Used by {}", name(*one)),
+            [_, _] if main.len() == 2 => "Used by both of them".to_string(),
+            [one, two] => format!("Used by {} and {}", name(*one), name(*two)),
+            more => format!("Used by {} on the main path", more.len()),
+        };
+        add(title, Look::Used, &mut left, &|p| users(p) == same);
+    }
+    add("No caller found".into(), Look::Alone, &mut left, &|p| ways.into[p].is_empty());
+    for same in left.iter().map(|p| ways.into[*p].clone()).collect::<BTreeSet<_>>() {
+        let title = if let [one] = same.as_slice() { format!("Used by {}", name(*one)) } else { "Further in".to_string() };
+        add(title, Look::Used, &mut left, &|p| ways.into[p] == same);
+    }
+    let lines = lines(system, &ways, &main, &groups);
+    Plan { main, groups, strip: ways.strip, busy: ways.busy, lines }
+}
+
+/// The lines that are always there: all from the main path, then one for each part that has none
+fn lines(system: &System, ways: &Ways, main: &[usize], groups: &[Group]) -> Vec<Line> {
+    let mut home = vec![None; system.parts.len()];
+    for (g, group) in groups.iter().enumerate() {
+        group.parts.iter().chain(&group.more).for_each(|p| home[*p] = Some(g));
+    }
+    let size = |g: usize| groups[g].parts.len() + groups[g].more.len();
+    // A part that is only counted has no box of its own, so its line ends at its group.
+    let end = |p: usize| match home[p] {
+        Some(g) if groups[g].more.contains(&p) => End::Group(g),
+        _ => End::Part(p),
+    };
+    let in_code: BTreeSet<(usize, usize)> = system.uses.iter().filter(|u| u.in_code).map(|u| (u.from, u.to)).collect();
+    let mut out: Vec<Line> = Vec::new();
+    let mut has = BTreeSet::new();
+    for pair in main.windows(2) {
+        has.extend(pair);
+    }
+    for &from in main {
+        let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for to in ways.seen(from) {
+            match home[to] {
+                Some(g) => by.entry(g).or_default().push(to),
+                // Back along the main path, or past the next step
+                None if !main.windows(2).any(|w| w == [from, to]) => {
+                    out.push(Line { from: End::Part(from), to: End::Part(to), whole: false, in_code: in_code.contains(&(from, to)) });
+                }
+                None => {}
+            }
+        }
+        for (g, to) in by {
+            has.extend(to.iter().copied());
+            if to.len() == size(g) && to.len() > 1 {
+                out.push(Line { from: End::Part(from), to: End::Group(g), whole: true, in_code: to.iter().all(|t| in_code.contains(&(from, *t))) });
+            } else {
+                out.extend(to.into_iter().map(|t| Line { from: End::Part(from), to: end(t), whole: false, in_code: in_code.contains(&(from, t)) }));
+            }
+        }
+    }
+    // All the parts of a group use the same one.
+    for (g, group) in groups.iter().enumerate().filter(|(g, _)| size(*g) > 1) {
+        let all: Vec<usize> = group.parts.iter().chain(&group.more).copied().collect();
+        for to in ways.seen(all[0]) {
+            if home[to] == Some(g) || !all.iter().all(|p| ways.out[*p].contains(&to)) {
+                continue;
+            }
+            has.insert(to);
+            has.extend(&all);
+            out.push(Line { from: End::Group(g), to: end(to), whole: true, in_code: all.iter().all(|p| in_code.contains(&(*p, to))) });
+        }
+    }
+    for p in 0..system.parts.len() {
+        if main.contains(&p) || ways.strip.contains(&p) || ways.busy.contains(&p) || system.parts[p].runs_once || has.contains(&p) {
+            continue;
+        }
+        let users = ways.into[p].iter().copied().filter(|u| !ways.strip.contains(u));
+        let user = ways.most(users, |u| (main.contains(&u), has.contains(&u), ways.seen(u).len()));
+        let (from, to) = match user {
+            Some(user) => (user, p),
+            None => match ways.most(ways.seen(p).into_iter(), |u| (main.contains(&u), ways.into[u].len())) {
+                Some(used) => (p, used),
+                None => continue,
+            },
+        };
+        has.insert(p);
+        out.push(Line { from: end(from), to: end(to), whole: false, in_code: in_code.contains(&(from, to)) });
+    }
+    // A line inside a group to the group itself shows nothing.
+    let inside = |a: End, b: End| match (a, b) {
+        (End::Group(g), End::Part(p)) | (End::Part(p), End::Group(g)) => home[p] == Some(g),
+        _ => a == b,
+    };
+    let mut seen = BTreeSet::new();
+    out.retain(|l| !inside(l.from, l.to) && seen.insert((l.from, l.to)));
+    out
+}

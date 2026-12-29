@@ -27,6 +27,8 @@ pub struct ServiceFact {
     pub base: String,
     /// The folder of the code that it is built from
     pub home: Option<(RepoId, String)>,
+    /// The Dockerfile that it is built with, by its repository and its path there
+    pub recipe: Option<(RepoId, String)>,
     /// Another service waits until it has done its work and ended
     pub runs_once: bool,
     /// The port that other computers can reach it by. Empty when it has one, but the number is not known.
@@ -159,6 +161,7 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                 image,
                 base: made_by.and_then(|place| n.world.bases.get(place)).map(|b| image_name(b)).unwrap_or_default(),
                 home: service.build.as_ref().and_then(|b| b.found.clone()),
+                recipe: made_by.cloned(),
                 runs_once: services.iter().flat_map(|s| &s.waits_for).any(|w| w.until_done && w.service == service.name),
                 port: service.open_port.as_ref().map(|(port, _)| Some(filled(port, &given)).filter(|p| !p.contains('$')).unwrap_or_default()),
             });
