@@ -568,7 +568,104 @@ fn an_address_in_a_command() {
     }
 }
 
-/// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them
+/// A service can be made from one of another file, which gives it all that it does not say itself.
+#[test]
+fn a_service_made_from_another_one() {
+    let base = "services:\n  store:\n    image: postgres:16\n  work:\n    image: harbor/work\n    environment:\n      BELL_ADDR: bell:1\n      ROPE_ADDR: rope:1\n    depends_on: [store]\n  far:\n    extends: work\n    ports: [\"82:80\"]\n";
+    let main = "services:\n  store:\n    extends: {file: parts/base.yml, service: store}\n  desk:\n    extends:\n      file: parts/base.yml\n      service: far\n    environment:\n      ROPE_ADDR: lamp:1\n  bell:\n    image: harbor/bell\n  rope:\n    image: harbor/rope\n  lamp:\n    image: harbor/lamp\n";
+    let base_name = "parts/docker-compose.base.yml";
+    let main = main.replace("parts/base.yml", base_name);
+    let map = system(&[("docker-compose.hobby.yml", &main), (base_name, &format!("{base}  bell:\n    image: x\n  a:\n    image: x\n  b:\n    image: x\n  c:\n    image: x\n"))], "extends");
+    let of = |text: &str| uses(&map).into_iter().filter(|u| u.starts_with(text)).collect::<Vec<_>>();
+    assert!(of("desk").contains(&format!("desk > bell BELL_ADDR {base_name}:7")), "{:?}", of("desk"));
+    assert!(of("desk").contains(&"desk > lamp ROPE_ADDR docker-compose.hobby.yml:9".to_string()));
+    assert!(of("desk").contains(&format!("desk > store (waits) {base_name}:9")));
+    assert_eq!(of("desk").len(), 3);
+    let all = systems(&map.db).unwrap();
+    let s = all.iter().find(|s| s.path == "docker-compose.hobby.yml").unwrap();
+    let part = |name: &str| s.parts.iter().find(|p| p.name == name).unwrap();
+    assert_eq!((part("store").tile.clone(), part("store").say.as_str()), (Tile::Store, "PostgreSQL"));
+    assert_eq!((part("desk").port.as_deref(), part("desk").say.as_str()), (Some("82"), "image work"));
+}
+
+/// A file that others take their services from is a store of parts, and no system of its own.
+#[test]
+fn a_file_of_parts_comes_last() {
+    let base = "services:\n  a:\n    image: x\n  b:\n    image: y\n  c:\n    image: z\n";
+    let main = "services:\n  a:\n    extends: {file: compose.base.yml, service: a}\n  b:\n    extends: {file: compose.base.yml, service: b}\n";
+    let map = system(&[("compose.base.yml", base), ("compose.hobby.yml", main)], "parts");
+    let paths: Vec<String> = systems(&map.db).unwrap().into_iter().map(|s| s.path).collect();
+    assert_eq!(paths, ["compose.hobby.yml", "compose.base.yml"]);
+}
+
+/// Two services made from each other must not stop anything.
+#[test]
+fn services_made_from_each_other() {
+    let text = "services:\n  a:\n    extends: b\n  b:\n    extends: {service: a}\n  c:\n    extends: c\n  d:\n    extends: {file: far.yml, service: d}\n";
+    assert!(uses(&system(&[("compose.yaml", text)], "ring")).is_empty());
+}
+
+/// A fresh clone has only the example of its settings.
+#[test]
+fn the_example_of_the_settings() {
+    let compose = desk("      BELL_ADDR: ${WHERE}\n    env_file: desk/.env\n");
+    let files = [("compose.yaml", compose.as_str()), (".env.example", "WHERE=bell:1\n"), ("desk/.env.example", "ROPE_ADDR=bell:2\n")];
+    assert_eq!(uses(&system(&files, "example")), ["desk > bell BELL_ADDR compose.yaml:5", "desk > bell ROPE_ADDR desk/.env.example:1"]);
+    // The real file comes first when it is there.
+    let real = [files[0], files[1], files[2], (".env", "WHERE=other\n"), ("desk/.env", "X=1\n")];
+    assert!(uses(&system(&real, "real")).is_empty());
+}
+
+/// One file of settings for all does not make a database use the other services.
+#[test]
+fn a_database_does_not_use_what_a_shared_file_names() {
+    let compose = "services:\n  desk:\n    image: harbor/desk\n    env_file: .env\n  store:\n    image: postgres\n    env_file: .env\n    environment:\n      LAMP_ADDR: lamp:1\n  cache:\n    image: redis\n    env_file: .env\n  lamp:\n    image: harbor/lamp\n";
+    let map = system(&[("compose.yaml", compose), (".env", "CACHE_HOST=cache\nSTORE_HOST=store\n")], "shared-data");
+    let s = systems(&map.db).unwrap().remove(0);
+    let pairs: Vec<String> = s.uses.iter().map(|u| format!("{}>{}", s.parts[u.from].name, s.parts[u.to].name)).collect();
+    assert_eq!(pairs, ["desk>cache", "desk>store", "store>lamp"]);
+}
+
+/// The main file can name a service that only the override file has, and the override file can say
+/// a setting anew.
+#[test]
+fn the_main_file_and_the_override_file_know_each_other() {
+    let main = "services:\n  desk:\n    image: harbor/desk\n    environment:\n      LAMP_HOST: lamp\n      BELL_HOST: bell\n  bell:\n    image: harbor/bell\n";
+    let over = "services:\n  desk:\n    environment:\n      BELL_HOST: far\n  lamp:\n    image: harbor/lamp\n";
+    let map = system(&[("docker-compose.yml", main), ("docker-compose.override.yml", over)], "both");
+    assert_eq!(uses(&map), ["desk > lamp LAMP_HOST docker-compose.yml:5"]);
+}
+
+/// The service that most others call and that keeps its data in several stores is the middle of the
+/// system, and no helper at its side.
+#[test]
+fn the_middle_of_the_system_is_no_helper() {
+    let mut text = "services:\n  door:\n    image: harbor/door\n    ports: [\"80:80\"]\n    depends_on: [core]\n  core:\n    image: harbor/core\n    depends_on: [store, cache]\n  store:\n    image: postgres\n  cache:\n    image: redis\n".to_string();
+    for name in ["ash", "elm", "fir", "oak"] {
+        text += &format!("  {name}:\n    image: harbor/{name}\n    depends_on: [core]\n");
+    }
+    let map = system(&[("compose.yaml", &text)], "middle");
+    let s = systems(&map.db).unwrap().remove(0);
+    let p = plan(&s, entrances(&s)[0]);
+    let names = |all: &[usize]| all.iter().map(|i| s.parts[*i].name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&p.main), names(&p.strip)), (vec!["door".to_string(), "core".to_string()], vec![]));
+}
+
+/// A small file with the usual name, deep in a folder, does not come before the real system. Of two
+/// that are as large, the one that is less deep comes first.
+#[test]
+fn the_real_system_comes_first() {
+    let of = |count: usize| (0..count).fold("services:\n".to_string(), |text, i| format!("{text}  s{i}:\n    image: harbor/s{i}\n"));
+    let (large, small, middle) = (of(12), of(3), of(5));
+    let files = [("tools/docker-compose.yml", small.as_str()), ("docker-compose.hobby.yml", large.as_str())];
+    let paths = |files: &[(&str, &str)], name: &str| systems(&system(files, name).db).unwrap().into_iter().map(|s| s.path).collect::<Vec<_>>();
+    assert_eq!(paths(&files, "large-first"), ["docker-compose.hobby.yml", "tools/docker-compose.yml"]);
+    let files = [("a/b/c/compose.yaml", middle.as_str()), ("run/compose.yaml", middle.as_str()), ("run/compose.dev.yaml", large.as_str())];
+    assert_eq!(paths(&files, "less-deep"), ["run/compose.yaml", "a/b/c/compose.yaml", "run/compose.dev.yaml"]);
+}
+
+/// Prints the plans of the folders or finished maps in `CODEMOZO_TRY`, with spaces between them, and
+/// writes each as JSON into the folder `CODEMOZO_JSON`
 #[test]
 #[ignore = "reads projects that are not part of this repository"]
 fn plans() {
@@ -582,6 +679,22 @@ fn plans() {
                 plan.strip.iter().map(|p| &s.parts[*p].name).collect::<Vec<_>>(), plan.lines.len());
             for (title, parts) in groups {
                 println!("  {title}: {parts:?}");
+            }
+            if let Ok(folder) = std::env::var("CODEMOZO_JSON") {
+                let end = |e: &End| match e {
+                    End::Part(p) => serde_json::json!(p),
+                    End::Group(g) => serde_json::json!({ "group": g }),
+                };
+                let part = |p: &codemozo::architecture::Part| serde_json::json!({ "name": p.name, "say": p.say, "tile": format!("{:?}", p.tile), "port": p.port, "used_by": p.used_by, "members": p.members });
+                let json = serde_json::json!({
+                    "repository": s.repository, "path": s.path, "services": s.services,
+                    "parts": s.parts.iter().map(part).collect::<Vec<_>>(),
+                    "uses": s.uses.iter().map(|u| (u.from, u.to, u.in_code)).collect::<Vec<_>>(),
+                    "main": plan.main, "strip": plan.strip,
+                    "groups": plan.groups.iter().map(|g| serde_json::json!({ "title": g.title, "look": format!("{:?}", g.look), "parts": g.parts, "more": g.more })).collect::<Vec<_>>(),
+                    "lines": plan.lines.iter().map(|l| serde_json::json!({ "from": end(&l.from), "to": end(&l.to), "whole": l.whole, "in_code": l.in_code })).collect::<Vec<_>>(),
+                });
+                std::fs::write(Path::new(&folder).join(format!("{}-{}.json", s.repository, s.path.replace('/', "_"))), json.to_string()).unwrap();
             }
         }
     }

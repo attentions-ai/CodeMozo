@@ -357,6 +357,9 @@ pub struct Service {
     pub mounts: Vec<(Place, String)>,
     /// The services that it waits for before it starts, as Compose's `depends_on`
     pub waits_for: Vec<Wait>,
+    /// The service that it is made from, as Compose's `extends`, and the file that has it. No file
+    /// is this one.
+    pub extends: Option<(Option<Place>, String)>,
     /// The ports that it opens, in the short form of Compose, as `127.0.0.1:8300:80`
     pub ports: Vec<String>,
 }

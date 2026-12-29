@@ -33,6 +33,7 @@ fn read(source: &str) -> Config {
                 dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
                 mounts: mounts(service),
                 waits_for: waits_for(service),
+                extends: extends(service),
                 ports: ports(service),
             });
             // `entrypoint` gives the first words of what the service runs, and `command` the rest.
@@ -134,6 +135,16 @@ fn waits_for(service: &Node) -> Vec<Wait> {
         _ => Vec::new(),
     };
     waits.into_iter().chain(network).collect()
+}
+
+/// `extends: desk`, or a map with the `service` and the `file` that has it
+fn extends(service: &Node) -> Option<(Option<Place>, String)> {
+    let extends = service.get("extends")?;
+    if let Some((name, _)) = extends.text() {
+        return Some((None, name.to_string()));
+    }
+    let (name, _) = extends.get("service")?.text()?;
+    Some((extends.get("file").and_then(Node::text).map(|(file, line)| Place::new(file, line)), name.to_string()))
 }
 
 /// The ports that a service opens. One written as a map is put in the short form.

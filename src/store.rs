@@ -100,7 +100,8 @@ CREATE TABLE service (
     home_path TEXT,
     recipe TEXT,
     runs_once INTEGER NOT NULL,
-    port TEXT
+    port TEXT,
+    is_part INTEGER NOT NULL
 );
 CREATE TABLE service_use (
     from_symbol INTEGER NOT NULL REFERENCES symbol,
@@ -259,11 +260,11 @@ fn write(map: &Map, new: &Path) -> Result<()> {
         for note in &map.notes {
             add.execute(params![number(note.symbol), note.kind, note.text])?;
         }
-        let mut add = tx.prepare("INSERT INTO service VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?;
+        let mut add = tx.prepare("INSERT INTO service VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")?;
         for s in &map.services {
             let recipe = s.recipe.as_ref().map(|(repo, path, stage)| format!("{}/{path} {stage}", map.repos[*repo]));
             let (repo, path) = s.home.as_ref().map(|(repo, path)| (*repo as i64, path)).unzip();
-            add.execute(params![number(s.symbol), s.image, s.base, repo, path, recipe, s.runs_once, s.port])?;
+            add.execute(params![number(s.symbol), s.image, s.base, repo, path, recipe, s.runs_once, s.port, s.is_part])?;
         }
         let mut add = tx.prepare("INSERT INTO service_use VALUES (?, ?, ?, ?, ?, ?, ?)")?;
         for u in &map.service_uses {

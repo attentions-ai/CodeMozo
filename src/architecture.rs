@@ -67,6 +67,8 @@ pub struct Proof {
     /// The file in the map, and the line
     pub place: (i64, i64),
     pub read_at: Option<(i64, i64)>,
+    /// The line is in a file of settings, which many services can share
+    pub from_env: bool,
 }
 
 /// Which part goes where, before anything has a place
@@ -210,6 +212,7 @@ struct Row {
     recipe: Option<String>,
     runs_once: bool,
     port: Option<String>,
+    is_part: bool,
 }
 
 impl Row {
@@ -232,12 +235,12 @@ impl Row {
 pub fn systems(db: &Connection) -> Result<Vec<System>> {
     let mut rows: BTreeMap<i64, Vec<Row>> = BTreeMap::new();
     let mut read = db.prepare(
-        "SELECT s.symbol, y.name, y.file, s.image, s.base, s.home_repository, s.home_path, s.recipe, s.runs_once, s.port
+        "SELECT s.symbol, y.name, y.file, s.image, s.base, s.home_repository, s.home_path, s.recipe, s.runs_once, s.port, s.is_part
          FROM service s JOIN symbol y ON y.id = s.symbol ORDER BY y.name, s.symbol",
     )?;
     let all = read.query_map([], |r| {
         let home = r.get::<_, Option<i64>>(5)?.zip(r.get(6)?);
-        Ok(Row { symbols: vec![r.get(0)?], name: r.get(1)?, file: r.get(2)?, image: r.get(3)?, base: r.get(4)?, home, recipe: r.get(7)?, runs_once: r.get(8)?, port: r.get(9)? })
+        Ok(Row { symbols: vec![r.get(0)?], name: r.get(1)?, file: r.get(2)?, image: r.get(3)?, base: r.get(4)?, home, recipe: r.get(7)?, runs_once: r.get(8)?, port: r.get(9)?, is_part: r.get(10)? })
     })?;
     for row in all {
         let row = row?;
@@ -278,17 +281,20 @@ pub fn systems(db: &Connection) -> Result<Vec<System>> {
     }
     let mut proofs: BTreeMap<(i64, i64), Vec<Proof>> = BTreeMap::new();
     let mut read = db.prepare(
-        "SELECT u.from_symbol, u.to_symbol, y.name, u.setting, u.file, u.line, u.read_file, u.read_line
-         FROM service_use u JOIN symbol y ON y.id = u.from_symbol ORDER BY 1, 2, u.setting, u.file, u.line",
+        "SELECT u.from_symbol, u.to_symbol, y.name, u.setting, u.file, u.line, u.read_file, u.read_line,
+         f.path LIKE '%.env' OR f.path LIKE '%.env.%'
+         FROM service_use u JOIN symbol y ON y.id = u.from_symbol JOIN file f ON f.id = u.file ORDER BY 1, 2, u.setting, u.file, u.line",
     )?;
     let all = read.query_map([], |r| {
         let read_at = r.get::<_, Option<i64>>(6)?.zip(r.get(7)?);
-        Ok(((r.get(0)?, r.get(1)?), Proof { service: r.get(2)?, setting: r.get(3)?, place: (r.get(4)?, r.get(5)?), read_at }))
+        Ok(((r.get(0)?, r.get(1)?), Proof { service: r.get(2)?, setting: r.get(3)?, place: (r.get(4)?, r.get(5)?), read_at, from_env: r.get(8)? }))
     })?;
     for proof in all {
         let (pair, proof) = proof?;
         proofs.entry(pair).or_default().push(proof);
     }
+    // A file whose services others are made from holds parts, and is no system of its own.
+    let of_parts: BTreeSet<i64> = rows.iter().filter(|(_, rows)| rows.iter().filter(|r| r.is_part).count() * 2 > rows.len()).map(|(file, _)| *file).collect();
     let mut out = Vec::new();
     for (file, rows) in rows {
         let (repo, repository, path) = place[&file].clone();
@@ -307,7 +313,14 @@ pub fn systems(db: &Connection) -> Result<Vec<System>> {
         out.push(system(file, repository, path.clone(), &rows, &proofs, language));
     }
     let usual = |s: &System| matches!(last_of(&s.path), "docker-compose.yml" | "docker-compose.yaml" | "compose.yml" | "compose.yaml");
-    out.sort_by(|a, b| (!usual(a), b.services, &a.repository, &a.path).cmp(&(!usual(b), a.services, &b.repository, &b.path)));
+    // The usual name says which file is the system, but not when another one is far larger.
+    let mut largest: BTreeMap<String, usize> = BTreeMap::new();
+    for s in out.iter().filter(|s| !of_parts.contains(&s.file)) {
+        let most = largest.entry(s.repository.clone()).or_default();
+        *most = s.services.max(*most);
+    }
+    let first = |s: &System| usual(s) && s.services * 3 >= largest.get(&s.repository).copied().unwrap_or(0);
+    out.sort_by_cached_key(|s| (of_parts.contains(&s.file), !first(s), std::cmp::Reverse(s.services), s.path.matches('/').count(), s.repository.clone(), s.path.clone()));
     Ok(out)
 }
 
@@ -315,8 +328,13 @@ fn system(file: i64, repository: String, path: String, rows: &[Row], proofs: &BT
     let at: BTreeMap<i64, usize> = rows.iter().enumerate().flat_map(|(i, r)| r.symbols.iter().map(move |s| (*s, i))).collect();
     let mut pairs: BTreeMap<(usize, usize), Vec<Proof>> = BTreeMap::new();
     for ((from, to), proof) in proofs {
-        if let (Some(from), Some(to)) = (at.get(from), at.get(to)) {
-            pairs.entry((*from, *to)).or_default().extend(proof.iter().cloned());
+        let (Some(from), Some(to)) = (at.get(from), at.get(to)) else { continue };
+        // One file of settings for all services names the others to a database too, which reads
+        // none of them.
+        let is_data = known(&rows[*from].image).or_else(|| known(&rows[*from].base)).is_some();
+        let own = proof.iter().filter(|p| !is_data || !p.from_env).cloned().collect::<Vec<_>>();
+        if !own.is_empty() {
+            pairs.entry((*from, *to)).or_default().extend(own);
         }
     }
     let called: BTreeSet<usize> = pairs.keys().map(|(_, to)| *to).collect();
@@ -408,6 +426,8 @@ impl Ways {
         }
         let is_data = |p: usize| matches!(parts[p].tile, Tile::Store | Tile::Queue);
         let (busy, mut strip): (Vec<usize>, Vec<usize>) = (0..count).filter(|p| into[*p].len() >= FEWEST_USERS && into[*p].len() * 3 > count).partition(|p| is_data(*p));
+        // One that keeps its data in several stores is the middle of the system, and no helper.
+        strip.retain(|p| out[*p].iter().filter(|to| is_data(**to)).count() < 2);
         let data: Vec<usize> = (0..count).filter(|p| is_data(*p)).collect();
         let can_lead = |strip: &[usize]| -> Vec<usize> { (0..count).filter(|p| !strip.contains(p) && !is_data(*p) && !parts[*p].runs_once).collect() };
         let mut free = can_lead(&strip);

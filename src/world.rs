@@ -457,7 +457,7 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
             for service in &mut config.services {
                 let build = service.build.iter_mut().chain(service.context.iter_mut()).chain(service.dockerfile.iter_mut());
                 let mounts = service.mounts.iter_mut().map(|(place, _)| place);
-                for place in build.chain(service.env_files.iter_mut()).chain(mounts) {
+                for place in build.chain(service.env_files.iter_mut()).chain(mounts).chain(service.extends.iter_mut().filter_map(|(file, _)| file.as_mut())) {
                     place.found = found(&homes, folder, &place.path);
                 }
             }

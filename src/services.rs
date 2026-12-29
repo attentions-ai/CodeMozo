@@ -12,10 +12,10 @@
 use crate::facts::Line;
 use crate::fast::{HashMap, HashSet};
 use crate::format::compose::open_port;
-use crate::format::{Format, Setting};
+use crate::format::{Command, Format, Service, Setting};
 use crate::names::{Names, SymId};
 use crate::settings::{Followed, image_name};
-use crate::world::{FileId, RepoId};
+use crate::world::{ConfigFile, FileId, RepoId};
 use std::collections::{BTreeMap, HashMap as StdMap};
 
 /// What a service is
@@ -35,6 +35,8 @@ pub struct ServiceFact {
     pub runs_once: bool,
     /// The port that other computers can reach it by. Empty when it has one, but the number is not known.
     pub port: Option<String>,
+    /// A service of another file is made from it
+    pub is_part: bool,
 }
 
 /// One service uses another
@@ -188,39 +190,61 @@ pub fn main_files(path: &str) -> Option<[String; 2]> {
 /// files start in the map.
 pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>, Vec<ServiceUse>) {
     let configs = &n.world.configs;
-    let at_path: HashMap<(RepoId, &str), usize> = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
+    let at_path: Places = configs.iter().enumerate().map(|(i, c)| ((c.repo, c.path.as_str()), i)).collect();
+    let mut override_of: HashMap<usize, usize> = HashMap::default();
+    for (over, config) in configs.iter().enumerate().filter(|(_, c)| c.format == Format::Compose) {
+        let main = main_files(&config.path).into_iter().flatten().find_map(|path| at_path.get(&(config.repo, path.as_str())).copied());
+        override_of.extend(main.map(|main| (main, over)));
+    }
     let mut facts: BTreeMap<SymId, ServiceFact> = BTreeMap::new();
     let mut uses: BTreeMap<(SymId, SymId, Option<String>), ServiceUse> = BTreeMap::new();
+    let mut is_part: HashSet<SymId> = HashSet::default();
     for (at, config) in configs.iter().enumerate().filter(|(_, c)| c.format == Format::Compose) {
         let folder = config.path.rsplit_once('/').map_or("", |(folder, _)| folder);
-        // An override file can name the services of the main file beside it.
+        // Docker reads a main file and the override file beside it as one, so each can name the
+        // services of the other.
         let main = main_files(&config.path).into_iter().flatten().find_map(|path| at_path.get(&(config.repo, path.as_str())).copied());
-        let symbol = |name: &str| [Some(at), main].into_iter().flatten().find_map(|file| settings.services.get(&(file, name.to_string())).copied());
-        let beside = if folder.is_empty() { ".env".to_string() } else { format!("{folder}/.env") };
+        let over = override_of.get(&at).copied();
+        let symbol = |name: &str| [Some(at), main, over].into_iter().flatten().find_map(|file| settings.services.get(&(file, name.to_string())).copied());
         // Compose fills in the variables of the file from the `.env` beside it.
-        let given: StdMap<String, String> = at_path.get(&(config.repo, beside.as_str())).map_or_else(StdMap::new, |&env| {
+        let beside = env_file(&at_path, config.repo, folder, ".env");
+        let given: StdMap<String, String> = beside.map_or_else(StdMap::new, |env| {
             configs[env].config.settings.iter().filter_map(|s| Some((s.name.clone(), s.value.clone()?))).collect()
         });
         let services = &config.config.services;
-        for service in services {
+        let made: Vec<Vec<(usize, &Service)>> = services.iter().map(|service| made_from(configs, &at_path, at, service)).collect();
+        let once: HashSet<&str> = made.iter().flatten().flat_map(|(_, s)| &s.waits_for).filter(|w| w.until_done).map(|w| w.service.as_str()).collect();
+        for (service, made) in services.iter().zip(&made) {
             let Some(from) = symbol(&service.name) else { continue };
-            let image = service.image.as_ref().map(|(image, _)| image_name(&filled(image, &given))).unwrap_or_default();
-            let made_by = service.dockerfile.as_ref().and_then(|d| d.found.as_ref());
+            is_part.extend(made.iter().filter(|(file, _)| *file != at).filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())).copied()));
+            // What a service does not say itself comes from the one that it is made from.
+            let image = made.iter().find_map(|(_, s)| s.image.as_ref()).map(|(image, _)| image_name(&filled(image, &given))).unwrap_or_default();
+            let built = made.iter().map(|(_, s)| *s).find(|s| s.build.is_some());
+            let made_by = built.and_then(|s| s.dockerfile.as_ref()?.found.as_ref());
+            let target = built.and_then(|s| s.target.as_deref());
             // A name that is there twice is one symbol, and the last one counts, as in Compose.
             facts.insert(from, ServiceFact {
                 symbol: from,
                 image,
-                base: made_by.and_then(|place| base_of(n.world.bases.get(place)?, service.target.as_deref())).map(image_name).unwrap_or_default(),
-                home: service.build.as_ref().and_then(|b| b.found.clone()),
-                recipe: made_by.map(|(repo, path)| (*repo, path.clone(), service.target.clone().unwrap_or_default())),
-                runs_once: services.iter().flat_map(|s| &s.waits_for).any(|w| w.until_done && w.service == service.name),
-                port: service.ports.iter().find_map(|p| open_port(&filled(p, &given)).map(number_of)),
+                base: made_by.and_then(|place| base_of(n.world.bases.get(place)?, target)).map(image_name).unwrap_or_default(),
+                home: built.and_then(|s| s.build.as_ref()?.found.clone()),
+                recipe: made_by.map(|(repo, path)| (*repo, path.clone(), target.unwrap_or_default().to_string())),
+                runs_once: once.contains(service.name.as_str()),
+                port: made.iter().flat_map(|(_, s)| &s.ports).find_map(|p| open_port(&filled(p, &given)).map(number_of)),
+                is_part: false,
             });
             // Its own settings, and those of the files that it reads
-            let own = config.config.settings.iter().enumerate().filter(|(_, s)| s.service.as_deref() == Some(service.name.as_str())).map(|(i, s)| (at, i, s));
-            let read = service.env_files.iter().rev().filter_map(|f| f.found.as_ref()).filter_map(|(r, p)| at_path.get(&(*r, p.as_str())).copied());
+            let own = made.iter().flat_map(|(file, s)| {
+                configs[*file].config.settings.iter().enumerate().filter(|(_, set)| set.service.as_deref() == Some(s.name.as_str())).map(move |(i, set)| (*file, i, set))
+            });
+            let read = made.iter().flat_map(|(file, s)| s.env_files.iter().rev().map(move |env| (*file, env))).filter_map(|(file, env)| match &env.found {
+                Some((repo, path)) => at_path.get(&(*repo, path.as_str())).copied(),
+                None => env_file(&at_path, configs[file].repo, configs[file].path.rsplit_once('/').map_or("", |(folder, _)| folder), &filled(&env.path, &given)),
+            });
             let read = read.flat_map(|other| configs[other].config.settings.iter().enumerate().rev().filter(|(_, s)| s.service.is_none()).map(move |(i, s)| (other, i, s)));
-            let mut seen: HashSet<&str> = HashSet::default();
+            // What the override file sets anew no longer counts here.
+            let anew = over.into_iter().flat_map(|over| &configs[over].config.settings).filter(|s| s.service.as_deref() == Some(service.name.as_str()));
+            let mut seen: HashSet<&str> = anew.map(|s| s.name.as_str()).collect();
             for (file, i, setting) in own.chain(read) {
                 // What the service sets itself comes before what a file sets, and a later file
                 // before an earlier one.
@@ -233,30 +257,76 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                         continue;
                     }
                     let Some(to) = symbol(host) else { continue };
-                    let read_at = settings.read_by.get(&(from, settings.setting_of[file][i])).copied();
+                    // The code of the service that it is made from is its code too.
+                    let by = made.iter().filter_map(|(file, s)| settings.services.get(&(*file, s.name.clone())));
+                    let read_at = by.filter_map(|owner| settings.read_by.get(&(*owner, settings.setting_of[file][i]))).next().copied();
                     let place = (files + file, setting.line);
                     let name = Some(setting.name.clone());
                     uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at });
                 }
             }
             // `--rpc-host=bell:50051` in a command. Only what is surely an address counts there.
-            for command in config.config.commands.iter().filter(|c| c.service.as_deref() == Some(service.name.as_str())) {
-                for host in command.programs.iter().flatten().flat_map(|word| named_hosts("", word)) {
-                    let Some(to) = symbol(host).filter(|to| *to != from) else { continue };
-                    let (place, name) = ((files + at, command.line), Some(command.name.clone()));
-                    uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at: None });
+            for kind in ["command", "entrypoint"] {
+                let of = |(file, s): &(usize, &Service)| -> Vec<(usize, &Command)> {
+                    let all = configs[*file].config.commands.iter();
+                    all.filter(|c| c.name == kind && c.service.as_deref() == Some(s.name.as_str())).map(|c| (*file, c)).collect()
+                };
+                let Some(commands) = made.iter().map(of).find(|all| !all.is_empty()) else { continue };
+                for (file, command) in commands {
+                    for host in command.programs.iter().flatten().flat_map(|word| named_hosts("", word)) {
+                        let Some(to) = symbol(host).filter(|to| *to != from) else { continue };
+                        let (place, name) = ((files + file, command.line), Some(command.name.clone()));
+                        uses.entry((from, to, name.clone())).or_insert(ServiceUse { from, to, place, setting: name, read_at: None });
+                    }
                 }
             }
-            for wait in &service.waits_for {
+            for (file, wait) in made.iter().flat_map(|(file, s)| s.waits_for.iter().map(move |w| (*file, w))) {
                 let Some(to) = symbol(&wait.service).filter(|to| *to != from) else { continue };
-                uses.entry((from, to, None)).or_insert(ServiceUse { from, to, place: (files + at, wait.line), setting: None, read_at: None });
+                uses.entry((from, to, None)).or_insert(ServiceUse { from, to, place: (files + file, wait.line), setting: None, read_at: None });
             }
+        }
+    }
+    for symbol in is_part {
+        if let Some(fact) = facts.get_mut(&symbol) {
+            fact.is_part = true;
         }
     }
     // A setting says more than a wait for the same service.
     let told: Vec<(SymId, SymId)> = uses.keys().filter(|(.., s)| s.is_some()).map(|(a, b, _)| (*a, *b)).collect();
     let uses = uses.into_values().filter(|u| u.setting.is_some() || told.binary_search(&(u.from, u.to)).is_err()).collect();
     (facts.into_values().collect(), uses)
+}
+
+/// The config files by their place
+type Places<'a> = HashMap<(RepoId, &'a str), usize>;
+
+/// A file of settings, by its path from a folder. A fresh clone has only the example of it, as
+/// `.env.example`, which says the same names.
+fn env_file(at_path: &Places, repo: RepoId, folder: &str, path: &str) -> Option<usize> {
+    let path = crate::world::clean(&format!("{folder}/{path}"));
+    ["", ".example", ".sample", ".template"].iter().find_map(|end| at_path.get(&(repo, format!("{path}{end}").as_str())).copied())
+}
+
+/// The longest way of services that are made from each other
+const MOST_MADE: usize = 8;
+
+/// A service, then the one that it is made from, and so on, each with its file
+fn made_from<'a>(configs: &'a [ConfigFile], at_path: &Places, at: usize, service: &'a Service) -> Vec<(usize, &'a Service)> {
+    let mut out = vec![(at, service)];
+    while out.len() < MOST_MADE {
+        let (at, last) = out[out.len() - 1];
+        let Some((file, name)) = &last.extends else { break };
+        let file = match file {
+            Some(file) => file.found.as_ref().and_then(|(repo, path)| at_path.get(&(*repo, path.as_str())).copied()),
+            None => Some(at),
+        };
+        let Some((file, next)) = file.and_then(|f| Some((f, configs[f].config.services.iter().rfind(|s| s.name == *name)?))) else { break };
+        if out.iter().any(|(_, s)| std::ptr::eq(*s, next)) {
+            break;
+        }
+        out.push((file, next));
+    }
+    out
 }
 
 /// The value of a setting. One without a value takes the one that `.env` gives its name.
