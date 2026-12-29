@@ -471,6 +471,46 @@ fn the_name_of_a_server_is_no_host() {
     assert_eq!(uses(&map), ["door > desk server haproxy.cfg:4"]);
 }
 
+/// Many programs are built from one folder, and an argument of the build says which one. Code of
+/// another program there is no proof for this one.
+#[test]
+fn an_argument_of_the_build_names_the_program() {
+    let build = |args: &str| format!("    build:\n      context: ./tools\n      args:\n        {args}\n    environment:\n      BELL_ADDR: bell:7070\n");
+    let (desk, lamp, rope, list) = (build("APP: desk"), build("APP: lamp"), build("APP: rope"), build("- APP=desk"));
+    let compose = format!("services:\n  desk:\n{desk}  lamp:\n{lamp}  rope:\n{rope}  twin:\n{list}{BELL}");
+    let reads = "import os\nbell = os.environ[\"BELL_ADDR\"]\n";
+    let files = [
+        ("compose.yaml", compose.as_str()), ("tools/Dockerfile", "FROM python:3\n"),
+        ("tools/bench/app.py", reads), ("tools/desk/app.py", reads), ("tools/lamp/app.py", "x = 1\n"),
+    ];
+    assert_eq!(uses(&system(&files, "build-argument")), [
+        "desk > bell BELL_ADDR compose.yaml:8 read tools/desk/app.py:2",
+        "lamp > bell BELL_ADDR compose.yaml:15",
+        "rope > bell BELL_ADDR compose.yaml:22",
+        "twin > bell BELL_ADDR compose.yaml:29 read tools/desk/app.py:2",
+    ]);
+}
+
+/// An argument that says something else, as the version, changes nothing.
+#[test]
+fn an_argument_that_names_no_program() {
+    let compose = format!("services:\n  desk:\n    build:\n      context: ./desk\n      args:\n        VERSION: dev\n    environment:\n      BELL_ADDR: bell:7070\n{BELL}");
+    let files = [("compose.yaml", compose.as_str()), ("desk/app.py", "import os\nbell = os.environ[\"BELL_ADDR\"]\n")];
+    assert_eq!(uses(&system(&files, "other-argument")), ["desk > bell BELL_ADDR compose.yaml:8 read desk/app.py:2"]);
+}
+
+/// A test sets up what it needs by itself, so it does not prove what the service uses.
+#[test]
+fn a_test_proves_no_use() {
+    let compose = desk("      BELL_ADDR: bell:7070\n      ROPE_ADDR: rope:7070\n") + "  rope:\n    image: harbor/rope\n";
+    let inside = "pub fn run() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rings() {\n        let rope = std::env::var(\"ROPE_ADDR\").unwrap();\n    }\n}\n";
+    let files = [
+        ("compose.yaml", compose.as_str()), ("desk/tests/test_bell.py", "import os\n\ndef test_bell():\n    assert os.environ[\"BELL_ADDR\"]\n"),
+        ("desk/Cargo.toml", "[package]\nname = \"desk\"\n"), ("desk/src/lib.rs", inside),
+    ];
+    assert_eq!(uses(&system(&files, "test-proof")), ["desk > bell BELL_ADDR compose.yaml:5", "desk > rope ROPE_ADDR compose.yaml:6"]);
+}
+
 // ---------- odd files ----------
 
 fn ports(map: &Map) -> Vec<Option<String>> {

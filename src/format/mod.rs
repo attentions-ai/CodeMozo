@@ -356,6 +356,9 @@ pub struct Service {
     pub dockerfile: Option<Place>,
     /// The stage of the Dockerfile that it is built to, as Compose's `target:`. None for the last one.
     pub target: Option<String>,
+    /// What the file gives to the build, as `api` for Compose's `args: { APP: api }`. A value may be
+    /// a password, so it is never kept in the map.
+    pub args: Vec<String>,
     /// The folder of the image that its command runs in, when the file gives one
     pub dir: Option<String>,
     /// The folders and files of the code that it sees at a place of its own, as Compose's
