@@ -71,19 +71,19 @@ That is all. The script asks for no password. You can read [install.sh](install.
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.8/codemozo-0.1.8-$target.tar.gz
-tar -xzf codemozo-0.1.8-$target.tar.gz
-sudo mv codemozo-0.1.8-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.9/codemozo-0.1.9-$target.tar.gz
+tar -xzf codemozo-0.1.9-$target.tar.gz
+sudo mv codemozo-0.1.9-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.8/codemozo-0.1.8-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.8-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.9/codemozo-0.1.9-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.9-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.8-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.9-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -196,6 +196,7 @@ codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
 | How far can I trust this map? | `codemozo status` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 | Does my code hold passwords that an answer can show? | `codemozo passwords` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 | Show me all of it as a picture. | `codemozo view` | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
+| How is my system built? | `codemozo view`, then the tab **Architecture** | <img src="https://img.shields.io/badge/any_time-475569" alt="any time"> |
 
 <details>
 <summary><strong>How to name a thing, and where these lines run</strong></summary>
@@ -320,6 +321,25 @@ network, so it can be sent like a document.
 - **Connections** is the second tab: what it uses and who uses it, with a colour for each kind of
   link.
 
+**See how your system is built.** The tab **Architecture** on the first page draws the services of your
+Docker Compose file: which one uses which, where the databases and queues are, and the way that a
+request probably takes. You draw nothing yourself.
+
+<p align="center">
+  <a href="docs/pictures/architecture.svg"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/architecture-dark.svg">
+    <img src="docs/pictures/architecture.svg" alt="The architecture of PostHog, a public product with 54 services, as CodeMozo draws it. People reach proxy, then web, then recording-api. Around them stand the services that each one uses, the databases and message queues, and the services that nothing was found to call." width="100%">
+  </picture></a>
+</p>
+
+*[PostHog](https://github.com/PostHog/posthog), a public product with 54 services, drawn from its
+`docker-compose.hobby.yml` and its code in December 2026. Click the picture to see it larger.*
+
+- **Click a service** to see everything it uses and what uses it, with the file and line that prove each one.
+- **A solid line** was found in the code. **A dashed line** was found only in the settings.
+- **Save as picture** gives you an SVG file for your own documents.
+- **The picture leaves some lines out** so that you can read it, and the page says how many.
+
 ## What it understands
 
 **31 languages, at two depths.**
@@ -422,6 +442,8 @@ hold something it gets wrong. If you find a wrong or missing link, please
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
   Spring or ASP.NET, is not linked to the function that serves it.
+- The architecture picture is drawn from Docker Compose only, one picture for each file. The way that a
+  request takes is a guess, and you can choose another start.
 - Not read yet: settings in Helm and Terraform, gRPC in Java and JavaScript, the clients of Kafka and
   RabbitMQ outside Spring, and package versions in `go.mod`, `Cargo.toml`, Maven and Gradle.
 
