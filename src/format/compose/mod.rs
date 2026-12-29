@@ -3,7 +3,7 @@
 //! each one, in `command` and `entrypoint`.
 
 use super::yaml::{self, Node};
-use super::{Command, Config, Place, Service, Setting, Spec};
+use super::{Command, Config, Place, Service, Setting, Spec, Wait};
 use crate::facts::Line;
 
 pub static SPEC: Spec = Spec { name: "Docker Compose", claims, read, home: super::folder, largest: super::LARGEST };
@@ -32,6 +32,8 @@ fn read(source: &str) -> Config {
                 target: service.get("build").and_then(|b| b.get("target")).and_then(Node::text).map(|(t, _)| t.to_lowercase()),
                 dir: service.get("working_dir").and_then(Node::text).map(|(dir, _)| dir.to_string()),
                 mounts: mounts(service),
+                waits_for: waits_for(service),
+                open_port: open_port(service),
             });
             // `entrypoint` gives the first words of what the service runs, and `command` the rest.
             let entry = service.entries().iter().find(|(k, ..)| k == "entrypoint").and_then(|(_, line, e)| Some((words(e)?, *line)));
@@ -110,6 +112,66 @@ fn mounts(service: &Node) -> Vec<(Place, String)> {
         (written && to.starts_with('/') && !to.contains('$')).then(|| (Place::new(from, line), to.trim_end_matches('/').to_string()))
     };
     volumes.items().iter().filter_map(one).collect()
+}
+
+/// `depends_on: [tide-db]`, or a map that says for each service what to wait for
+fn waits_for(service: &Node) -> Vec<Wait> {
+    match service.get("depends_on") {
+        Some(Node::List(items)) => {
+            items.iter().filter_map(Node::text).map(|(name, line)| Wait { service: name.to_string(), line, until_done: false }).collect()
+        }
+        Some(Node::Map(entries)) => entries
+            .iter()
+            .map(|(name, line, how)| {
+                let until_done = how.get("condition").and_then(Node::text).is_some_and(|(c, _)| c == "service_completed_successfully");
+                Wait { service: name.clone(), line: *line, until_done }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The first port that the machine opens to other computers: `8300` for `"8300:8000"`. A port of
+/// the container alone gets a new number each time, and one of `127.0.0.1` is for the machine itself.
+fn open_port(service: &Node) -> Option<(String, Line)> {
+    let own = |host: &str| host.starts_with("127.") || matches!(host, "localhost" | "[::1]" | "::1");
+    let one = |item: &Node| match item {
+        Node::Text(text, line) => {
+            let parts = parts(text.split('/').next().unwrap_or(text));
+            let (host, port) = match parts.as_slice() {
+                [port, _] => ("", *port),
+                [host @ .., port, _] => (*host.first()?, *port),
+                _ => return None,
+            };
+            (!port.is_empty() && !own(host)).then(|| (port.to_string(), *line))
+        }
+        Node::Map(_) => {
+            let (port, line) = item.get("published").and_then(Node::text)?;
+            let host = item.get("host_ip").and_then(Node::text).map_or("", |(h, _)| h);
+            (!own(host)).then(|| (port.to_string(), line))
+        }
+        _ => None,
+    };
+    service.get("ports")?.items().iter().find_map(one)
+}
+
+/// The parts of a text between its colons. The colon of `${PORT:-8300}` is inside a variable, and
+/// the ones of `[::1]` are inside an address.
+fn parts(text: &str) -> Vec<&str> {
+    let (mut out, mut start, mut deep) = (Vec::new(), 0, 0usize);
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' | '[' => deep += 1,
+            '}' | ']' => deep = deep.saturating_sub(1),
+            ':' if deep == 0 => {
+                out.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
 }
 
 /// The words of `command` or `entrypoint`: a list of them, or one text that Compose splits as the
@@ -193,6 +255,36 @@ services:
                 ("DEBUG", 14, None, "signal-api"),
             ]
         );
+    }
+
+    #[test]
+    fn what_a_service_waits_for() {
+        let text = "services:\n  door:\n    depends_on: [tide-db]\n  desk:\n    depends_on:\n      setup:\n        condition: service_completed_successfully\n      tide-db:\n        condition: service_healthy\n  bell:\n    image: redis\n";
+        let waits: Vec<Vec<(String, Line, bool)>> =
+            read(text).services.into_iter().map(|s| s.waits_for.into_iter().map(|w| (w.service, w.line, w.until_done)).collect()).collect();
+        assert_eq!(waits[0], [("tide-db".to_string(), 3, false)]);
+        assert_eq!(waits[1], [("setup".to_string(), 6, true), ("tide-db".to_string(), 8, false)]);
+        assert!(waits[2].is_empty());
+    }
+
+    #[test]
+    fn a_port_that_other_computers_can_reach() {
+        for (ports, open) in [
+            ("[\"8300:8000\"]", Some("8300")),
+            ("[\"0.0.0.0:8300:8000/tcp\"]", Some("8300")),
+            ("[\"${DOOR_PORT}:8000\"]", Some("${DOOR_PORT}")),
+            ("[\"${DOOR_PORT:-8300}:8000\"]", Some("${DOOR_PORT:-8300}")),
+            ("[{target: 8000, published: \"8300\"}]", Some("8300")),
+            ("[\"8000\", \"8301:8001\"]", Some("8301")),
+            ("[\"127.0.0.1:8300:8000\"]", None),
+            ("[\"localhost:8300:8000\"]", None),
+            ("[{target: 8000, published: \"8300\", host_ip: 127.0.0.1}]", None),
+            ("[\"8000\"]", None),
+            ("[]", None),
+        ] {
+            let service = read(&format!("services:\n  door:\n    ports: {ports}\n")).services.remove(0);
+            assert_eq!(service.open_port.as_ref().map(|(p, _)| p.as_str()), open, "{ports}");
+        }
     }
 
     #[test]

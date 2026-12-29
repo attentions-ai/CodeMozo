@@ -2,6 +2,7 @@
 
 use crate::cache::Cache;
 use crate::facts::{Expr, ExprKind, Module, Stmt};
+use crate::fast::HashMap;
 use crate::format::{Config, Format};
 use crate::lists::{self, Entry};
 use crate::lang::powerbuilder::pbl;
@@ -35,6 +36,8 @@ pub struct World {
     pub lists: Vec<List>,
     /// Files of the formats that say how code runs, as `.env` and Docker Compose
     pub configs: Vec<ConfigFile>,
+    /// The image that each Dockerfile starts from, by its repository and its path there
+    pub bases: HashMap<(RepoId, String), String>,
     /// Where each repository is on the disk
     pub roots: Vec<PathBuf>,
     /// Every file that the map can depend on, as it was when it was read
@@ -279,7 +282,7 @@ fn made_from(source: &str) -> Option<String> {
 fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) -> Result<World> {
     let roots = repositories(folders, only)?;
     let shown = |path: &str, text: String| if hide { secrets::hide(&text, secrets::settings(path)) } else { text };
-    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), roots: Vec::new(), sources: Vec::new() };
+    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), bases: HashMap::default(), roots: Vec::new(), sources: Vec::new() };
     let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
         .into_iter()
         .map(|(name, root)| {
@@ -441,6 +444,13 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
             // The first format that finds something in the file
             let read = |format: Format| Some((format, (format.spec().read)(text))).filter(|(_, c)| *c != Config::default());
             let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
+            // What an image starts from belongs to the services built from it. It makes no file of the map.
+            if let Some(base) = config.base.take() {
+                world.bases.insert((repo, inside.clone()), base);
+                if config == Config::default() {
+                    continue;
+                }
+            }
             let folder = path.parent().unwrap_or(&root);
             for service in &mut config.services {
                 let build = service.build.iter_mut().chain(service.context.iter_mut()).chain(service.dockerfile.iter_mut());

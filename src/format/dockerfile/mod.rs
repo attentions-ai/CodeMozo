@@ -27,6 +27,8 @@ fn claims(name: &str) -> bool {
 struct Stage {
     alias: Option<String>,
     from: String,
+    /// The image that it starts from through all the stages before it. None when a variable without a value names it.
+    base: Option<String>,
     settings: Vec<Setting>,
     /// The values of `ARG` and `ENV`, which later lines may use as `$NAME`
     values: HashMap<String, String>,
@@ -53,12 +55,14 @@ fn read(source: &str) -> Config {
         let at = line.start_position().row as Line + 1;
         if line.kind() == "from_instruction" {
             let from = line.named_children(&mut line.walk()).find(|n| n.kind() == "image_spec");
-            let from = from.and_then(|s| s.child_by_field_name("name")).map(text).unwrap_or_default().to_lowercase();
+            let from = from.and_then(|s| s.child_by_field_name("name")).map(text).unwrap_or_default();
+            let base = Some(filled(&from, &first)).filter(|b| !b.is_empty() && !b.contains('$'));
+            let from = from.to_lowercase();
             let alias = line.child_by_field_name("as").map(|a| text(a).to_lowercase());
             // A stage that starts from an earlier one has all that the earlier one has.
             let mut stage = match stages.iter().rfind(|s| s.alias.as_deref() == Some(from.as_str())) {
                 Some(base) => Stage { settings: Vec::new(), ..base.clone() },
-                None => Stage { values: first.clone(), image: Image { dir: "/".into(), ..Image::default() }, ..Stage::default() },
+                None => Stage { base, values: first.clone(), image: Image { dir: "/".into(), ..Image::default() }, ..Stage::default() },
             };
             (stage.alias, stage.from) = (alias, from);
             stages.push(stage);
@@ -134,6 +138,7 @@ fn read(source: &str) -> Config {
     }
     // The stage that runs is the last one, with each stage that it starts from.
     let mut settings = Vec::new();
+    let base = stages.last().and_then(|s| s.base.clone());
     let mut at = stages.len().checked_sub(1);
     let mut seen = Vec::new();
     while let Some(i) = at.filter(|i| !seen.contains(i)) {
@@ -165,7 +170,7 @@ fn read(source: &str) -> Config {
     // A stage that starts from another one has the same `ENTRYPOINT` and `CMD` until it sets its own.
     commands.sort_by(|a, b| (a.line, &a.name, a.entry.is_some()).cmp(&(b.line, &b.name, b.entry.is_some())));
     commands.dedup_by(|a, b| (a.line, &a.name) == (b.line, &b.name));
-    Config { settings, commands, image, stages: named, ..Config::default() }
+    Config { settings, commands, image, base, stages: named, ..Config::default() }
 }
 
 /// A path of the image, whole: `app` in the folder `/srv` is `/srv/app`
@@ -239,6 +244,19 @@ mod tests {
         let text = "FROM node:20 AS web\nENV WEB_ONLY=1\n\nFROM python:3.12 AS base\nENV FROM_BASE=1\n\nFROM base\nENV LAST=1\n";
         let all: Vec<String> = names(text).into_iter().map(|(n, ..)| n).collect();
         assert_eq!(all, ["FROM_BASE", "LAST"]);
+    }
+
+    #[test]
+    fn the_image_that_the_last_stage_starts_from() {
+        for (text, base) in [
+            ("FROM rust:1 AS build\nFROM postgres:16\n", Some("postgres")),
+            ("FROM postgres:16 AS pg\nFROM node AS web\nFROM pg\n", Some("postgres")),
+            ("ARG STORE=harbor/valkey\nFROM ${STORE}:8\n", Some("harbor/valkey")),
+            ("ARG STORE\nFROM $STORE\n", None),
+            ("# nothing\n", None),
+        ] {
+            assert_eq!(read(text).base.as_deref(), base, "{text}");
+        }
     }
 
     #[test]

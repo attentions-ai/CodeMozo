@@ -135,6 +135,9 @@ pub struct Config {
     pub image: Option<Image>,
     /// The image of each stage that has a name, as `FROM python AS tidy`, which a build can ask for
     pub stages: Vec<(String, Image)>,
+    /// The image of another file or registry that the built image starts from, without its tag, as
+    /// `postgres` for `FROM postgres:16`
+    pub base: Option<String>,
     /// The folder that a build writes, and the folder of the source that it is made from
     pub made: Option<Made>,
     /// The paths of a contract that another file writes. The world reads that file, because only it
@@ -351,6 +354,19 @@ pub struct Service {
     /// The folders and files of the code that it sees at a place of its own, as Compose's
     /// `volumes: ["./docker:/app/docker"]`: the path as the file writes it, and the place
     pub mounts: Vec<(Place, String)>,
+    /// The services that it waits for before it starts, as Compose's `depends_on`
+    pub waits_for: Vec<Wait>,
+    /// The first port that other computers can reach it by, as the file writes it, and its line
+    pub open_port: Option<(String, Line)>,
+}
+
+/// A service that another one waits for
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wait {
+    pub service: String,
+    pub line: Line,
+    /// Whether it waits until that service has done its work and ended, so that one runs once
+    pub until_done: bool,
 }
 
 /// A folder or file that a config file names, and the line that names it
