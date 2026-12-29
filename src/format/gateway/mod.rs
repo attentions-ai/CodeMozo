@@ -27,7 +27,8 @@ pub fn is_gateway(image: &str) -> bool {
 
 /// The words after which a file of nginx, Caddy, HAProxy or Apache writes where people go
 const SENDS: &[&str] = &["proxy_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass", "grpc_pass", "server", "reverse_proxy", "php_fastcgi", "ProxyPass", "BalancerMember"];
-/// The same, for words that say other things too. Only what is surely an address counts there.
+/// The same, for words that say other things too. Only what is surely an address counts there, and
+/// what `set` keeps in a variable counts only when somebody is sent to that variable.
 const MAY_SEND: &[&str] = &["set", "to"];
 
 fn read(source: &str) -> Config {
@@ -42,6 +43,8 @@ fn read(source: &str) -> Config {
         &[]
     };
     let mut config = Config::default();
+    // The variable of each route that `set` gives
+    let mut kept: Vec<Option<&str>> = Vec::new();
     for (at, line) in source.lines().enumerate() {
         let line = without_comment(line);
         let at = at as Line + 1;
@@ -67,17 +70,46 @@ fn read(source: &str) -> Config {
             }
             // `@api` and `/ring/*` of Caddy say which calls it is about.
             let mut to: Vec<&str> = words.filter(|w| !w.starts_with(['@', '/'])).map(|w| w.trim_matches(['"', '\''])).collect();
+            let variable = (first == "set" && !to.is_empty()).then(|| to.remove(0).trim_start_matches('$'));
             // HAProxy gives each server a name first, and what follows an address is how to use it.
+            // nginx has no such name, and ends the line with a `;`.
             if first == "server" {
-                let place = usize::from(to.get(1).is_some_and(|w| w.contains(':')) && !to[0].contains(':'));
+                let place = usize::from(to.len() > 1 && !line.contains(';'));
                 to = to.get(place).copied().into_iter().collect();
             }
             for to in to {
-                config.routes.push(Route { by: first.to_string(), to: variables(to), line: at, sure });
+                config.routes.push(Route { by: first.to_string(), to: without_way(&variables(to)), line: at, sure });
+                kept.resize(config.routes.len() - 1, None);
+                kept.push(variable);
             }
         }
     }
+    let sent_to: Vec<String> = config.routes.iter().filter(|r| r.sure).filter_map(|r| variable_at(&r.to)).map(str::to_string).collect();
+    let mut kept = kept.into_iter();
+    config.routes.retain_mut(|route| {
+        let Some(variable) = kept.next().flatten() else { return true };
+        route.sure = sent_to.iter().any(|v| v == variable);
+        route.sure
+    });
     if config.routes.is_empty() { Config::default() } else { config }
+}
+
+/// The variable that says the host, as `up` in `http://$up:80`
+fn variable_at(to: &str) -> Option<&str> {
+    let host = to.split_once("://").map_or(to, |(_, host)| host).strip_prefix('$')?;
+    let host = host.strip_prefix('{').unwrap_or(host);
+    Some(&host[..host.find(|c: char| !is_in_name(c)).unwrap_or(host.len())])
+}
+
+fn is_in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The address without the way that nginx puts behind it: `http://bell$request_uri` goes to `bell`.
+/// These variables always begin with a `/`.
+fn without_way(to: &str) -> String {
+    let start = ["$request_uri", "$document_uri", "$uri"].iter().filter_map(|way| to.find(way).filter(|at| !to[at + way.len()..].starts_with(is_in_name))).min();
+    start.map_or(to.to_string(), |at| format!("{}/", &to[..at]))
 }
 
 /// The line without its comment, which starts with a `#` after a space

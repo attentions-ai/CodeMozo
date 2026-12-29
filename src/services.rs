@@ -13,7 +13,7 @@ use crate::facts::Line;
 use crate::fast::{HashMap, HashSet};
 use crate::format::compose::open_port;
 use crate::format::gateway::is_gateway;
-use crate::format::{Command, Format, Service, Setting};
+use crate::format::{Command, Format, Place, Service, Setting};
 use crate::names::{Names, SymId};
 use crate::settings::{Followed, image_name, is_under};
 use crate::world::{ConfigFile, FileId, RepoId, World};
@@ -283,11 +283,16 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
                 }
             }
             // `--rpc-host=bell:50051` in a command. Only what is surely an address counts there.
+            let on_top = over.and_then(|over| Some((over, configs[over].config.services.iter().rfind(|s| s.name == service.name)?)));
             for kind in ["command", "entrypoint"] {
                 let of = |(file, s): &(usize, &Service)| -> Vec<(usize, &Command)> {
                     let all = configs[*file].config.commands.iter();
                     all.filter(|c| c.name == kind && c.service.as_deref() == Some(s.name.as_str())).map(|c| (*file, c)).collect()
                 };
+                // The one of the override file is there instead of this one.
+                if on_top.is_some_and(|top| !of(&top).is_empty()) {
+                    continue;
+                }
                 let Some(commands) = made.iter().map(of).find(|all| !all.is_empty()) else { continue };
                 for (file, command) in commands {
                     for host in command.programs.iter().flatten().flat_map(|word| named_hosts("", word)) {
@@ -300,9 +305,9 @@ pub fn follow(n: &Names, settings: &Followed, files: usize) -> (Vec<ServiceFact>
             // The files of a gateway, whose image an override file leaves to the main one
             let beside = main.into_iter().flat_map(|main| configs[main].config.services.iter().filter(|s| s.name == service.name));
             if made.iter().map(|(_, s)| *s).chain(beside).any(|s| has_gateway(n.world, s)) {
-                let mut gets: Vec<usize> = kept(made, "volumes").iter().flat_map(|(_, s)| gateway_files(n.world, s)).collect();
-                gets.sort_unstable();
-                gets.dedup();
+                let mounts = kept(made, "volumes").iter().flat_map(|(_, s)| &s.mounts);
+                let built = built.filter(|_| on_top.is_none_or(|(_, top)| top.build.is_none() && top.image.is_none()));
+                let gets = files_of_gateway(n.world, mounts, built, on_top.into_iter().flat_map(|(_, top)| &top.mounts));
                 let names: HashSet<&str> = gets.iter().flat_map(|f| &configs[*f].config.route_names).map(String::as_str).collect();
                 for (file, route) in gets.iter().flat_map(|f| configs[*f].config.routes.iter().map(move |r| (*f, r))) {
                     let to = without_variables(&filled(&route.to, &has));
@@ -370,21 +375,69 @@ fn has_gateway(world: &World, service: &Service) -> bool {
     service.image.as_ref().map(|(image, _)| image.as_str()).into_iter().chain(base).any(is_gateway)
 }
 
-/// The files with routes that a service gets: those that it sees at a place of its own, and those
-/// that its Dockerfile copies into the image
+/// The files with routes that a service gets, when no other file says more about it
 pub fn gateway_files(world: &World, service: &Service) -> Vec<usize> {
-    let mut places: Vec<(RepoId, String)> = service.mounts.iter().filter_map(|(place, _)| place.found.clone()).collect();
-    let recipe = service.dockerfile.as_ref().and_then(|d| d.found.as_ref()).and_then(|(repo, path)| world.configs.iter().find(|c| c.repo == *repo && c.path == *path));
-    if let (Some(recipe), Some((repo, context))) = (recipe, service.context.as_ref().and_then(|c| c.found.as_ref())) {
-        let image = match &service.target {
-            Some(target) => recipe.config.stages.iter().rfind(|(name, _)| name == target).map(|(_, image)| image),
-            None => recipe.config.image.as_ref(),
-        };
-        let copied = image.into_iter().flat_map(|i| &i.copies).flat_map(|c| &c.from);
-        places.extend(copied.map(|from| (*repo, crate::world::clean(&format!("{context}/{from}")))));
+    files_of_gateway(world, &service.mounts, Some(service), [])
+}
+
+/// The files with routes that a gateway reads: those that it sees at a place of its own, and those
+/// that the Dockerfile of `built` copies into the image. Of two mounts at one place the first one is
+/// there, and the mounts `on_top`, which are not its own, come before all.
+fn files_of_gateway<'a>(world: &World, mounts: impl IntoIterator<Item = &'a (Place, String)>, built: Option<&Service>, on_top: impl IntoIterator<Item = &'a (Place, String)>) -> Vec<usize> {
+    let mut seen: Vec<(&str, Option<&(RepoId, String)>)> = on_top.into_iter().map(|(_, to)| (to.as_str(), None)).collect();
+    for (place, to) in mounts {
+        if !seen.iter().any(|(other, _)| other == to) {
+            seen.push((to, place.found.as_ref()));
+        }
     }
-    let gets = |c: &ConfigFile| places.iter().any(|(repo, path)| c.repo == *repo && (path.is_empty() || c.path.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))));
+    // A mount hides what the image or a mount above it has there.
+    let on_top_of = |at: &str| (0..seen.len()).filter(|i| below(at, seen[*i].0).is_some()).max_by_key(|i| seen[*i].0.len());
+    let recipe = built.and_then(|s| Some((s, s.dockerfile.as_ref()?.found.as_ref()?, s.context.as_ref()?.found.as_ref()?)));
+    let recipe = recipe.and_then(|(s, (repo, path), context)| Some((s, world.configs.iter().find(|c| c.repo == *repo && c.path == *path)?, context)));
+    let image = recipe.and_then(|(service, recipe, _)| match &service.target {
+        Some(target) => recipe.config.stages.iter().rfind(|(name, _)| name == target).map(|(_, image)| image),
+        None => recipe.config.image.as_ref(),
+    });
+    let mut copied: Vec<(RepoId, String, &str, bool)> = Vec::new();
+    if let (Some((_, _, (repo, context))), Some(image)) = (recipe, image) {
+        for copy in &image.copies {
+            let into = copy.to.ends_with('/') || copy.from.len() > 1;
+            copied.extend(copy.from.iter().map(|from| (*repo, crate::world::clean(&format!("{context}/{from}")), copy.to.trim_end_matches('/'), into)));
+        }
+    }
+    let gets = |c: &ConfigFile| {
+        let mounted = seen.iter().enumerate().any(|(i, (to, from))| {
+            let Some(rest) = from.filter(|(repo, _)| c.repo == *repo).and_then(|(_, from)| below(&c.path, from)) else { return false };
+            let at = format!("{to}{rest}");
+            on_top_of(&at) == Some(i) && is_read(to, &at, rest.is_empty())
+        });
+        mounted || copied.iter().filter(|(repo, ..)| c.repo == *repo).any(|(_, from, to, into)| {
+            let Some(rest) = below(&c.path, from) else { return false };
+            let name = if rest.is_empty() && *into { c.path.rsplit('/').next().unwrap_or("") } else { "" };
+            let at = if name.is_empty() { format!("{to}{rest}") } else { format!("{to}/{name}") };
+            on_top_of(&at).is_none() && is_read(to, &at, rest.is_empty())
+        })
+    };
     world.configs.iter().enumerate().filter(|(_, c)| c.format == Format::Gateway && gets(c)).map(|(i, _)| i).collect()
+}
+
+/// What is left of a path below a folder, with its first `/`. Empty for the folder itself.
+fn below(path: &str, folder: &str) -> Option<String> {
+    if folder.is_empty() {
+        return Some(format!("/{}", path.trim_start_matches('/')));
+    }
+    path.strip_prefix(folder).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(str::to_string)
+}
+
+/// Whether a gateway reads its routes from the file `at` this place, which came there as itself or
+/// with all of the folder `to`. A project that mounts all its files as a website shows it many that
+/// it does not read.
+fn is_read(to: &str, at: &str, as_itself: bool) -> bool {
+    if at.split('/').any(|part| matches!(part, "www" | "html" | "htdocs")) {
+        return false;
+    }
+    let own = |part: &str| matches!(part, "etc" | "conf" | "conf.d" | "config" | "declarative");
+    as_itself || at.starts_with("/etc/") || to.split('/').any(own) || to.rsplit('/').next().is_some_and(is_gateway)
 }
 
 /// The config files by their place
