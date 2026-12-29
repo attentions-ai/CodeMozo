@@ -333,10 +333,12 @@ request probably takes. You draw nothing yourself.
 </p>
 
 *[PostHog](https://github.com/PostHog/posthog), a public product with 54 services, drawn from its
-`docker-compose.hobby.yml` and its code in December 2026. Click the picture to see it larger.*
+`docker-compose.hobby.yml` and the settings files that belong to it, in December 2026. Click the picture
+to see it larger.*
 
 - **Click a service** to see everything it uses and what uses it, with the file and line that prove each one.
-- **A solid line** was found in the code. **A dashed line** was found only in the settings.
+- **A solid line** was found in the code. **A dashed line** was found only in the settings,
+  as every line of this picture.
 - **Save as picture** gives you an SVG file for your own documents.
 - **The picture leaves some lines out** so that you can read it, and the page says how many.
 
