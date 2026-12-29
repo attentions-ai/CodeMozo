@@ -1,5 +1,6 @@
 //! CodeMozo reads many repositories together and links every use to what it uses, with proof.
 
+pub mod architecture;
 pub mod ask;
 pub mod breaks;
 pub mod cache;
@@ -35,6 +36,7 @@ pub mod runs;
 pub mod score;
 pub mod search;
 pub mod secrets;
+pub mod services;
 pub mod settings;
 pub mod signature;
 pub mod status;

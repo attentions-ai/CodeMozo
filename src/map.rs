@@ -89,6 +89,10 @@ pub struct Map {
     /// Text that `search` reads and no link is made from: the first line of a comment of a
     /// symbol, and the route that a function serves, as the code writes it
     pub notes: Vec<Note>,
+    /// What each service of a Docker Compose file is, and which one uses which. They are kept apart
+    /// from the links, because they say how a system is built and not what a change breaks.
+    pub services: Vec<crate::services::ServiceFact>,
+    pub service_uses: Vec<crate::services::ServiceUse>,
     /// Where each repository is on the disk
     pub roots: Vec<std::path::PathBuf>,
     /// Every file that the map can depend on, as it was when it was read

@@ -2,6 +2,7 @@
 
 use crate::cache::Cache;
 use crate::facts::{Expr, ExprKind, Module, Stmt};
+use crate::fast::HashMap;
 use crate::format::{Config, Format};
 use crate::lists::{self, Entry};
 use crate::lang::powerbuilder::pbl;
@@ -35,6 +36,9 @@ pub struct World {
     pub lists: Vec<List>,
     /// Files of the formats that say how code runs, as `.env` and Docker Compose
     pub configs: Vec<ConfigFile>,
+    /// The stages of each Dockerfile and the images that they start from, by its repository and
+    /// its path there
+    pub bases: HashMap<(RepoId, String), Vec<(Option<String>, Option<String>)>>,
     /// Where each repository is on the disk
     pub roots: Vec<PathBuf>,
     /// Every file that the map can depend on, as it was when it was read
@@ -279,7 +283,7 @@ fn made_from(source: &str) -> Option<String> {
 fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) -> Result<World> {
     let roots = repositories(folders, only)?;
     let shown = |path: &str, text: String| if hide { secrets::hide(&text, secrets::settings(path)) } else { text };
-    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), roots: Vec::new(), sources: Vec::new() };
+    let mut world = World { repos: Vec::new(), files: Vec::new(), lists: Vec::new(), configs: Vec::new(), bases: HashMap::default(), roots: Vec::new(), sources: Vec::new() };
     let listed: Vec<(String, PathBuf, Vec<PathBuf>)> = roots
         .into_iter()
         .map(|(name, root)| {
@@ -441,11 +445,19 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
             // The first format that finds something in the file
             let read = |format: Format| Some((format, (format.spec().read)(text))).filter(|(_, c)| *c != Config::default());
             let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
+            // What an image starts from belongs to the services built from it. It makes no file of the map.
+            let bases = std::mem::take(&mut config.bases);
+            if !bases.is_empty() {
+                world.bases.insert((repo, inside.clone()), bases);
+                if config == Config::default() {
+                    continue;
+                }
+            }
             let folder = path.parent().unwrap_or(&root);
             for service in &mut config.services {
                 let build = service.build.iter_mut().chain(service.context.iter_mut()).chain(service.dockerfile.iter_mut());
                 let mounts = service.mounts.iter_mut().map(|(place, _)| place);
-                for place in build.chain(service.env_files.iter_mut()).chain(mounts) {
+                for place in build.chain(service.env_files.iter_mut()).chain(mounts).chain(service.extends.iter_mut().filter_map(|(file, _)| file.as_mut())) {
                     place.found = found(&homes, folder, &place.path);
                 }
             }
@@ -491,6 +503,10 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
         });
         world.files.extend(files);
     }
+    // The file of a gateway counts when a gateway gets it, and says nothing of the code otherwise.
+    let got: BTreeSet<usize> = world.configs.iter().flat_map(|c| &c.config.services).filter(|s| crate::services::may_be_gateway(&world, s)).flat_map(|s| crate::services::gateway_files(&world, s)).collect();
+    let mut at = 0..;
+    world.configs.retain(|c| at.next().is_some_and(|at| c.format != Format::Gateway || got.contains(&at)));
     // Go: an import is known by the name that its package gives itself.
     let go_names: std::collections::HashMap<String, String> =
         world.files.iter().filter_map(|f| f.module.package.clone()).filter(|(path, _)| !path.ends_with("_test")).collect();

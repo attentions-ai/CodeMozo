@@ -66,6 +66,7 @@ rule in the core first: ask a maintainer, and do not start them.
 | `package.json` (`scripts`, `bin`) | Built | Commands that run in the folder of the file |
 | Makefile | Built | Each line of a task is a command that runs in the folder of the file |
 | GitHub workflow (`.github/workflows`) | Built | Each step with `run:` is a command that runs at the top of the repository |
+| Gateways (nginx, Caddy, Envoy, Kong, HAProxy, Apache, Traefik) | Built | A line that sends people to a service of the same Compose file is a use of it. The file counts only when a gateway of a Compose file gets it. Routes that a program writes when it starts are not read |
 | `tsconfig.json` (`outDir`, `rootDir`) | Built | The folder that the build writes, and the folder of its source |
 | `appsettings.json` (.NET) | Built | C# reads `Configuration["Ships:Port"]` |
 | `application.yml`, `.properties` (Spring) | Built | Java and Kotlin read `@Value("${ships.port}")` and `@ConfigurationProperties` |
