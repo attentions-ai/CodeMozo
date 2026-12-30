@@ -273,6 +273,14 @@ fn made_by(source: &str) -> Option<&'static str> {
     MADE_BY.iter().find(|(mark, _)| start.contains(mark)).map(|(_, tool)| *tool)
 }
 
+/// Whether this can be the name of a setting. The map keeps the names, and a mistake in a file can
+/// put a password there, as `- postgres://sam:x@db` or `- DB_PASSWORD x` in Docker Compose.
+fn is_name(name: &str, format: Format) -> bool {
+    // Only a key of a program's own file can have a space, as `"Main Db"`. A variable has none.
+    let of_program = matches!(format, Format::AppSettings | Format::SpringYaml | Format::SpringProperties);
+    (of_program || !name.contains(char::is_whitespace)) && !name.contains(secrets::HIDDEN) && secrets::find(name, false).is_empty()
+}
+
 /// The contract that a tool wrote a file from. The tools of Protobuf say it in the first lines of the
 /// code they write, as `// source: harbor/ship.proto`.
 fn made_from(source: &str) -> Option<String> {
@@ -443,7 +451,11 @@ fn load_all(folders: &[PathBuf], only: &str, cache: Option<&Cache>, hide: bool) 
             // A file may start with the mark of its byte order, which is not part of the text.
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             // The first format that finds something in the file
-            let read = |format: Format| Some((format, (format.spec().read)(text))).filter(|(_, c)| *c != Config::default());
+            let read = |format: Format| {
+                let mut config = (format.spec().read)(text);
+                config.settings.retain(|s| is_name(&s.name, format));
+                Some((format, config)).filter(|(_, c)| *c != Config::default())
+            };
             let Some((format, mut config)) = Format::claiming(&inside).filter(fits).find_map(read) else { continue };
             // What an image starts from belongs to the services built from it. It makes no file of the map.
             let bases = std::mem::take(&mut config.bases);

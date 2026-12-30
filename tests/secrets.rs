@@ -75,6 +75,33 @@ fn a_line_of_json() {
     assert_eq!(hide("- name: API_KEY\n  value: \"tide-4477\" # one\n", true), "- name: API_KEY\n  value: \"[hidden]\" # one\n");
 }
 
+/// The map keeps the names of settings. A password that stands where a name belongs is not one.
+#[test]
+fn a_password_in_the_place_of_a_name() {
+    let shop = Shop::new("no-name");
+    shop.write(
+        "compose.yaml",
+        "services:\n  desk:\n    image: desk\n    environment:\n      - PORT\n      - TIDE_LEVEL=2\n      - postgres://crew:harbor-6601@db/berths\n      \
+         - postgres://crew:harbor-6602@db/berths?ssl=off\n      - DB_PASSWORD harbor-6603\n      - \"DB_PASSWORD: harbor-6604\"\n  \
+         bell:\n    image: bell\n    environment:\n      BELL_TONE: low\n      \"redis://:harbor-6605@db\": x\n",
+    );
+    shop.write(
+        "k8s/desk.yaml",
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: tides}\ndata:\n  \"postgres://crew:harbor-6606@db/x\": x\n  nginx.conf: x\n---\n\
+         apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: rope}\nspec:\n  template:\n    spec:\n      containers:\n        - name: rope\n          image: rope\n          \
+         env:\n            - name: postgres://crew:harbor-6607@db/x\n              value: x\n            - name: ROPE_LENGTH\n              value: x\n",
+    );
+    shop.write("appsettings.json", "{\"Main Db\": \"x\", \"postgres://crew:harbor-6608@db/x\": \"x\"}\n");
+    shop.run(&["index", "shop"]);
+    let db = store::open(&shop.map()).unwrap();
+    let names: Vec<String> = db.prepare("SELECT name FROM symbol").unwrap().query_map([], |r| r.get(0)).unwrap().map(|n| n.unwrap()).collect();
+    let kept: Vec<_> = names.iter().filter(|n| n.contains("harbor-66")).collect();
+    assert!(kept.is_empty(), "{kept:?}");
+    for name in ["desk.PORT", "desk.TIDE_LEVEL", "bell.BELL_TONE", "tides.nginx.conf", "rope.ROPE_LENGTH", "Main Db"] {
+        assert!(names.iter().any(|n| n == name), "{name} is not in {names:?}");
+    }
+}
+
 /// Kubernetes writes the name and the value on two lines.
 #[test]
 fn a_name_and_its_value_on_two_lines() {
