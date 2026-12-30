@@ -950,3 +950,33 @@ fn escaped_quotes() {
     assert_eq!(hide(text, false), text.replace("harbor-4472", HIDDEN));
     assert_eq!(find(text, false)[0].name.as_deref(), Some("password"));
 }
+
+/// `--read-all` keeps no text of the code beside the map. Only the user takes that back.
+#[test]
+fn the_tool_index_keeps_to_read_all() {
+    let shop = Shop::new("tool-read-all");
+    let kept = |map: &str| shop.0.join(format!("{map}.facts")).exists();
+    shop.run(&["index", "shop", "--read-all"]);
+    shop.tool("index", json!({}));
+    assert!(!kept(store::FILE), "the tool kept text of the code");
+    shop.tool("index", json!({ "folders": ["shop"] }));
+    assert!(!kept(store::FILE), "the tool kept text of the code");
+    // Another map takes the choice of the map that the user works with.
+    shop.tool("index", json!({ "map": "other.db", "folders": ["shop"] }));
+    assert!(!kept("other.db"), "the tool kept text of the code beside another map");
+    // The user takes it back.
+    shop.run(&["index"]);
+    assert!(kept(store::FILE));
+    shop.tool("index", json!({}));
+    assert!(kept(store::FILE));
+    shop.tool("index", json!({ "map": "third.db", "folders": ["shop"] }));
+    assert!(kept("third.db"));
+}
+
+/// The first map of all, made by the tool, keeps what it read, as the command does.
+#[test]
+fn the_first_index_of_the_tool_keeps_what_it_read() {
+    let shop = Shop::new("tool-first");
+    shop.tool("index", json!({ "folders": ["shop"] }));
+    assert!(shop.0.join(format!("{}.facts", store::FILE)).exists());
+}
