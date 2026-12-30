@@ -71,19 +71,19 @@ That is all. The script asks for no password. You can read [install.sh](install.
 
 ```bash
 target=aarch64-apple-darwin
-curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.9/codemozo-0.1.9-$target.tar.gz
-tar -xzf codemozo-0.1.9-$target.tar.gz
-sudo mv codemozo-0.1.9-$target/codemozo /usr/local/bin/    # or any folder on your PATH
+curl -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.12/codemozo-0.1.12-$target.tar.gz
+tar -xzf codemozo-0.1.12-$target.tar.gz
+sudo mv codemozo-0.1.12-$target/codemozo /usr/local/bin/    # or any folder on your PATH
 ```
 
 **Windows**, in PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.9/codemozo-0.1.9-x86_64-pc-windows-msvc.zip
-Expand-Archive codemozo-0.1.9-x86_64-pc-windows-msvc.zip -DestinationPath .
+curl.exe -LO https://github.com/attentions-ai/CodeMozo/releases/download/v0.1.12/codemozo-0.1.12-x86_64-pc-windows-msvc.zip
+Expand-Archive codemozo-0.1.12-x86_64-pc-windows-msvc.zip -DestinationPath .
 $bin = "$env:LOCALAPPDATA\Programs\codemozo"    # or any folder on your PATH
 New-Item -ItemType Directory -Force $bin | Out-Null
-Move-Item -Force codemozo-0.1.9-x86_64-pc-windows-msvc\codemozo.exe $bin
+Move-Item -Force codemozo-0.1.12-x86_64-pc-windows-msvc\codemozo.exe $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -178,8 +178,8 @@ codemozo breaks Ship.sail     # Ship.sail stands for a name from your code
 - **It stays current.** After a pull, a branch switch or a commit, the next question makes the map
   again first, when that takes a few seconds. After an edit that is not committed, run
   `codemozo index` again yourself. [When the map is old](#with-an-ai-assistant) has the rules.
-- **With Claude Code or Codex,** run `codemozo install`, restart the assistant, and start it inside
-  that folder. [More on that](#with-an-ai-assistant).
+- **You can do all of this in a chat too.** Run `codemozo install` once, restart Claude Code or Codex, and
+  ask it to index the project. [More on that](#with-an-ai-assistant).
 
 ## What you can do
 
@@ -224,11 +224,46 @@ they were. CodeMozo gives the assistant the map, at the moments that matter:
 
 ```bash
 codemozo install --plan    # says what would change, and writes nothing
-codemozo install           # sets up Claude Code and Codex
+codemozo install           # sets up the assistants that are on this computer
 ```
 
-Then restart the assistant. The first of the three happens by itself: a hook runs before each edit.
-The other two are tools that the assistant calls, and its skill says when. Any other assistant that speaks MCP can start `codemozo mcp` itself.
+Then restart the assistant. **From here on you can stay in the chat.** Open a session in the folder of your
+project and type:
+
+```text
+Use CodeMozo to index this project.
+```
+
+| Step | Where | How often |
+|---|---|---|
+| Install CodeMozo and run `codemozo install` | Terminal | Once per computer |
+| Index a project | Chat or terminal | Once per project |
+| Ask what breaks | Chat or terminal | Any time |
+
+**Each project can have its own map.** In Claude Code and Codex, a session uses the map in the folder that you
+opened it in, or in the nearest folder above it. So index each project in its own folder, and a session in one
+answers from that one.
+
+**In Claude Code and Codex,** the first of the three moments happens by itself: a hook runs before each edit. The
+other two are tools that the assistant calls, and its skill says when.
+
+**Cursor and VS Code (Copilot)** get the same thirteen tools from `codemozo install`, without the hooks, the
+skill and the guard. For any other assistant that speaks MCP, `codemozo install --print` shows what to put in
+its settings.
+
+<details>
+<summary><strong>Claude Desktop, without a terminal</strong></summary>
+
+1. Download the file for your computer from the [latest release](https://github.com/attentions-ai/CodeMozo/releases/latest).
+   Its name ends in `.mcpb`: `darwin-arm64` is a Mac with an Apple chip, `darwin-x64` a Mac with an Intel chip,
+   and `win32-x64` is Windows.
+2. Open it with Claude Desktop, and choose the folder with your code.
+3. Ask in a chat: *Use CodeMozo to index my code.*
+
+Every chat then uses that one folder. If you work on several projects, Claude Code or Codex fits better: there
+the map follows the session.
+
+</details>
 
 **It works with small models that you host yourself.** Your model doesn't have to search the whole
 repository for what to change. `codemozo like` lists the pieces of a feature that you already have, so you
@@ -285,6 +320,8 @@ The rest of your code goes to the model as before.
 It changes only what is its own. In a file that other things are in too, it changes only its own
 entry. A file that it did not write is left alone. `codemozo uninstall` takes out what it wrote and
 nothing else.
+
+Cursor gets one entry in `~/.cursor/mcp.json`, and VS Code (Copilot) one in `~/.copilot/mcp-config.json`.
 
 </details>
 
@@ -440,6 +477,8 @@ hold something it gets wrong. If you find a wrong or missing link, please
   writes is run there in Git Bash and in PowerShell. A whole session of Claude Code or Codex on
   Windows has not been tried yet. If you try one, please
   [tell us](https://github.com/attentions-ai/CodeMozo/issues/81) how it went.
+- It is new in Cursor and VS Code. `codemozo install` writes their settings, and a whole session in either has not
+  been tried yet.
 - It is not in Homebrew or on crates.io. You install it with the script above, or build it.
 - It does not search by meaning. `search` finds words, with no model.
 - Web routes are read for FastAPI and Flask only. A web call to a route of another framework, as Express,
