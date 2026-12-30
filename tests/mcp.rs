@@ -299,6 +299,30 @@ fn index_and_view_write_their_files_in_the_working_folder() {
     harbor.ok("view", json!({}));
 }
 
+/// A desktop app may start the server in `/`, where nobody can write.
+#[test]
+fn index_says_where_a_map_can_go() {
+    let mut harbor = harbor("nowhere");
+    let code = harbor.folder.join("code");
+    std::fs::create_dir_all(code.join("boats")).unwrap();
+    std::fs::write(code.join("boats/ship.py"), "def sail():\n    return 1\n").unwrap();
+    // No system lets anybody write in a folder that is not there.
+    let nowhere = harbor.folder.join("no such folder");
+    harbor.server = Server::new(nowhere.clone(), None);
+    let (text, failed) = harbor.call("index", json!({ "folders": [code] }));
+    let place = code.join(store::FILE);
+    assert!(failed && text.contains("cannot write a map in") && text.contains(&*nowhere.to_string_lossy()), "{text}");
+    assert!(text.contains("Give `map`") && text.contains(&*place.to_string_lossy()), "{text}");
+    assert!(!text.contains("Error code") && !place.exists(), "{text}");
+    // What it says to do works.
+    harbor.ok("index", json!({ "folders": [code], "map": place }));
+    let found = harbor.ok("find", json!({ "name": "sail", "map": place }));
+    assert!(found.contains("ship.py"), "{found}");
+    // Without a folder it still asks for one first.
+    let (text, _) = harbor.call("index", json!({}));
+    assert!(text.contains("`folders` needs"), "{text}");
+}
+
 #[test]
 fn the_tools_that_write_never_replace_what_codemozo_did_not_make() {
     let harbor = harbor("foreign");

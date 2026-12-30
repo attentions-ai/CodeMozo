@@ -212,6 +212,15 @@ impl Server {
             (true, Some(before)) => (before.folders, text(args, "only")?.map_or(before.only, str::to_string)),
             (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
         };
+        // A desktop app may start the server in a folder where nobody can write, as `/`.
+        if self.named_map(args)?.is_none() && !can_write(&self.here) {
+            bail!(
+                "CodeMozo was started in {} and cannot write a map in it. Give `map` a path in a folder of the user, as {}, \
+                 and give the same `map` to every later call",
+                self.here.display(),
+                folders[0].join(store::FILE).display()
+            );
+        }
         // Only the user chooses whether answers hide passwords, and whether text of the code is kept beside
         // the map. So a map that says nothing yet takes the choice of the map that the user works with, and
         // no other map gets around it.
@@ -491,6 +500,16 @@ impl Server {
             page.display()
         ))
     }
+}
+
+/// Whether a new file can be made in this folder. Only trying it says so on every system.
+fn can_write(folder: &Path) -> bool {
+    let probe = folder.join(format!("{}.new.{}", store::FILE, std::process::id()));
+    let made = std::fs::File::options().write(true).create_new(true).open(&probe).is_ok();
+    if made {
+        let _ = std::fs::remove_file(&probe);
+    }
+    made
 }
 
 /// Whether a tool may write this file: one whose name ends as CodeMozo's files do, that is not
