@@ -610,7 +610,7 @@ time goes.
   an invented repository through an edit, a new file, a deleted file, a new name for a file, and a
   change of a Compose file, of `.env`, of a contract, of a C header and of `go.mod`.
 - `codemozo index` with no folder reads the folders of the last time. `--read-all` reads everything and
-  keeps nothing. A kept file that cannot be read, or that another version of CodeMozo wrote, is started
+  keeps nothing, and neither does a later refresh or the tool `index`, until the command runs without it. A kept file that cannot be read, or that another version of CodeMozo wrote, is started
   again.
 - A map, a page or a file of kept facts is replaced only when CodeMozo made the one that is there. A
   file of somebody else stays as it is: `index` and `view` stop when it is in the place of the map or

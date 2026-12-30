@@ -31,6 +31,12 @@ pub fn asked_before(map: &Path) -> Option<Asked> {
     store::asked(&store::open(map).ok()?).ok()?
 }
 
+/// Whether the run that made this map kept the facts of each file next to it. A map that was made with
+/// `--read-all` has none, and only the user takes that back. None when there is no map.
+pub fn keeps(map: &Path) -> Option<bool> {
+    map.exists().then(|| cache::beside(map).exists())
+}
+
 /// Reads `folders` and writes the map. With `keep`, the facts of each file are kept next to the
 /// map, and a file that did not change since the last run is not read again. `hide` is whether
 /// answers hide what looks like a password. With None, it stays as the map had it.
