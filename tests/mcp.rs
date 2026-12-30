@@ -243,7 +243,8 @@ fn status_says_what_the_map_holds() {
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "breaks", "arguments": { "name": "x" } } });
     let reply = server.reply(&call.to_string()).unwrap();
     assert_eq!(reply["result"]["isError"], true);
-    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("codemozo index"));
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Make it with the `index` tool"), "{text}");
 }
 
 #[test]
@@ -297,6 +298,64 @@ fn index_and_view_write_their_files_in_the_working_folder() {
     // Its own files it makes again.
     harbor.ok("index", json!({ "folders": [world()], "only": "car" }));
     harbor.ok("view", json!({}));
+}
+
+/// A desktop app starts the server with a map in the folder that the user chose. At first it is not there.
+#[test]
+fn a_named_map_that_is_not_there_yet_says_what_to_do() {
+    let mut harbor = harbor("first");
+    let code = harbor.folder.join("my code");
+    std::fs::create_dir_all(code.join("boats")).unwrap();
+    std::fs::write(code.join("boats/ship.py"), "def sail():\n    return 1\n").unwrap();
+    let map = code.join(store::FILE);
+    harbor.server = Server::new(harbor.folder.clone(), Some(map.clone()));
+    let status = harbor.ok("status", json!({}));
+    let (find, failed) = harbor.call("find", json!({ "name": "sail" }));
+    assert!(failed);
+    for text in [status, find] {
+        assert!(text.contains(&format!("There is no map at {} yet", map.display())), "{text}");
+        assert!(text.contains("`index` tool") && text.contains(&format!("as {}", code.display())), "{text}");
+        assert!(!text.contains("Error code") && !text.contains("codemozo index"), "{text}");
+        // Without the same `map`, the new one would lie in the working folder and never be found.
+        assert!(text.contains(&format!("`map` as {}", map.display())), "{text}");
+    }
+    harbor.ok("index", json!({ "folders": [code] }));
+    assert!(harbor.ok("find", json!({ "name": "sail" })).contains("ship.py"));
+}
+
+/// A desktop app may start the server in `/`, where nobody can write.
+#[test]
+fn index_says_where_a_map_can_go() {
+    let mut harbor = harbor("nowhere");
+    let code = harbor.folder.join("code");
+    std::fs::create_dir_all(code.join("boats")).unwrap();
+    std::fs::write(code.join("boats/ship.py"), "def sail():\n    return 1\n").unwrap();
+    // No system lets anybody write in a folder that is not there.
+    let nowhere = harbor.folder.join("no such folder");
+    harbor.server = Server::new(nowhere.clone(), None);
+    let (text, failed) = harbor.call("index", json!({ "folders": [code] }));
+    let place = code.join(store::FILE);
+    assert!(failed && text.contains("cannot write a map in") && text.contains(&*nowhere.to_string_lossy()), "{text}");
+    assert!(text.contains("Give `map`") && text.contains(&*place.to_string_lossy()), "{text}");
+    assert!(!text.contains("Error code") && !place.exists(), "{text}");
+    // The same for a map that is named in such a folder, before any code is read.
+    let (text, failed) = harbor.call("index", json!({ "folders": [code], "map": "mine.db" }));
+    assert!(failed && text.contains("cannot write a map in") && !text.contains("Error code"), "{text}");
+    // Beside a git repository and not in it, where the map could be committed.
+    let boats = code.join("boats");
+    std::fs::create_dir_all(boats.join(".git")).unwrap();
+    let (text, _) = harbor.call("index", json!({ "folders": [boats] }));
+    assert!(text.contains(&format!("as {},", place.display())), "{text}");
+    // No place is named that cannot be written either.
+    let (text, _) = harbor.call("index", json!({ "folders": ["."] }));
+    assert!(text.contains("Give `map` a path in a folder of the user, and give"), "{text}");
+    // What it says to do works.
+    harbor.ok("index", json!({ "folders": [code], "map": place }));
+    let found = harbor.ok("find", json!({ "name": "sail", "map": place }));
+    assert!(found.contains("ship.py"), "{found}");
+    // Without a folder it still asks for one first.
+    let (text, _) = harbor.call("index", json!({}));
+    assert!(text.contains("`folders` needs"), "{text}");
 }
 
 #[test]

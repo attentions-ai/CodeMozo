@@ -140,7 +140,8 @@ impl Server {
 
     fn map_to_read(&self, args: &Value) -> Result<PathBuf> {
         match self.named_map(args)? {
-            Some(map) => Ok(map),
+            Some(map) if map.exists() => Ok(map),
+            Some(map) => bail!(no_map_yet(&map)),
             None => store::nearest(&self.here).with_context(|| {
                 format!("there is no map in {} or a folder above it. Make one with the `index` tool", self.here.display())
             }),
@@ -176,7 +177,8 @@ impl Server {
 
     fn status(&self, args: &Value) -> Result<String> {
         let map = match self.named_map(args)? {
-            Some(map) => map,
+            Some(map) if map.exists() => map,
+            Some(map) => return Ok(no_map_yet(&map) + "\n"),
             None => match store::nearest(&self.here) {
                 Some(map) => map,
                 None => {
@@ -212,6 +214,18 @@ impl Server {
             (true, Some(before)) => (before.folders, text(args, "only")?.map_or(before.only, str::to_string)),
             (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
         };
+        // A desktop app may start the server in a folder where nobody can write, as `/`.
+        let place = map.parent().unwrap_or(&self.here);
+        if !can_write(place) {
+            // Beside a repository and not in it, where the map could be committed
+            let beside = if folders[0].join(".git").exists() { folders[0].parent() } else { Some(folders[0].as_path()) };
+            let example = beside.filter(|f| can_write(f)).map_or(String::new(), |f| format!(" as {},", f.join(store::FILE).display()));
+            bail!(
+                "CodeMozo cannot write a map in {}. Give `map` a path in a folder of the user,{example} and give the same \
+                 `map` to every later call",
+                place.display()
+            );
+        }
         // Only the user chooses whether answers hide passwords, and whether text of the code is kept beside
         // the map. So a map that says nothing yet takes the choice of the map that the user works with, and
         // no other map gets around it.
@@ -491,6 +505,28 @@ impl Server {
             page.display()
         ))
     }
+}
+
+/// What to do when the map that was named is not there, as before the first `index`
+fn no_map_yet(map: &Path) -> String {
+    let beside = map.parent().unwrap_or(Path::new("."));
+    format!(
+        "There is no map at {} yet. Make it with the `index` tool: give it a repository, or a folder of repositories, as {}, \
+         and `map` as {}",
+        map.display(),
+        beside.display(),
+        map.display()
+    )
+}
+
+/// Whether a new file can be made in this folder. Only trying it says so on every system.
+fn can_write(folder: &Path) -> bool {
+    let probe = folder.join(format!("{}.new.{}", store::FILE, std::process::id()));
+    let made = std::fs::File::options().write(true).create_new(true).open(&probe).is_ok();
+    if made {
+        let _ = std::fs::remove_file(&probe);
+    }
+    made
 }
 
 /// Whether a tool may write this file: one whose name ends as CodeMozo's files do, that is not
