@@ -278,7 +278,7 @@ fn join_brackets(text: &str) -> Option<String> {
             }
             b'(' => {
                 let after = text[i + 1..].trim_start();
-                let query = ["select", "with", "values"].iter().any(|w| after.len() >= w.len() && after[..w.len()].eq_ignore_ascii_case(w));
+                let query = ["select", "with", "values"].iter().any(|w| after.get(..w.len()).is_some_and(|start| start.eq_ignore_ascii_case(w)));
                 let joins = !query && (joins_open || word == "from" || word == "join");
                 open.push((i, joins));
                 (word, joins_open) = (String::new(), joins);

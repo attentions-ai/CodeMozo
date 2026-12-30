@@ -1217,7 +1217,8 @@ impl<'s> Reader<'s> {
     fn template(&self, node: Node) -> ExprKind {
         let mut parts = Vec::new();
         let start = node.start_byte() + 1;
-        let end = node.end_byte().saturating_sub(1);
+        // The last quote is missing in a broken file.
+        let end = node.end_byte() - usize::from(self.source[..node.end_byte()].ends_with('`'));
         let mut at = start;
         for sub in children(node).into_iter().filter(|n| n.kind() == "template_substitution") {
             if sub.start_byte() > at {

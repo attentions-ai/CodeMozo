@@ -1761,7 +1761,9 @@ impl<'s> Reader<'s> {
         if NOT_CODE.contains(&name.as_str()) || tree.end_byte() < tree.start_byte() + 2 {
             return Err(Vec::new());
         }
-        let inner = &self.source[tree.start_byte() + 1..tree.end_byte() - 1];
+        // The last bracket is missing in a broken file.
+        let inner = &self.source[tree.start_byte() + 1..tree.end_byte()];
+        let inner = inner.strip_suffix([')', ']', '}']).unwrap_or(inner);
         if inner.trim().is_empty() {
             return Ok(Vec::new());
         }
