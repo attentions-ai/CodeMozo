@@ -634,7 +634,7 @@ impl<'a> Linker<'a> {
         self.end(memo);
         // The same reading says which settings the function reads by a parameter.
         if let Some(asked) = self.asked.get(&memo).cloned() {
-            self.asked.entry(Memo::SettingParams(function)).or_insert(Asked { routers: Vec::new(), ..asked });
+            self.asked.entry(Memo::SettingParams(function)).or_insert(Asked { routers: Routers::default(), ..asked });
         }
         found
     }
