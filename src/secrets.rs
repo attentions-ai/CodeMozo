@@ -994,11 +994,14 @@ fn setting(line: &str, named: &mut Option<(String, bool)>, add: Add) {
         return;
     }
     let Some(cut) = text.find(['=', ':']) else { return };
+    // Quotes around the name and the value, as in `- "DB_PASSWORD=x"`. The closing one is not of the value.
+    let around = text.bytes().next().filter(|q| matches!(q, b'"' | b'\'') && !text[1..cut].contains(*q as char));
+    let end = around.and_then(|quote| end_of(&text[cut + 1..], quote));
     let key = text[..cut].trim().trim_matches(['"', '\'']);
     if key.contains(|c| !in_a_name(c)) {
         return;
     }
-    let rest = text[cut + 1..].trim();
+    let rest = text[cut + 1..end.map_or(text.len(), |end| cut + 1 + end)].trim();
     if key == "name" {
         *named = Some(rest.split(" #").next().unwrap_or_default().trim().trim_matches(['"', '\'']).to_string()).map(|name| (name, false));
         return;
@@ -1021,6 +1024,15 @@ fn setting(line: &str, named: &mut Option<(String, bool)>, add: Add) {
     if is_one(&name, bare) {
         add(Why::Name, Some(name), place_in(line, bare), false);
     }
+}
+
+/// Where a quoted text ends. A quote that is written twice is one quote in the text.
+fn end_of(text: &str, quote: u8) -> Option<usize> {
+    let mut end = closes(text, quote)?;
+    while text.as_bytes().get(end + 1) == Some(&quote) {
+        end += 2 + closes(&text[end + 2..], quote)?;
+    }
+    Some(end)
 }
 
 /// How long the first word is, with every quoted part that touches it
