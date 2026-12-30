@@ -372,7 +372,7 @@ fn the_command_takes_tools_by_name() {
         .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&none.stderr).contains("found none of Claude Code, Codex, Cursor and VS Code"));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("found none of Claude Code, Codex, Cursor and VS Code (Copilot)"));
 }
 
 // ---------- the assistants that get the tools only ----------
@@ -394,8 +394,8 @@ fn cursor_and_vs_code_get_the_server() {
     // Nothing else is written, and the report says what they do not get.
     assert_eq!(home.all().values().filter(|text| text.is_some()).count(), 2);
     let said = report(&place, &done, false);
-    assert!(said.contains("Cursor and VS Code get the tools only. The hooks, the skill, the agents and the guard are for Claude Code and Codex."), "{said}");
-    assert!(said.contains("Restart Cursor and VS Code to load the change."), "{said}");
+    assert!(said.contains("Cursor and VS Code (Copilot) get the tools only. The hooks, the skill, the agents and the guard are for Claude Code and Codex."), "{said}");
+    assert!(said.contains("Restart Cursor and VS Code (Copilot) to load the change."), "{said}");
 
     let before = home.all();
     let again = run(&place, &TOOLS_ONLY, INSTALL, false);
@@ -423,6 +423,33 @@ fn their_other_servers_stay() {
     run(&home.place(), &TOOLS_ONLY, UNINSTALL, false);
     assert_eq!(home.get(".cursor/mcp.json"), mine);
     assert_eq!(home.get(".copilot/mcp-config.json"), mine);
+}
+
+/// The program moved, and the user added things of their own to the entry.
+#[test]
+fn what_the_user_added_to_the_entry_stays() {
+    let home = Home::new("cursor-added");
+    let entry = |command: &str| json!({ "command": command, "args": ["mcp"], "env": { "CODEMOZO_MAP": "/work/codemozo.db" }, "tools": ["breaks"] });
+    let file = |command: &str| json!({ "mcpServers": { "codemozo": entry(command), "tide": {}, "wave": {} } });
+    let all = [Client::ClaudeCode, Client::Cursor, Client::VsCode];
+    let files = [".claude.json", ".cursor/mcp.json", ".copilot/mcp-config.json"];
+    for path in files {
+        home.put(path, &file("/old/codemozo").to_string());
+    }
+    let program = env!("CARGO_BIN_EXE_codemozo");
+    for act in [Act::Update, Act::Keep] {
+        for outcome in run(&home.place(), &all, INSTALL, false) {
+            assert_eq!(find(&outcome, "the codemozo MCP server"), &act);
+        }
+        for path in files {
+            assert_eq!(home.json(path), file(program), "{path}");
+        }
+    }
+    // Taking it out leaves the others in their order.
+    run(&home.place(), &all, UNINSTALL, false);
+    for path in files {
+        assert_eq!(home.json(path)["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["tide", "wave"], "{path}");
+    }
 }
 
 #[test]

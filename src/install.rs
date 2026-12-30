@@ -40,7 +40,8 @@ impl Client {
             Client::ClaudeCode => "Claude Code",
             Client::Codex => "Codex",
             Client::Cursor => "Cursor",
-            Client::VsCode => "VS Code",
+            // Copilot's own command line reads the same file.
+            Client::VsCode => "VS Code (Copilot)",
         }
     }
 
@@ -824,6 +825,15 @@ fn server_entry(path: PathBuf, server: Value, how: How) -> Result<Option<Step>> 
     json_file(path, |root| {
         let now = root.get("mcpServers").and_then(|s| s.get("codemozo")).cloned();
         let ours = now.as_ref().is_some_and(is_our_server);
+        // Only the program is ours to change. The user may have added a map, or fewer tools.
+        let server = match &now {
+            Some(now) if ours && !how.force => {
+                let mut kept = now.clone();
+                kept["command"] = server["command"].clone();
+                kept
+            }
+            _ => server,
+        };
         let act = match (&now, how.remove) {
             (None, true) => return Ok(None),
             (Some(_), true) if ours => Act::Remove,
@@ -841,7 +851,7 @@ fn server_entry(path: PathBuf, server: Value, how: How) -> Result<Option<Step>> 
                 servers.as_object_mut().context("its mcpServers are not a JSON object")?.insert("codemozo".into(), server);
             }
             Act::Remove => {
-                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.remove("codemozo"));
+                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.shift_remove("codemozo"));
             }
             Act::Keep | Act::Skip(_) => {}
         }
