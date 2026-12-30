@@ -121,7 +121,7 @@ function Install-CodeMozo {
     Write-Host ''
     Write-Host 'Next:'
     Write-Host '  codemozo index C:\code    # map the folder that holds your repositories'
-    Write-Host '  codemozo install          # set up Claude Code and Codex'
+    Write-Host '  codemozo install          # set up your AI assistants'
 }
 
 Install-CodeMozo

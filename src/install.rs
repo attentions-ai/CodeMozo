@@ -17,16 +17,21 @@ use std::path::{Path, PathBuf};
 pub enum Client {
     ClaudeCode,
     Codex,
+    /// Gets the MCP server only, as VS Code does
+    Cursor,
+    VsCode,
 }
 
 impl Client {
-    pub const ALL: [Client; 2] = [Client::ClaudeCode, Client::Codex];
+    pub const ALL: [Client; 4] = [Client::ClaudeCode, Client::Codex, Client::Cursor, Client::VsCode];
 
     /// The name that `--clients` takes
     pub fn id(self) -> &'static str {
         match self {
             Client::ClaudeCode => "claude-code",
             Client::Codex => "codex",
+            Client::Cursor => "cursor",
+            Client::VsCode => "vs-code",
         }
     }
 
@@ -34,14 +39,34 @@ impl Client {
         match self {
             Client::ClaudeCode => "Claude Code",
             Client::Codex => "Codex",
+            Client::Cursor => "Cursor",
+            // Copilot's own command line reads the same file.
+            Client::VsCode => "VS Code (Copilot)",
         }
+    }
+
+    /// Whether it gets the MCP server and nothing else
+    fn tools_only(self) -> bool {
+        matches!(self, Client::Cursor | Client::VsCode)
     }
 
     pub fn parse(name: &str) -> Result<Client> {
         Client::ALL
             .into_iter()
             .find(|c| c.id() == name.trim())
-            .ok_or_else(|| anyhow!("no tool is named {name}. Use claude-code or codex"))
+            .ok_or_else(|| {
+                let names = listed(&Client::ALL.map(Client::id), "or");
+                anyhow!("no tool is named {name}. Use {names}. For any other, `codemozo install --print` gives what to put in its settings")
+            })
+    }
+}
+
+/// Names as people write them: `a, b and c`
+pub fn listed(names: &[&str], word: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} {word} {last}", first.join(", ")),
     }
 }
 
@@ -53,6 +78,8 @@ pub struct Place {
     pub claude: Option<PathBuf>,
     /// `CODEX_HOME`, when it is set
     pub codex: Option<PathBuf>,
+    /// `COPILOT_HOME`, when it is set
+    pub copilot: Option<PathBuf>,
     /// The folders of `PATH`
     pub path: Vec<PathBuf>,
     /// The codemozo program
@@ -67,6 +94,7 @@ impl Place {
             home: var("HOME").or_else(|| var("USERPROFILE")).context("HOME is not set")?,
             claude: var("CLAUDE_CONFIG_DIR"),
             codex: var("CODEX_HOME"),
+            copilot: var("COPILOT_HOME"),
             path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
             program: std::env::current_exe().context("cannot find the codemozo program")?,
         })
@@ -89,8 +117,14 @@ impl Place {
         self.codex.clone().unwrap_or_else(|| self.home.join(".codex"))
     }
 
+    /// The folder of Copilot, whose servers VS Code uses
+    fn copilot_dir(&self) -> PathBuf {
+        self.copilot.clone().unwrap_or_else(|| self.home.join(".copilot"))
+    }
+
     fn has_program(&self, name: &str) -> bool {
-        self.path.iter().any(|dir| dir.join(name).is_file())
+        let endings: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd"] } else { &[""] };
+        self.path.iter().any(|dir| endings.iter().any(|end| dir.join(format!("{name}{end}")).is_file()))
     }
 
     /// The tools that are on this computer
@@ -105,6 +139,8 @@ impl Place {
                         || self.has_program("claude")
                 }
                 Client::Codex => self.codex.is_some() || self.codex_dir().is_dir() || self.has_program("codex"),
+                Client::Cursor => self.home.join(".cursor").is_dir() || self.has_program("cursor"),
+                Client::VsCode => self.copilot.is_some() || self.copilot_dir().is_dir() || self.has_program("code"),
             })
             .collect()
     }
@@ -215,6 +251,7 @@ pub fn run(place: &Place, clients: &[Client], how: How, plan: bool) -> Vec<Outco
             let steps = match client {
                 Client::ClaudeCode => claude(place, how),
                 Client::Codex => codex(place, how),
+                Client::Cursor | Client::VsCode => tools_only(place, client, how),
             };
             let steps = match steps {
                 Ok(steps) => steps,
@@ -254,7 +291,16 @@ pub fn report(place: &Place, outcomes: &[Outcome], plan: bool) -> String {
         .map(|o| o.client.title())
         .collect();
     if !plan && !changed.is_empty() {
-        out.push_str(&format!("\nRestart {} to load the change.\n", changed.join(" and ")));
+        out.push_str(&format!("\nRestart {} to load the change.\n", listed(&changed, "and")));
+    }
+    let has_server = |o: &&Outcome| o.steps.iter().any(|s| matches!(s.act, Act::Add | Act::Update | Act::Keep));
+    let only: Vec<&str> = outcomes.iter().filter(|o| o.client.tools_only()).filter(has_server).map(|o| o.client.title()).collect();
+    if !only.is_empty() {
+        let get = if only.len() == 1 { "gets" } else { "get" };
+        out.push_str(&format!(
+            "\n{} {get} the tools only. The hooks, the skill, the agents and the guard are for Claude Code and Codex.\n",
+            listed(&only, "and")
+        ));
     }
     let did = |client: Client, what: &str, acts: &[Act]| {
         outcomes.iter().any(|o| o.client == client && o.steps.iter().any(|s| s.what == what && acts.contains(&s.act)))
@@ -319,6 +365,7 @@ pub fn guarded(place: &Place) -> Vec<Client> {
     let is_in = |client: &Client| match client {
         Client::ClaudeCode => in_json(place.claude_dir().join("settings.json")),
         Client::Codex => in_json(place.codex_dir().join("hooks.json")) || in_toml(place.codex_dir().join("config.toml")),
+        Client::Cursor | Client::VsCode => false,
     };
     Client::ALL.into_iter().filter(is_in).collect()
 }
@@ -337,14 +384,15 @@ const CLAUDE_AGENTS_LINE: &str = "The agents `codemozo-scout`, `codemozo-verifie
 /// The name of an agent. Codex's own agents are named with `_`, and Claude Code's with `-`.
 fn agent_name(client: Client, level: &str) -> String {
     match client {
-        Client::ClaudeCode => format!("codemozo-{level}"),
         Client::Codex => format!("codemozo_{level}"),
+        _ => format!("codemozo-{level}"),
     }
 }
 
 /// The skill, with the tools and agents named as the tool names them
 pub fn skill(client: Client) -> Result<String> {
     match client {
+        Client::Cursor | Client::VsCode => bail!("{} gets no skill", client.title()),
         Client::ClaudeCode => Ok(SKILL.to_string()),
         Client::Codex => {
             let [a, b, c] = AGENTS.map(|(level, _)| agent_name(client, level));
@@ -359,6 +407,7 @@ pub fn agent(client: Client, level: &str) -> Result<String> {
     let (_, source) = AGENTS.iter().find(|(l, _)| *l == level).context("no such agent")?;
     let name = agent_name(client, level);
     match client {
+        Client::Cursor | Client::VsCode => bail!("{} gets no agents", client.title()),
         Client::ClaudeCode => Ok(source.to_string()),
         Client::Codex => {
             // The tools of an agent of Codex are the ones of the session that starts it, and it reads
@@ -771,15 +820,20 @@ fn json_hooks_file(path: PathBuf, hooks: &[Hook], guard: &[Hook], mentions: bool
     Ok(step.into_iter().chain(rest).collect())
 }
 
-fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
-    let dir = place.claude_dir();
-    let settings = dir.join("settings.json");
-    let mut steps = Vec::new();
-    let program = place.program.to_string_lossy().into_owned();
-    let server = json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} });
-    steps.extend(json_file(place.claude_json(), |root| {
+/// The entry of CodeMozo in the `mcpServers` of a JSON file
+fn server_entry(path: PathBuf, server: Value, how: How) -> Result<Option<Step>> {
+    json_file(path, |root| {
         let now = root.get("mcpServers").and_then(|s| s.get("codemozo")).cloned();
         let ours = now.as_ref().is_some_and(is_our_server);
+        // Only the program is ours to change. The user may have added a map, or fewer tools.
+        let server = match &now {
+            Some(now) if ours && !how.force => {
+                let mut kept = now.clone();
+                kept["command"] = server["command"].clone();
+                kept
+            }
+            _ => server,
+        };
         let act = match (&now, how.remove) {
             (None, true) => return Ok(None),
             (Some(_), true) if ours => Act::Remove,
@@ -797,12 +851,40 @@ fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
                 servers.as_object_mut().context("its mcpServers are not a JSON object")?.insert("codemozo".into(), server);
             }
             Act::Remove => {
-                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.remove("codemozo"));
+                root.get_mut("mcpServers").and_then(Value::as_object_mut).map(|s| s.shift_remove("codemozo"));
             }
             Act::Keep | Act::Skip(_) => {}
         }
         Ok(Some((act, "the codemozo MCP server".to_string())))
-    })?);
+    })
+}
+
+/// An assistant that gets the MCP server and nothing else
+fn tools_only(place: &Place, client: Client, how: How) -> Result<Vec<Step>> {
+    let program = place.program.to_string_lossy();
+    let (path, server) = match client {
+        Client::VsCode => (
+            place.copilot_dir().join("mcp-config.json"),
+            json!({ "type": "stdio", "command": program, "args": ["mcp"], "tools": ["*"] }),
+        ),
+        _ => (place.home.join(".cursor/mcp.json"), json!({ "command": program, "args": ["mcp"] })),
+    };
+    Ok(server_entry(path, server, how)?.into_iter().collect())
+}
+
+/// What to put in the settings of an assistant that `install` does not know. Most read this form.
+pub fn printed(place: &Place) -> String {
+    let server = json!({ "command": place.program.to_string_lossy(), "args": ["mcp"] });
+    format!("{:#}\n", json!({ "mcpServers": { "codemozo": server } }))
+}
+
+fn claude(place: &Place, how: How) -> Result<Vec<Step>> {
+    let dir = place.claude_dir();
+    let settings = dir.join("settings.json");
+    let mut steps = Vec::new();
+    let program = place.program.to_string_lossy();
+    let server = json!({ "type": "stdio", "command": program, "args": ["mcp"], "env": {} });
+    steps.extend(server_entry(place.claude_json(), server, how)?);
     let handler = |kind| hook_handler(&crate::world::slashes(&place.program), cfg!(windows), true, kind);
     steps.extend(json_hooks_file(settings, &CLAUDE_HOOKS, &CLAUDE_GUARD, true, handler, how)?);
     let skill = (!how.remove).then(|| skill(Client::ClaudeCode)).transpose()?;

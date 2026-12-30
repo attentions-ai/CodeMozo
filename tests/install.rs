@@ -29,6 +29,7 @@ impl Home {
             home: self.0.clone(),
             claude: None,
             codex: None,
+            copilot: None,
             path: Vec::new(),
             program: PathBuf::from(env!("CARGO_BIN_EXE_codemozo")),
         }
@@ -358,9 +359,10 @@ fn the_command_takes_tools_by_name() {
     let said = String::from_utf8_lossy(&plan.stdout);
     assert!(said.contains("Codex\n  add     the codemozo MCP server") && !said.contains("Claude"), "{said}");
     assert!(!Path::new(&home.0).join(".codex").exists());
-    let wrong = codemozo(&["install", "--clients", "cursor"]);
+    let wrong = codemozo(&["install", "--clients", "emacs"]);
     assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("no tool is named cursor"));
+    let said = String::from_utf8_lossy(&wrong.stderr);
+    assert!(said.contains("no tool is named emacs. Use claude-code, codex, cursor or vs-code") && said.contains("--print"), "{said}");
     // With no tool on the computer, it says so.
     let none = Command::new(env!("CARGO_BIN_EXE_codemozo"))
         .arg("install")
@@ -370,7 +372,134 @@ fn the_command_takes_tools_by_name() {
         .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&none.stderr).contains("found neither Claude Code nor Codex"));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("found none of Claude Code, Codex, Cursor and VS Code (Copilot)"));
+}
+
+// ---------- the assistants that get the tools only ----------
+
+const TOOLS_ONLY: [Client; 2] = [Client::Cursor, Client::VsCode];
+
+#[test]
+fn cursor_and_vs_code_get_the_server() {
+    let home = Home::new("cursor");
+    let place = home.place();
+    let done = run(&place, &TOOLS_ONLY, INSTALL, false);
+    for outcome in &done {
+        assert_eq!(acts(outcome), ["add the codemozo MCP server"]);
+    }
+    let program = env!("CARGO_BIN_EXE_codemozo");
+    assert_eq!(home.json(".cursor/mcp.json"), json!({ "mcpServers": { "codemozo": { "command": program, "args": ["mcp"] } } }));
+    let server = json!({ "type": "stdio", "command": program, "args": ["mcp"], "tools": ["*"] });
+    assert_eq!(home.json(".copilot/mcp-config.json"), json!({ "mcpServers": { "codemozo": server } }));
+    // Nothing else is written, and the report says what they do not get.
+    assert_eq!(home.all().values().filter(|text| text.is_some()).count(), 2);
+    let said = report(&place, &done, false);
+    assert!(said.contains("Cursor and VS Code (Copilot) get the tools only. The hooks, the skill, the agents and the guard are for Claude Code and Codex."), "{said}");
+    assert!(said.contains("Restart Cursor and VS Code (Copilot) to load the change."), "{said}");
+
+    let before = home.all();
+    let again = run(&place, &TOOLS_ONLY, INSTALL, false);
+    assert!(again.iter().all(|o| acts(o) == ["keep the codemozo MCP server"]));
+    assert_eq!(home.all(), before);
+
+    // The folder that is set for Copilot is the one that is used.
+    let other = Place { copilot: Some(home.0.join("elsewhere")), ..home.place() };
+    run(&other, &[Client::VsCode], INSTALL, false);
+    assert_eq!(home.json("elsewhere/mcp-config.json")["mcpServers"]["codemozo"]["command"], program);
+}
+
+#[test]
+fn their_other_servers_stay() {
+    let home = Home::new("cursor-others");
+    let mine = "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"tide\": {\n      \"command\": \"tide\"\n    }\n  },\n  \"last\": 1\n}\n";
+    home.put(".cursor/mcp.json", mine);
+    home.put(".copilot/mcp-config.json", mine);
+    run(&home.place(), &TOOLS_ONLY, INSTALL, false);
+    for file in [".cursor/mcp.json", ".copilot/mcp-config.json"] {
+        let now = home.json(file);
+        assert_eq!(now.as_object().unwrap().keys().collect::<Vec<_>>(), ["theme", "mcpServers", "last"]);
+        assert_eq!(now["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["tide", "codemozo"]);
+    }
+    run(&home.place(), &TOOLS_ONLY, UNINSTALL, false);
+    assert_eq!(home.get(".cursor/mcp.json"), mine);
+    assert_eq!(home.get(".copilot/mcp-config.json"), mine);
+}
+
+/// The program moved, and the user added things of their own to the entry.
+#[test]
+fn what_the_user_added_to_the_entry_stays() {
+    let home = Home::new("cursor-added");
+    let entry = |command: &str| json!({ "command": command, "args": ["mcp"], "env": { "CODEMOZO_MAP": "/work/codemozo.db" }, "tools": ["breaks"] });
+    let file = |command: &str| json!({ "mcpServers": { "codemozo": entry(command), "tide": {}, "wave": {} } });
+    let all = [Client::ClaudeCode, Client::Cursor, Client::VsCode];
+    let files = [".claude.json", ".cursor/mcp.json", ".copilot/mcp-config.json"];
+    for path in files {
+        home.put(path, &file("/old/codemozo").to_string());
+    }
+    let program = env!("CARGO_BIN_EXE_codemozo");
+    for act in [Act::Update, Act::Keep] {
+        for outcome in run(&home.place(), &all, INSTALL, false) {
+            assert_eq!(find(&outcome, "the codemozo MCP server"), &act);
+        }
+        for path in files {
+            assert_eq!(home.json(path), file(program), "{path}");
+        }
+    }
+    // Taking it out leaves the others in their order.
+    run(&home.place(), &all, UNINSTALL, false);
+    for path in files {
+        assert_eq!(home.json(path)["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["tide", "wave"], "{path}");
+    }
+}
+
+#[test]
+fn a_broken_mcp_json_is_left_alone() {
+    let home = Home::new("cursor-broken");
+    home.put(".cursor/mcp.json", "{\"mcpServers\": ");
+    let done = run(&home.place(), &TOOLS_ONLY, INSTALL, false);
+    assert!(done[0].error.as_ref().unwrap().contains("cannot read"), "{:?}", done[0].error);
+    assert_eq!(home.get(".cursor/mcp.json"), "{\"mcpServers\": ");
+    assert_eq!(acts(&done[1]), ["add the codemozo MCP server"]);
+    assert!(!report(&home.place(), &done, false).contains("Cursor and VS Code get"));
+}
+
+#[test]
+fn a_server_of_somebody_else_named_codemozo_stays() {
+    let home = Home::new("cursor-foreign");
+    home.put(".cursor/mcp.json", "{\"mcpServers\": {\"codemozo\": {\"command\": \"docker\", \"args\": [\"run\", \"mine\"]}}}\n");
+    let before = home.all();
+    let only = [Client::Cursor];
+    assert!(matches!(run(&home.place(), &only, INSTALL, false)[0].steps[0].act, Act::Skip(_)));
+    assert!(matches!(run(&home.place(), &only, UNINSTALL, false)[0].steps[0].act, Act::Skip(_)));
+    assert_eq!(home.all(), before);
+    run(&home.place(), &only, force(INSTALL), false);
+    assert_eq!(home.json(".cursor/mcp.json")["mcpServers"]["codemozo"]["args"], json!(["mcp"]));
+}
+
+#[test]
+fn it_finds_cursor_and_vs_code() {
+    let home = Home::new("cursor-found");
+    let name = |program: &str| if cfg!(windows) { format!("bin/{program}.cmd") } else { format!("bin/{program}") };
+    std::fs::create_dir_all(home.0.join(".cursor")).unwrap();
+    assert_eq!(home.place().found(), [Client::Cursor]);
+    std::fs::create_dir_all(home.0.join(".copilot")).unwrap();
+    assert_eq!(home.place().found(), TOOLS_ONLY);
+    let home = Home::new("cursor-path");
+    home.put(&name("cursor"), "");
+    home.put(&name("code"), "");
+    assert_eq!(Place { path: vec![home.0.join("bin")], ..home.place() }.found(), TOOLS_ONLY);
+}
+
+#[test]
+fn print_gives_the_entry_for_any_assistant() {
+    let home = Home::new("print");
+    let out = Command::new(env!("CARGO_BIN_EXE_codemozo")).args(["install", "--print"]).env("HOME", &home.0).output().unwrap();
+    assert!(out.status.success());
+    let entry: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let server = &entry["mcpServers"]["codemozo"];
+    assert_eq!(server["args"], json!(["mcp"]));
+    assert!(Path::new(server["command"].as_str().unwrap()).is_absolute(), "{server}");
+    assert!(home.all().is_empty());
 }
 
 // ---------- the password guard ----------
