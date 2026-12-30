@@ -8,10 +8,12 @@
 //! The file lies next to the map, as `codemozo.db.facts`. Unlike the map it holds text of the
 //! code, as the strings that a file writes, so it stays on the computer that made it.
 
+use crate::store;
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,6 +47,32 @@ pub fn beside(map: &Path) -> PathBuf {
     map.with_file_name(name)
 }
 
+/// Whether the file at `path` may be replaced or deleted: there is none, it is empty, or CodeMozo made
+/// it. Any other file has the name by chance and belongs to somebody else. `map` is the map beside it.
+pub fn is_ours(path: &Path, map: &Path) -> bool {
+    if !path.is_file() {
+        return !path.exists();
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        return true;
+    }
+    let tables = || -> rusqlite::Result<Vec<String>> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let all = "SELECT m.name || '.' || group_concat(c.name) FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' GROUP BY m.name";
+        db.prepare(all)?.query_map([], |r| r.get(0))?.collect()
+    };
+    match tables() {
+        Ok(tables) => tables == ["facts.key,data"],
+        // A damaged file says nothing about itself. It is ours when it is a database beside a map of ours.
+        Err(_) => starts_as_database(path) && store::is_map(map),
+    }
+}
+
+fn starts_as_database(path: &Path) -> bool {
+    let mut start = [0; 16];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == b"SQLite format 3\0"
+}
+
 /// One key from many parts. Each part is marked with its length, so that two lists of parts
 /// never give the same key by chance of where one part ends.
 pub fn key(parts: &[&[u8]]) -> Key {
@@ -65,7 +93,8 @@ pub fn hash(bytes: &[u8]) -> String {
 }
 
 impl Cache {
-    /// Opens the cache, or starts an empty one when there is none or it is of another version.
+    /// Opens the cache, or starts an empty one when there is none or it is of another version. The
+    /// caller asks [`is_ours`] first, because a file that is no cache is replaced.
     pub fn open(path: &Path) -> Result<Cache> {
         let fresh = |path: &Path| -> Result<Connection> {
             if path.exists() {

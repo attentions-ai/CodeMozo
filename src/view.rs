@@ -7,6 +7,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use rusqlite::{Connection, Row, types::FromSql};
 use serde_json::{Value, json};
+use std::path::Path;
 
 const PAGE: &str = include_str!("view/page.html");
 const STYLE: &str = include_str!("view/page.css");
@@ -168,6 +169,11 @@ pub fn data(db: &Connection) -> Result<Value> {
         "questions": questions,
         "architecture": architecture(db)?,
     }))
+}
+
+/// Whether a file is a page that CodeMozo made, of this version or an older one
+pub fn is_page(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| text.contains("<title>CodeMozo</title>") && text.contains("id=\"data\">"))
 }
 
 /// Bytes as text, as the browser's `atob` reads it

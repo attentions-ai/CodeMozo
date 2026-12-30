@@ -612,6 +612,9 @@ time goes.
 - `codemozo index` with no folder reads the folders of the last time. `--read-all` reads everything and
   keeps nothing. A kept file that cannot be read, or that another version of CodeMozo wrote, is started
   again.
+- A map, a page or a file of kept facts is replaced only when CodeMozo made the one that is there. A
+  file of somebody else stays as it is: `index` and `view` stop when it is in the place of the map or
+  the page, and `index` keeps no facts when it is in their place.
 
 ## An old map
 

@@ -128,7 +128,50 @@ fn an_update_gives_the_map_of_a_full_read() {
 fn a_broken_cache_is_started_again() {
     let at = copy("broken");
     update_and_compare(&at, "the first read");
-    std::fs::write(at.0.join("kept.db.facts"), "this is no cache").unwrap();
+    let cache = at.0.join("kept.db.facts");
+    let whole = std::fs::read(&cache).unwrap();
+    // As after a disk that was full: the start of the file is there, and then nothing that can be read.
+    std::fs::write(&cache, [&whole[..64], &[7; 9000][..]].concat()).unwrap();
     assert!(update_and_compare(&at, "a broken cache") > 300);
     assert_eq!(update_and_compare(&at, "after it"), 0);
+    std::fs::write(&cache, "").unwrap();
+    assert!(update_and_compare(&at, "an empty file") > 300);
+    assert_eq!(update_and_compare(&at, "after the empty file"), 0);
+}
+
+/// A file of somebody else can have the name that CodeMozo would give its own.
+#[test]
+fn a_file_of_somebody_else_is_never_replaced() {
+    let at = copy("foreign");
+    let (code, answers) = ([at.0.join("code")], at.0.join("none.toml"));
+    let database = |path: &Path, tables: &str| {
+        rusqlite::Connection::open(path).unwrap().execute_batch(tables).unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let is_same = |path: &Path, before: &[u8]| assert!(std::fs::read(path).unwrap() == before, "{} is another file now", path.display());
+
+    // Beside the map: the map is made, and nothing is kept for the next time.
+    for (name, tables) in [("text", ""), ("other", "CREATE TABLE orders (id)"), ("more", "CREATE TABLE facts (key, data); CREATE TABLE orders (id)")] {
+        let map = at.0.join(format!("{name}.db"));
+        let beside = at.0.join(format!("{name}.db.facts"));
+        let before = if tables.is_empty() { b"my own notes".to_vec() } else { database(&beside, tables) };
+        std::fs::write(&beside, &before).unwrap();
+        for keep in [true, false, true] {
+            let made = index::run(&code, "", &map, &answers, keep, None).unwrap();
+            assert!(made.files.is_none());
+            assert_eq!(made.left.as_deref(), Some(&*beside));
+            is_same(&beside, &before);
+        }
+        // Hiding passwords deletes what an older run kept, and only that.
+        index::run(&code, "", &map, &answers, true, Some(true)).unwrap();
+        is_same(&beside, &before);
+    }
+
+    // In the place of the map: nothing is made.
+    let own = at.0.join("orders.db");
+    let before = database(&own, "CREATE TABLE orders (id)");
+    let error = index::run(&code, "", &own, &answers, true, None).err().unwrap().to_string();
+    assert!(error.contains("orders.db is there and CodeMozo did not make it"), "{error}");
+    is_same(&own, &before);
+    assert!(!at.0.join("orders.db.facts").exists());
 }

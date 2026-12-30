@@ -330,6 +330,15 @@ pub struct SavedLink {
     pub sureness: String,
 }
 
+/// Fails when a file is there that CodeMozo did not make. A wrong name must never cost somebody a file.
+/// What is no file, as `/dev/stdout`, holds nothing that could be lost.
+pub fn may_replace(path: &Path, made_by_codemozo: impl Fn(&Path) -> bool) -> Result<()> {
+    if path.is_file() && !made_by_codemozo(path) {
+        anyhow::bail!("{} is there and CodeMozo did not make it, so it is left as it is. Give another name, or move the file away", path.display());
+    }
+    Ok(())
+}
+
 /// Whether a file is a map that CodeMozo made, of this version or an older one
 pub fn is_map(path: &Path) -> bool {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;

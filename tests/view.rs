@@ -295,3 +295,22 @@ fn the_page_gives_the_same_answers() {
     }
     assert!(said.contains("search: berths|app/service/berth_service.py|BerthService.get"), "{said}");
 }
+
+/// `codemozo view --page` takes any path, and a page of somebody else may be there.
+#[test]
+fn a_page_of_somebody_else_is_never_replaced() {
+    let map = harbor("replaced");
+    let folder = std::env::temp_dir().join(format!("codemozo-view-replaced-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("page.html");
+    let view = || Command::new(env!("CARGO_BIN_EXE_codemozo")).arg("view").arg("--map").arg(&map._file.0).arg("--page").arg(&page).output().unwrap();
+    std::fs::write(&page, "<title>CodeMozo</title> and what I think of it").unwrap();
+    let out = view();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && said.contains("page.html is there and CodeMozo did not make it"), "{said}");
+    assert!(std::fs::read_to_string(&page).unwrap().ends_with("what I think of it"));
+    std::fs::remove_file(&page).unwrap();
+    // Its own page is written again, as often as somebody asks.
+    assert!(view().status.success() && view().status.success());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
