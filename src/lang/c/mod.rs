@@ -693,7 +693,8 @@ fn mend(source: &str, macros: &Macros) -> String {
             line_start = false;
             at = end;
         } else if source[at..].starts_with("//") {
-            let end = line_end.saturating_sub(1).max(at);
+            // The last line may have no end.
+            let end = line_end - usize::from(source[..line_end].ends_with('\n'));
             out.push_str(&source[at..end]);
             at = end;
         } else if c == b'"' || c == b'\'' {
