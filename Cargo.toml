@@ -55,6 +55,7 @@ rustc-hash = "2.1.5"
 mimalloc = "0.1.52"
 blake3 = "1.8.9"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 
 [build-dependencies]
 cc = "1.14.0"

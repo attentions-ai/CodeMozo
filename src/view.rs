@@ -14,6 +14,7 @@ const GRAPH: &str = include_str!("view/graph.js");
 const ARCHITECTURE: &str = include_str!("view/architecture.js");
 const ARCHITECTURE_STYLE: &str = include_str!("view/architecture.css");
 const SCRIPT: &str = include_str!("view/page.js");
+const UNPACK: &str = include_str!("view/unpack.js");
 
 /// The part of the page that answers questions, for the test that compares it with `codemozo breaks`
 pub fn graph_script() -> &'static str {
@@ -23,6 +24,11 @@ pub fn graph_script() -> &'static str {
 /// The Architecture tab. Most of it needs no browser, so a test can run it.
 pub fn architecture_script() -> &'static str {
     ARCHITECTURE
+}
+
+/// What unpacks the data of the page. Node.js can run it too.
+pub fn unpack_script() -> &'static str {
+    UNPACK
 }
 
 /// The most Compose files that the page draws
@@ -164,16 +170,31 @@ pub fn data(db: &Connection) -> Result<Value> {
     }))
 }
 
+/// Bytes as text, as the browser's `atob` reads it
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let all = three.iter().fold(0u32, |all, b| all << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..4 {
+            out.push(if i <= three.len() { char::from(LETTERS[(all >> (18 - 6 * i)) as usize & 63]) } else { '=' });
+        }
+    }
+    out
+}
+
 /// The page, with the style, the code and the map inside it
 pub fn page(db: &Connection) -> Result<String> {
-    // A name can hold any text, so nothing in the data may end the script that it is in.
-    let data = serde_json::to_string(&data(db)?)?.replace('<', "\\u003c");
+    // As text, the map of a large project is hundreds of megabytes. Base64 also holds nothing that
+    // could end the script that the data is in, whatever the names in the map are.
+    let data = base64(&miniz_oxide::deflate::compress_to_vec_zlib(&serde_json::to_vec(&data(db)?)?, 6));
     let mut page = String::with_capacity(data.len() + 100_000);
     let mut rest = PAGE;
     for (mark, text) in [
         ("{{style}}", STYLE),
         ("{{architecture-style}}", ARCHITECTURE_STYLE),
         ("{{data}}", &*data),
+        ("{{unpack}}", UNPACK),
         ("{{graph}}", GRAPH),
         ("{{architecture}}", ARCHITECTURE),
         ("{{script}}", SCRIPT),
