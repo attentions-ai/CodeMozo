@@ -6,4 +6,5 @@
 codemozo.html
 .DS_Store
 codemozo.answers.toml
+__pycache__
 /local

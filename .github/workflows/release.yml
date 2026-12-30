@@ -1,7 +1,8 @@
 # Builds CodeMozo for macOS, Linux and Windows. When a version tag is pushed, as `v0.1.0`, the archives and
-# their checksums are added to the GitHub release of that tag.
+# their checksums are added to the GitHub release of that tag, with a package for AI assistants of each
+# system. Then the MCP Registry is told of the version.
 #
-# A pull request that changes this file runs the build too, and publishes nothing, so a change to
+# A pull request that changes this file or `packaging/` runs the build too, and publishes nothing, so a change to
 # the build can be tried before it is merged.
 name: release
 
@@ -9,7 +10,7 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
   pull_request:
-    paths: ['.github/workflows/release.yml']
+    paths: ['.github/workflows/release.yml', 'packaging/**', '!packaging/glama/**']
   workflow_dispatch:
 
 # Every job reads only. The one job that publishes asks for more, below.
@@ -135,11 +136,72 @@ jobs:
           path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
 
+  packages:
+    name: pack for AI assistants
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the packing
+        run: python3 -m unittest discover -s packaging
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+
+      - name: Pack
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          name="codemozo-$version-x86_64-unknown-linux-gnu"
+          tar -xzf "archives/$name.tar.gz"
+          # The program says itself which tools it has.
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$name/codemozo" mcp > tools.json
+          python3 packaging/pack.py --version "$version" --archives archives --tools tools.json --out packages
+
+      - name: Try the package of this system
+        run: python3 packaging/try_package.py packages/codemozo-*-linux-x64.mcpb tests/worlds/harbor/anchor-kit
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error
+
+  check:
+    name: check the packages with the tools of others
+    # A job of its own, as it runs code of others and asks the registry. So nothing there can change the
+    # packages, and when one of them is down, the release still gets its files.
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      - name: Check each manifest
+        run: |
+          for package in packages/*.mcpb; do
+            unzip -q -o "$package" manifest.json icon.png -d manifest
+            npx --yes @anthropic-ai/mcpb@2.1.2 validate manifest/manifest.json
+          done
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Check server.json
+        run: |
+          sh packaging/get-publisher.sh
+          ./mcp-publisher validate packages/server.json
+
   publish:
     name: add the archives to the release
     # Only for a version tag, and only when every build passed.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, packages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -151,7 +213,7 @@ jobs:
 
       - name: Write the checksums
         working-directory: archives
-        run: sha256sum codemozo-*.tar.gz codemozo-*.zip > SHA256SUMS
+        run: sha256sum codemozo-*.tar.gz codemozo-*.zip codemozo-*.mcpb > SHA256SUMS
 
       - name: Add them to the release of the tag
         env:
@@ -159,9 +221,54 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          files=(archives/codemozo-*.tar.gz archives/codemozo-*.zip archives/codemozo-*.mcpb)
+          # The registry keeps the checksums of a version for good, and a second build can differ. So files
+          # that are out are never replaced. SHA256SUMS goes up last, and says that they are all there.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx SHA256SUMS; then
+            echo "::error::The release $TAG has its files already, and they stay as they are. Run only the failed jobs again."
+            exit 1
+          fi
           # A release that a maintainer already wrote for this tag is kept, and gets the files.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" archives/codemozo-*.tar.gz archives/codemozo-*.zip archives/SHA256SUMS --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release upload "$TAG" archives/SHA256SUMS
           else
-            gh release create "$TAG" archives/codemozo-*.tar.gz archives/codemozo-*.zip archives/SHA256SUMS --verify-tag --generate-notes --title "CodeMozo $TAG"
+            gh release create "$TAG" "${files[@]}" archives/SHA256SUMS --verify-tag --generate-notes --title "CodeMozo $TAG"
           fi
+
+  registry:
+    name: tell the MCP Registry
+    # After the release has its files, as the registry names their addresses. A version there can never be
+    # changed, so a version for trying out, as `v0.2.0-rc1`, is not told.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: [publish, check]
+    runs-on: ubuntu-latest
+    # Holds the key of codemozo.ai. Its settings on GitHub must allow only version tags.
+    environment: mcp-registry
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      - name: Each address gives the file of its checksum
+        run: |
+          set -euo pipefail
+          jq -r '.packages[] | "\(.fileSha256) \(.identifier)"' packages/server.json | while read -r sum address; do
+            curl -fsSL --retry 3 -o package.mcpb "$address"
+            echo "$sum  package.mcpb" | sha256sum --check --quiet
+            echo "$address"
+          done
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - run: sh packaging/get-publisher.sh
+
+      - name: Publish
+        env:
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+        run: |
+          ./mcp-publisher login dns --domain codemozo.ai --private-key "$MCP_PRIVATE_KEY"
+          ./mcp-publisher publish packages/server.json
