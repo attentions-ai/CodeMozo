@@ -40,6 +40,34 @@ fn a_line_of_compose() {
     assert_eq!(hide("      - DB_PASSWORD=tide-4477\n", true), "      - DB_PASSWORD=[hidden]\n");
 }
 
+/// Quotes around the name and the value stay both, or the file cannot be read any more.
+#[test]
+fn quotes_around_a_whole_setting() {
+    for (text, want) in [
+        ("- \"DB_PASSWORD=tide-4477\"\n", "- \"DB_PASSWORD=[hidden]\"\n"),
+        ("- 'DB_PASSWORD=tide-4477'\n", "- 'DB_PASSWORD=[hidden]'\n"),
+        ("- \"DB_PASSWORD: tide-4477\" # one\n", "- \"DB_PASSWORD: [hidden]\" # one\n"),
+        ("- \"DB_PASSWORD=tide-4477 #2\"\n", "- \"DB_PASSWORD=[hidden] #2\"\n"),
+        ("- \"DB_PASSWORD=tide\\\"4477\"\n", "- \"DB_PASSWORD=[hidden]\"\n"),
+        ("- 'DB_PASSWORD=tide''4477'\n", "- 'DB_PASSWORD=[hidden]'\n"),
+        ("- \"DB_PASSWORD='tide-4477'\"\n", "- \"DB_PASSWORD='[hidden]'\"\n"),
+        ("- \"DB_PASSWORD=tide-4477\n", "- \"DB_PASSWORD=[hidden]\n"),
+        ("\"DB_PASSWORD\": \"tide-4477\"\n", "\"DB_PASSWORD\": \"[hidden]\"\n"),
+    ] {
+        assert_eq!(hide(text, true), want, "{text}");
+    }
+}
+
+/// Hiding a password leaves the services and the links of the file.
+#[test]
+fn a_compose_file_with_quotes_stays_in_the_map() {
+    let shop = Shop::new("quoted-setting");
+    shop.write("compose.yaml", "services:\n  desk:\n    image: desk\n    environment:\n      - \"DB_PASSWORD=harbor-4471\"\n");
+    shop.run(&["index", "shop", "--no-password"]);
+    let answer = shop.run(&["context", "desk.DB_PASSWORD"]);
+    assert!(answer.contains("compose.yaml"), "{answer}");
+}
+
 #[test]
 fn a_line_of_json() {
     assert_eq!(hide("  \"password\": \"tide-4477\",\n", true), "  \"password\": \"[hidden]\",\n");
