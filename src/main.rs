@@ -276,9 +276,10 @@ enum Command {
         #[arg(long, conflicts_with = "map")]
         guard: bool,
     },
-    /// Set CodeMozo up in Claude Code and Codex: the MCP server, the hooks, the skill and the agents
+    /// Set CodeMozo up in your AI assistants: Claude Code and Codex get the MCP server, the hooks, the skill
+    /// and the agents. Cursor and VS Code get the MCP server
     Install {
-        /// The tools: claude-code, codex. Without it: the ones on this computer
+        /// The tools: claude-code, codex, cursor, vs-code. Without it: the ones on this computer
         #[arg(long, value_delimiter = ',')]
         clients: Vec<String>,
         /// Say what would change, and write nothing
@@ -296,10 +297,13 @@ enum Command {
         /// Replace files and entries that codemozo did not write, or that somebody edited
         #[arg(long)]
         force: bool,
+        /// Print what to put in the settings of any other assistant, and change nothing
+        #[arg(long, exclusive = true)]
+        print: bool,
     },
     /// Take out what `codemozo install` wrote
     Uninstall {
-        /// The tools: claude-code, codex. Without it: both
+        /// The tools: claude-code, codex, cursor, vs-code. Without it: all of them
         #[arg(long, value_delimiter = ',')]
         clients: Vec<String>,
         /// Say what would change, and write nothing
@@ -343,7 +347,11 @@ fn set_up(clients: Vec<String>, how: install::How, plan: bool) -> Result<()> {
     } else {
         let found = place.found();
         if found.is_empty() {
-            anyhow::bail!("found neither Claude Code nor Codex. Name them with --clients claude-code,codex");
+            anyhow::bail!(
+                "found none of {}. Name one with --clients, as --clients cursor. For any other, `codemozo install --print` \
+                 gives what to put in its settings",
+                install::listed(&install::Client::ALL.map(install::Client::title), "and")
+            );
         }
         found
     };
@@ -679,7 +687,8 @@ fn main() -> Result<()> {
                 println!("{out}");
             }
         }
-        Command::Install { clients, plan, no_hooks, guard, no_guard, force } => {
+        Command::Install { print: true, .. } => print!("{}", install::printed(&install::Place::here()?)),
+        Command::Install { clients, plan, no_hooks, guard, no_guard, force, print: _ } => {
             let how = install::How { remove: false, hooks: !no_hooks, guard: (guard || no_guard).then_some(guard), force };
             set_up(clients, how, plan)?;
         }

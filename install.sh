@@ -126,7 +126,7 @@ main() {
     say ""
     say "Next:"
     say "  codemozo index ~/code     # map the folder that holds your repositories"
-    say "  codemozo install          # set up Claude Code and Codex"
+    say "  codemozo install          # set up your AI assistants"
 }
 
 main "$@"
