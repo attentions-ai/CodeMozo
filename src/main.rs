@@ -434,7 +434,7 @@ fn main() -> Result<()> {
                 (true, None) => anyhow::bail!("give a repository, or a folder of repositories"),
             };
             let hide = (no_password || show_password).then_some(no_password);
-            let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &answers, !read_all, hide)?;
+            let index::Made { map: made, answers, files, left } = index::run(&folders, &only, &map, &answers, !read_all, hide)?;
             for repo in answers.not_read(&made.repos) {
                 eprintln!("An answer names {repo}, but no repository with that name was read");
             }
@@ -453,6 +453,9 @@ fn main() -> Result<()> {
             println!("Wrote {}", map.display());
             if let Some(files) = files.filter(|f| f.kept > 0) {
                 println!("{} files did not change and were not read again, {} were read", files.kept, files.read);
+            }
+            if let Some(left) = left {
+                println!("{}", index::Made::about_left(&left));
             }
             let databases = made.questions.iter().filter(|q| q.name == codemozo::tables::DATABASE).count();
             let addresses = made.questions.len() - databases;
@@ -647,6 +650,7 @@ fn main() -> Result<()> {
             if let Some(warning) = refresh::before_answer(&map).text(AGAIN) {
                 println!("{warning}");
             }
+            store::may_replace(&page, view::is_page)?;
             std::fs::write(&page, view::page(&store::open(&map)?)?)
                 .with_context(|| format!("cannot write {}", page.display()))?;
             println!("Wrote {}. Open it in a browser", page.display());

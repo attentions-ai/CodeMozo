@@ -216,7 +216,7 @@ impl Server {
         // choice of the map that the user works with, and no other map gets around it.
         let users = self.map.clone().or_else(|| store::nearest(&self.here));
         let hide = store::chosen(&map).or_else(|| store::chosen(&users?));
-        let index::Made { map: made, answers, files } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true, hide)?;
+        let index::Made { map: made, answers, files, left } = index::run(&folders, &only, &map, &self.answers(args, &map)?, true, hide)?;
         let mut out = String::new();
         for repo in answers.not_read(&made.repos) {
             out.push_str(&format!("An answer names {repo}, but no repository with that name was read\n"));
@@ -236,6 +236,9 @@ impl Server {
         out.push_str(&format!("Wrote {}\n", map.display()));
         if let Some(files) = files.filter(|f| f.kept > 0) {
             out.push_str(&format!("{} files did not change and were not read again, {} were read\n", files.kept, files.read));
+        }
+        if let Some(left) = left {
+            out.push_str(&format!("{}\n", index::Made::about_left(&left)));
         }
         out.push_str(&not_in_code(made.questions.iter().map(|q| q.name.as_str())));
         // The assistant hears how many and not where. Only the user can choose, in a terminal.
@@ -477,8 +480,7 @@ impl Server {
     fn view(&self, args: &Value) -> Result<String> {
         let map = self.map_to_read(args)?;
         let page = text(args, "page")?.map_or_else(|| map.with_file_name(PAGE), |p| self.path(p));
-        let made_here = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("<title>CodeMozo</title>"));
-        may_write(&page, ".html", made_here)?;
+        may_write(&page, ".html", view::is_page)?;
         let older = Server::older(&refresh::before_answer(&map));
         std::fs::write(&page, view::page(&store::open(&map)?)?)
             .with_context(|| format!("cannot write {}", page.display()))?;
@@ -497,10 +499,10 @@ fn may_write(path: &Path, ending: &str, made_by_codemozo: impl Fn(&Path) -> bool
     if !name.ends_with(ending) {
         bail!("CodeMozo writes only a file whose name ends with {ending}, not {}", path.display());
     }
-    if path.exists() && !made_by_codemozo(path) {
-        bail!("{} is there and CodeMozo did not make it, so it is left as it is", path.display());
+    if path.exists() && !path.is_file() {
+        bail!("{} is no file", path.display());
     }
-    Ok(())
+    store::may_replace(path, made_by_codemozo)
 }
 
 /// What the code does not say and waits for an answer, as `codemozo index` says it: addresses of

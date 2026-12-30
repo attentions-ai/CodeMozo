@@ -14,6 +14,16 @@ pub struct Made {
     pub answers: Answers,
     /// How many files were not read again, and how many were read. Nothing when nothing is kept.
     pub files: Option<Counts>,
+    /// A file that has the name of the kept facts and that CodeMozo did not make. It stays as it is,
+    /// so nothing is kept.
+    pub left: Option<PathBuf>,
+}
+
+impl Made {
+    /// What to say about a file that was left as it is
+    pub fn about_left(left: &Path) -> String {
+        format!("{} is there and CodeMozo did not make it, so it is left as it is. Every file is read again each time", left.display())
+    }
 }
 
 /// What an older run of `index` was asked to read, from its map
@@ -33,17 +43,22 @@ pub fn run(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, kee
 /// As [`run`], for a caller that already holds the lock of [`store::writing`] for this map
 pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Path, keep: bool, hide: Option<bool>) -> Result<Made> {
     timing::start();
+    // An empty file holds nothing that could be lost.
+    let is_empty = |path: &Path| std::fs::metadata(path).is_ok_and(|m| m.len() == 0);
+    store::may_replace(map, |path| is_empty(path) || store::is_map(path))?;
     let began = std::time::Instant::now();
     let answers = Answers::load(answers_file)?;
     let hide_passwords = hide.unwrap_or_else(|| store::chosen(map).unwrap_or(false));
     let full = |path: &Path| crate::world::full(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let answers_hash = std::fs::read(answers_file).map(|text| cache::hash(&text)).unwrap_or_default();
+    let beside = cache::beside(map);
+    let is_ours = cache::is_ours(&beside, map);
     // A cache that cannot be opened only costs time: every file is read.
-    if hide_passwords && store::chosen(map) != Some(true) {
+    if is_ours && hide_passwords && store::chosen(map) != Some(true) {
         // The older cache holds text of the code, and would hold it still in its unused pages.
-        let _ = std::fs::remove_file(cache::beside(map));
+        let _ = std::fs::remove_file(&beside);
     }
-    let cache = if keep { Cache::open(&cache::beside(map)).ok() } else { None };
+    let cache = if keep && is_ours { Cache::open(&beside).ok() } else { None };
     let world = world::load_with(folders, only, cache.as_ref(), hide_passwords)?;
     timing::step("reading the files");
     let mut made = link::link(&world, &answers)?;
@@ -65,9 +80,9 @@ pub fn run_locked(folders: &[PathBuf], only: &str, map: &Path, answers_file: &Pa
         None => None,
     };
     timing::step("keeping what was read");
-    if !keep {
+    if !keep && is_ours {
         // What an older run kept is of no use to a map that was made without it.
-        let _ = std::fs::remove_file(cache::beside(map));
+        let _ = std::fs::remove_file(&beside);
     }
-    Ok(Made { map: made, answers, files })
+    Ok(Made { map: made, answers, files, left: (!is_ours).then_some(beside) })
 }
