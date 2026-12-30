@@ -140,7 +140,8 @@ impl Server {
 
     fn map_to_read(&self, args: &Value) -> Result<PathBuf> {
         match self.named_map(args)? {
-            Some(map) => Ok(map),
+            Some(map) if map.exists() => Ok(map),
+            Some(map) => bail!(no_map_yet(&map)),
             None => store::nearest(&self.here).with_context(|| {
                 format!("there is no map in {} or a folder above it. Make one with the `index` tool", self.here.display())
             }),
@@ -176,7 +177,8 @@ impl Server {
 
     fn status(&self, args: &Value) -> Result<String> {
         let map = match self.named_map(args)? {
-            Some(map) => map,
+            Some(map) if map.exists() => map,
+            Some(map) => return Ok(no_map_yet(&map) + "\n"),
             None => match store::nearest(&self.here) {
                 Some(map) => map,
                 None => {
@@ -500,6 +502,16 @@ impl Server {
             page.display()
         ))
     }
+}
+
+/// What to do when the map that was named is not there, as before the first `index`
+fn no_map_yet(map: &Path) -> String {
+    let beside = map.parent().unwrap_or(Path::new("."));
+    format!(
+        "There is no map at {} yet. Make it with the `index` tool: give it a repository, or a folder of repositories, as {}",
+        map.display(),
+        beside.display()
+    )
 }
 
 /// Whether a new file can be made in this folder. Only trying it says so on every system.
