@@ -215,12 +215,15 @@ impl Server {
             (true, None) => bail!("`folders` needs a repository, or a folder of repositories"),
         };
         // A desktop app may start the server in a folder where nobody can write, as `/`.
-        if self.named_map(args)?.is_none() && !can_write(&self.here) {
+        let place = map.parent().unwrap_or(&self.here);
+        if !can_write(place) {
+            // Beside a repository and not in it, where the map could be committed
+            let beside = if folders[0].join(".git").exists() { folders[0].parent() } else { Some(folders[0].as_path()) };
+            let example = beside.filter(|f| can_write(f)).map_or(String::new(), |f| format!(" as {},", f.join(store::FILE).display()));
             bail!(
-                "CodeMozo was started in {} and cannot write a map in it. Give `map` a path in a folder of the user, as {}, \
-                 and give the same `map` to every later call",
-                self.here.display(),
-                folders[0].join(store::FILE).display()
+                "CodeMozo cannot write a map in {}. Give `map` a path in a folder of the user,{example} and give the same \
+                 `map` to every later call",
+                place.display()
             );
         }
         // Only the user chooses whether answers hide passwords, and whether text of the code is kept beside
@@ -508,9 +511,11 @@ impl Server {
 fn no_map_yet(map: &Path) -> String {
     let beside = map.parent().unwrap_or(Path::new("."));
     format!(
-        "There is no map at {} yet. Make it with the `index` tool: give it a repository, or a folder of repositories, as {}",
+        "There is no map at {} yet. Make it with the `index` tool: give it a repository, or a folder of repositories, as {}, \
+         and `map` as {}",
         map.display(),
-        beside.display()
+        beside.display(),
+        map.display()
     )
 }
 

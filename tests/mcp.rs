@@ -316,6 +316,8 @@ fn a_named_map_that_is_not_there_yet_says_what_to_do() {
         assert!(text.contains(&format!("There is no map at {} yet", map.display())), "{text}");
         assert!(text.contains("`index` tool") && text.contains(&format!("as {}", code.display())), "{text}");
         assert!(!text.contains("Error code") && !text.contains("codemozo index"), "{text}");
+        // Without the same `map`, the new one would lie in the working folder and never be found.
+        assert!(text.contains(&format!("`map` as {}", map.display())), "{text}");
     }
     harbor.ok("index", json!({ "folders": [code] }));
     assert!(harbor.ok("find", json!({ "name": "sail" })).contains("ship.py"));
@@ -336,6 +338,17 @@ fn index_says_where_a_map_can_go() {
     assert!(failed && text.contains("cannot write a map in") && text.contains(&*nowhere.to_string_lossy()), "{text}");
     assert!(text.contains("Give `map`") && text.contains(&*place.to_string_lossy()), "{text}");
     assert!(!text.contains("Error code") && !place.exists(), "{text}");
+    // The same for a map that is named in such a folder, before any code is read.
+    let (text, failed) = harbor.call("index", json!({ "folders": [code], "map": "mine.db" }));
+    assert!(failed && text.contains("cannot write a map in") && !text.contains("Error code"), "{text}");
+    // Beside a git repository and not in it, where the map could be committed.
+    let boats = code.join("boats");
+    std::fs::create_dir_all(boats.join(".git")).unwrap();
+    let (text, _) = harbor.call("index", json!({ "folders": [boats] }));
+    assert!(text.contains(&format!("as {},", place.display())), "{text}");
+    // No place is named that cannot be written either.
+    let (text, _) = harbor.call("index", json!({ "folders": ["."] }));
+    assert!(text.contains("Give `map` a path in a folder of the user, and give"), "{text}");
     // What it says to do works.
     harbor.ok("index", json!({ "folders": [code], "map": place }));
     let found = harbor.ok("find", json!({ "name": "sail", "map": place }));
