@@ -102,7 +102,17 @@ Only a maintainer does this. Set `version` in `Cargo.toml`, merge that, and push
 for Linux on x86-64 and ARM, and for Windows on x86-64. It tries each binary, and adds the archives and a file
 `SHA256SUMS` to the GitHub release of the tag. A tag that is not the version in `Cargo.toml` stops the workflow.
 
-A pull request that changes that workflow runs the builds and publishes nothing.
+The workflow also makes a package for AI assistants of each system, `codemozo-<version>-<system>.mcpb`, with
+`packaging/pack.py`. Last, it tells the [MCP Registry](https://registry.modelcontextprotocol.io) of the version, as
+`ai.codemozo/codemozo`. A version with a `-` in it, as `v0.2.0-rc1`, is not told.
+
+- The registry knows us by a TXT record of `codemozo.ai`. Its private key is the secret `MCP_PRIVATE_KEY` of the
+  GitHub environment `mcp-registry`, which must allow only the tags `v*`.
+- A version in the registry can never be changed. A mistake there needs a new version.
+- When a job fails, choose "Re-run failed jobs", and not "Re-run all jobs". A second build can differ from the
+  files that are out, so the workflow never replaces them.
+
+A pull request that changes that workflow or `packaging/` runs the builds and publishes nothing.
 
 ## Licence
 
