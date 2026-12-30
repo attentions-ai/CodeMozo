@@ -1,6 +1,8 @@
 //! What looks like a password: found, counted, and hidden when the user asks. All values here are
 //! invented. A known shape is put together from two pieces, so that nobody takes it for a real key.
 
+mod packed;
+
 use codemozo::mcp::Server;
 use codemozo::secrets::{HIDDEN, find, hide, hide_output};
 use codemozo::store;
@@ -446,7 +448,7 @@ fn no_answer_shows_one() {
         check(format!("tool {tool}"), shop.tool(tool, json!({})));
     }
     shop.run(&["view", "--page", "page.html"]);
-    check("the page".into(), std::fs::read_to_string(shop.0.join("page.html")).unwrap());
+    check("the page".into(), packed::whole(&std::fs::read_to_string(shop.0.join("page.html")).unwrap()));
 }
 
 #[test]

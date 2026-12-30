@@ -54,10 +54,32 @@ fn the_page_is_one_file_that_needs_no_network() {
         assert!(!page.contains(outside), "{outside}");
     }
     // The map is inside a script. Nothing in it may end that script.
+    assert!(packed(&page).bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
+}
+
+/// The data as the page holds it
+fn packed(page: &str) -> &str {
     let start = page.find("id=\"data\">").unwrap();
-    let data = page[start..].split("</script>").next().unwrap();
-    assert!(!data[10..].contains('<'));
-    assert!(serde_json::from_str::<serde_json::Value>(&data[10..]).is_ok());
+    page[start + 10..].split("</script>").next().unwrap()
+}
+
+/// The page unpacks its data with its own code, in the way that a browser does.
+#[test]
+fn the_page_unpacks_the_whole_map() {
+    let Some(engine) = engine().filter(|e| e.contains("node")) else {
+        eprintln!("Node.js was not found, so the data was not unpacked. Install it to run this test");
+        return;
+    };
+    let db = harbor("packed");
+    let page = view::page(&db).unwrap();
+    let data = view::data(&db).unwrap().to_string();
+    assert!(packed(&page).len() * 3 < data.len(), "{} of {}", packed(&page).len(), data.len());
+    let script = format!("{}\nunpack(\"{}\").then((data) => process.stdout.write(JSON.stringify(data)));", view::unpack_script(), packed(&page));
+    let path = std::env::temp_dir().join(format!("codemozo-view-packed-{}.js", std::process::id()));
+    std::fs::write(&path, script).unwrap();
+    let out = Command::new(engine).arg(&path).output().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(out.stdout == data.as_bytes(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -215,10 +237,7 @@ fn a_name_with_html_in_it_stays_text() {
     std::fs::remove_dir_all(&folder).unwrap();
     let page = view::page(&db).unwrap();
     assert!(!page.contains("<img"), "a name was written as HTML");
-    let start = page.find("id=\"data\">").unwrap();
-    let data = page[start + 10..].split("</script>").next().unwrap();
-    let data: serde_json::Value = serde_json::from_str(data).unwrap();
-    assert_eq!(data["repos"][0], name);
+    assert_eq!(view::data(&db).unwrap()["repos"][0], name);
 }
 
 /// A JavaScript engine: the one in `CODEMOZO_JS`, Node.js, or the one that comes with macOS

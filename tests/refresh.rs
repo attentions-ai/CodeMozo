@@ -1,6 +1,8 @@
 //! A question refreshes the map first when the code changed through git and a refresh is quick.
 //! After an edit that is not committed it never does, because `check` needs the map of before.
 
+mod packed;
+
 use codemozo::hook::hook;
 use codemozo::mcp::Server;
 use codemozo::refresh::{self, Updated, Why};
@@ -516,7 +518,7 @@ fn tests_context_search_links_and_view_answer_from_the_new_code() {
     let at = Copy::with_a_commit("view");
     let text = at.command(&["view", "--page", "page.html"]);
     assert!(text.starts_with(&format!("{UPDATED}\n")), "{text}");
-    assert!(std::fs::read_to_string(at.0.join("page.html")).unwrap().contains("moor"));
+    assert!(packed::whole(&std::fs::read_to_string(at.0.join("page.html")).unwrap()).contains("moor"));
 }
 
 #[test]

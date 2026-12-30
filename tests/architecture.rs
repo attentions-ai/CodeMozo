@@ -1,6 +1,8 @@
 //! The systems that Docker Compose files describe: which service uses which, with its proof, and
 //! how they are drawn.
 
+mod packed;
+
 use codemozo::architecture::{End, Picture, Place, Plan, System, Tile, crossings, draw, draw_with, entrances, not_drawn, plan, systems};
 use codemozo::ask::Answers;
 use codemozo::breaks::Graph;
@@ -165,7 +167,7 @@ fn a_password_in_an_address_is_not_kept() {
     let secret = b"harbor-5501";
     let bytes = std::fs::read(&map.file.0).unwrap();
     assert!(!bytes.windows(secret.len()).any(|w| w == secret), "the map holds the password");
-    assert!(!view::page(&map.db).unwrap().contains("harbor-5501"), "the page holds the password");
+    assert!(!packed::whole(&view::page(&map.db).unwrap()).contains("harbor-5501"), "the page holds the password");
 }
 
 /// The uses between services are kept apart from the links, so no answer about the code holds them.

@@ -639,6 +639,10 @@ One file holds the page and the whole map, so it works offline and can be sent l
 security policy blocks every request to the network. Every name from the map is written as text, never
 as HTML.
 
+The map is packed inside the page, as zlib in base64, and the browser unpacks it when the page opens. That
+makes the page about six times smaller for a large project. A browser from before 2023 may not be able to,
+and then the page says so.
+
 - The page opens with a question: "What do you want to change?". Typing a name finds a function, a
   class, a file, a table, a column, a setting, an operation of a contract, a package or a repository.
   A table is also found by the name of the class that it is. Choosing one opens its answer.

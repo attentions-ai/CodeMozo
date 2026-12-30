@@ -1,8 +1,12 @@
-"use strict";
-
-const map = new CodeMap(JSON.parse(document.getElementById("data").textContent));
-const { symbols, links, files, repos, unclear } = map;
 const main = document.getElementById("main");
+const packed = document.getElementById("data");
+const data = await unpack(packed.textContent).catch((problem) => {
+  if (typeof DecompressionStream === "function") main.firstElementChild.textContent = "This browser could not open the map. It may be too large for it, or the file is not whole.";
+  throw problem;
+});
+packed.remove();
+const map = new CodeMap(data);
+const { symbols, links, files, repos, unclear } = map;
 const search = document.getElementById("search");
 const found = document.getElementById("found");
 const tests = document.getElementById("tests");
