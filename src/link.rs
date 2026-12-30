@@ -143,7 +143,23 @@ struct Asked<'a> {
     params: HashSet<(SymId, &'a str)>,
     memos: HashSet<Memo>,
     /// The routers that were made on the way. Whoever uses the remembered thing makes them too.
-    routers: Vec<Router>,
+    routers: Routers,
+}
+
+/// Routers in the order in which they were made, each of them once: things that use each other
+/// would else keep twice as many at every step.
+#[derive(Default, Clone)]
+struct Routers {
+    list: Vec<Rc<Router>>,
+    known: HashSet<Rc<Router>>,
+}
+
+impl Routers {
+    fn add(&mut self, router: &Rc<Router>) {
+        if self.known.insert(router.clone()) {
+            self.list.push(router.clone());
+        }
+    }
 }
 
 /// A router or an app that was made: where, whether it is an app, its prefixes, whether it is of
@@ -422,7 +438,7 @@ impl<'a> Linker<'a> {
         let asked = self.asking.pop().unwrap_or_default();
         if let Some(now) = self.asking.last_mut() {
             now.memos.insert(memo);
-            now.routers.extend(asked.routers.iter().cloned());
+            asked.routers.list.iter().for_each(|r| now.routers.add(r));
         }
         self.asked.insert(memo, asked);
     }
@@ -430,13 +446,13 @@ impl<'a> Linker<'a> {
     /// Notes that what is being read now used a remembered thing, and makes the routers that
     /// working it out made.
     fn uses(&mut self, memo: Memo) {
-        let routers = self.asked.get(&memo).map(|asked| asked.routers.clone()).unwrap_or_default();
+        let routers = self.asked.get(&memo).map(|asked| asked.routers.list.clone()).unwrap_or_default();
         for router in &routers {
             self.put_router(router);
         }
         if let Some(now) = self.asking.last_mut() {
             now.memos.insert(memo);
-            now.routers.extend(routers);
+            routers.iter().for_each(|r| now.routers.add(r));
         }
     }
 
@@ -456,7 +472,7 @@ impl<'a> Linker<'a> {
     fn new_router_at(&mut self, router: Router) {
         self.put_router(&router);
         if let Some(now) = self.asking.last_mut() {
-            now.routers.push(router);
+            now.routers.add(&Rc::new(router));
         }
     }
 
@@ -4877,5 +4893,30 @@ fn named(e: &Expr, names: &mut HashSet<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each function here uses the one before it twice.
+    #[test]
+    fn a_router_is_kept_once() {
+        let mut code = String::from("from flask import Blueprint\n\ndef make_0():\n    return Blueprint('ships', __name__, url_prefix='/ships')\n");
+        for i in 1..=10 {
+            let before = i - 1;
+            code += &format!("\ndef make_{i}():\n    first = make_{before}()\n    return first or make_{before}()\n");
+        }
+        code += "\nships = make_10()\n\n@ships.route('/all')\ndef all_ships():\n    return []\n";
+        let folder = std::env::temp_dir().join(format!("codemozo-routers-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("harbor")).unwrap();
+        std::fs::write(folder.join("harbor/app.py"), code).unwrap();
+        let world = crate::world::load(std::slice::from_ref(&folder), "").unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let names = Names::new(&world);
+        let mut linker = Linker::new(&names, HashMap::default());
+        linker.read();
+        assert_eq!(linker.asked.values().map(|asked| asked.routers.list.len()).max(), Some(1));
     }
 }
