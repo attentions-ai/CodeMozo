@@ -45,6 +45,26 @@ pub struct Server {
     map: Option<PathBuf>,
 }
 
+/// The folder that the server works in. Cursor starts it in the home folder, and names the folders that are
+/// open in `WORKSPACE_FOLDER_PATHS`, with a comma between them. The first one is the project, unless the
+/// server was started inside one of them.
+pub fn project(here: PathBuf, open: &str) -> PathBuf {
+    // The name of a folder can hold a comma too, so a piece that is no folder is read with the next one.
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut name = String::new();
+    for piece in open.split(',') {
+        name.push_str(piece);
+        if Path::new(&name).is_absolute() && Path::new(&name).is_dir() {
+            folders.push(PathBuf::from(std::mem::take(&mut name)));
+        } else {
+            name.push(',');
+        }
+    }
+    let real = |f: &Path| f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+    let inside = folders.iter().any(|f| real(&here).starts_with(real(f)));
+    folders.into_iter().next().filter(|_| !inside).unwrap_or(here)
+}
+
 impl Server {
     pub fn new(here: PathBuf, map: Option<PathBuf>) -> Server {
         let map = map.map(|m| here.join(m));
