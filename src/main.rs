@@ -674,7 +674,8 @@ fn main() -> Result<()> {
         }
         Command::Mcp { map } => {
             let map = map.or_else(map_from_env);
-            let server = mcp::Server::new(std::env::current_dir()?, map);
+            let open = std::env::var("WORKSPACE_FOLDER_PATHS").unwrap_or_default();
+            let server = mcp::Server::new(mcp::project(std::env::current_dir()?, &open), map);
             server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Command::Hook { map, guard } => {

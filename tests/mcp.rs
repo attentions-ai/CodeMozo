@@ -408,3 +408,51 @@ fn the_command_answers_one_line_for_each_request() {
     assert_eq!(replies[1]["id"], 2);
     assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("harbor-kit"));
 }
+
+/// The last answer of the server, started in `here` with the folders that the editor has open
+fn started_in(here: &Path, open: &str, tool: &str, arguments: Value) -> String {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_codemozo"))
+        .arg("mcp")
+        .current_dir(here)
+        .env_remove("CODEMOZO_MAP")
+        .env("WORKSPACE_FOLDER_PATHS", open)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+    writeln!(server.stdin.take().unwrap(), "{call}").unwrap();
+    let out = server.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// Cursor starts the server in the home folder, and says in `WORKSPACE_FOLDER_PATHS` which project is open.
+#[test]
+fn the_project_that_is_open_in_cursor_is_the_working_folder() {
+    let harbor = harbor("cursor");
+    let [home, boats, cars] = ["home", "home/boats, old", "home/cars"].map(|f| harbor.folder.join(f));
+    for (project, name) in [(&boats, "sail"), (&cars, "drive")] {
+        std::fs::create_dir_all(project.join("app")).unwrap();
+        std::fs::write(project.join("app/main.py"), format!("def {name}():\n    return 1\n")).unwrap();
+    }
+    let open = |folders: &[&PathBuf]| folders.iter().map(|f| f.to_str().unwrap()).collect::<Vec<_>>().join(",");
+    // Each project gets a map of its own, and nothing is written in the home folder.
+    for project in [&boats, &cars] {
+        let made = started_in(&home, &open(&[project]), "index", json!({ "folders": ["."] }));
+        assert!(made.contains(&format!("Wrote {}", project.join(store::FILE).display())), "{made}");
+    }
+    assert!(!home.join(store::FILE).exists());
+    assert!(started_in(&home, &open(&[&cars]), "find", json!({ "name": "drive" })).contains("main.py"));
+    assert!(!started_in(&home, &open(&[&cars]), "find", json!({ "name": "sail" })).contains("main.py"));
+    // With several folders open, the first one counts.
+    assert!(started_in(&home, &open(&[&cars, &boats]), "find", json!({ "name": "drive" })).contains("main.py"));
+    // A server that was started inside the project stays where it is.
+    started_in(&boats.join("app"), &open(&[&boats]), "index", json!({ "folders": ["."] }));
+    assert!(boats.join("app").join(store::FILE).exists());
+    // No project, or one that is gone, changes nothing.
+    for open in ["", "/no/such/folder"] {
+        let status = started_in(&cars, open, "status", json!({}));
+        assert!(status.contains(&*cars.join(store::FILE).to_string_lossy()), "{status}");
+    }
+}
