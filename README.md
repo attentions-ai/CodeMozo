@@ -15,6 +15,7 @@ across repositories, APIs, databases and message queues
   <img src="https://img.shields.io/badge/macOS_·_Linux_·_Windows-0e7490" alt="for macOS, Linux and Windows">
   <img src="https://img.shields.io/badge/local_·_offline-15803d" alt="local and offline">
   <a href="https://codemozo.ai"><img src="https://img.shields.io/badge/website-codemozo.ai-1d4ed8" alt="Website: codemozo.ai"></a>
+  <a href="https://glama.ai/mcp/servers/attentions-ai/CodeMozo"><img src="https://glama.ai/mcp/servers/attentions-ai/CodeMozo/badges/score.svg" alt="CodeMozo on Glama, a directory of MCP servers"></a>
 </p>
 
 <p align="center">
