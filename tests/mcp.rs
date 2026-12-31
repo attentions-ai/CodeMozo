@@ -431,7 +431,8 @@ fn started_in(here: &Path, open: &str, tool: &str, arguments: Value) -> String {
 #[test]
 fn the_project_that_is_open_in_cursor_is_the_working_folder() {
     let harbor = harbor("cursor");
-    let [home, boats, cars] = ["home", "home/boats, old", "home/cars"].map(|f| harbor.folder.join(f));
+    let home = harbor.folder.join("home");
+    let [boats, cars] = ["boats, old", "cars"].map(|f| home.join(f));
     for (project, name) in [(&boats, "sail"), (&cars, "drive")] {
         std::fs::create_dir_all(project.join("app")).unwrap();
         std::fs::write(project.join("app/main.py"), format!("def {name}():\n    return 1\n")).unwrap();
